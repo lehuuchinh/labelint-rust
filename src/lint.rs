@@ -2,12 +2,71 @@
 
 use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashMap};
+use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use rayon::prelude::*;
 
 use crate::model::{Annotation, Dataset, Format, Item, Space};
 use crate::rules::{Issue, Rule};
+
+/// A one-line stderr progress for one phase, redrawn with `\r` while stderr
+/// is a terminal: `hashing images 41,000/120,000`. A pipe or a redirect (or
+/// `--output json`, whose stdout stays clean) gets nothing at all — the line
+/// is only ever written to stderr, and only when it is a terminal (#9).
+pub(crate) struct Progress {
+    label: &'static str,
+    total: usize,
+    done: AtomicUsize,
+    draw: bool,
+}
+
+impl Progress {
+    pub(crate) fn new(label: &'static str, total: usize) -> Self {
+        Progress {
+            label,
+            total,
+            done: AtomicUsize::new(0),
+            draw: std::io::stderr().is_terminal(),
+        }
+    }
+
+    /// Counts one finished item; every 128th one redraws the line, so a
+    /// 100k-image dataset does not spend more time writing than hashing.
+    pub(crate) fn step(&self) {
+        let n = self.done.fetch_add(1, Ordering::Relaxed) + 1;
+        if self.draw && (n == 1 || n == self.total || n % 128 == 0) {
+            self.draw_at(n);
+        }
+    }
+
+    /// Ends the line, with the total on it.
+    pub(crate) fn finish(&self) {
+        if self.draw {
+            self.draw_at(self.done.load(Ordering::Relaxed));
+            let _ = writeln!(std::io::stderr().lock());
+        }
+    }
+
+    fn draw_at(&self, n: usize) {
+        let mut err = std::io::stderr().lock();
+        let _ = write!(err, "\r{} {}/{}", self.label, thousands(n), thousands(self.total));
+    }
+}
+
+/// `41000` as `41,000`, the way the proposal spells the progress line.
+fn thousands(n: usize) -> String {
+    let digits = n.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
 
 /// Tunable thresholds and switches for [`lint`].
 #[derive(Debug, Clone)]
@@ -56,11 +115,16 @@ pub fn lint(ds: &mut Dataset, opts: &LintOptions) -> Vec<Issue> {
         index: ds.class_index(),
         opts,
     };
+    let checking = Progress::new("checking items", ds.items.len());
     let per_item: Vec<Issue> = ds
         .items
         .par_iter()
-        .flat_map_iter(|item| check_item(&ctx, item))
+        .flat_map_iter(|item| {
+            checking.step();
+            check_item(&ctx, item)
+        })
         .collect();
+    checking.finish();
     issues.extend(per_item);
     issues.extend(check_classes(ds));
     issues.extend(check_repeated_images(ds));
@@ -78,9 +142,12 @@ pub fn lint(ds: &mut Dataset, opts: &LintOptions) -> Vec<Issue> {
 /// Reads the header of every existing image to fill [`Item::actual_size`].
 /// Returns `corrupt-image` issues for unreadable headers.
 pub fn probe_sizes(ds: &mut Dataset) -> Vec<Issue> {
-    ds.items
+    let probing = Progress::new("probing sizes", ds.items.len());
+    let issues = ds
+        .items
         .par_iter_mut()
         .filter_map(|item| {
+            probing.step();
             if !item.image_exists || item.actual_size.is_some() {
                 return None;
             }
@@ -103,7 +170,9 @@ pub fn probe_sizes(ds: &mut Dataset) -> Vec<Issue> {
                 ),
             }
         })
-        .collect()
+        .collect();
+    probing.finish();
+    issues
 }
 
 fn header_is_checkable(item: &Item) -> bool {
@@ -445,6 +514,30 @@ fn fmt_num(v: f64) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn thousands_groups_by_three() {
+        assert_eq!(thousands(0), "0");
+        assert_eq!(thousands(999), "999");
+        assert_eq!(thousands(41000), "41,000");
+        assert_eq!(thousands(120000), "120,000");
+        assert_eq!(thousands(1000000), "1,000,000");
+    }
+
+    // On a pipe (every test run), a Progress writes nothing, however many
+    // steps it takes: `--output json` must stay the only stdout noise, and a
+    // redirected stderr must not collect 100k carriage returns.
+    #[test]
+    fn progress_on_a_pipe_stays_silent() {
+        let p = Progress::new("hashing images", 3);
+        p.step();
+        p.step();
+        p.step();
+        p.finish();
+        assert_eq!(p.done.load(std::sync::atomic::Ordering::Relaxed), 3);
+    }
+
     use super::*;
     use crate::model::{BBox, Class};
 
