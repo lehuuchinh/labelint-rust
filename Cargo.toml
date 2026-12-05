@@ -1,0 +1,30 @@
+[package]
+name = "labelint"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "A fast linter for computer-vision datasets: finds broken labels, train/val leakage and format problems in YOLO, COCO and Pascal VOC datasets."
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/lehuuchinh/labelint-rust"
+readme = "README.md"
+keywords = ["computer-vision", "dataset", "yolo", "coco", "lint"]
+categories = ["command-line-utilities", "computer-vision", "development-tools"]
+exclude = [".github/", "docs/"]
+
+[dependencies]
+anstyle = "1.0.15"
+anyhow = "1.0.105"
+clap = { version = "4.6.10", default-features = false, features = ["std", "derive", "help", "usage", "error-context", "suggestions"] }
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "bmp", "webp", "tiff", "gif"] }
+imagesize = "0.15.0"
+rayon = "1.12.0"
+roxmltree = "0.21.2"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+thiserror = "2.0.21"
+yaml-rust2 = "0.13.2"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

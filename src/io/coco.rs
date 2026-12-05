@@ -1,0 +1,392 @@
+//! COCO object-detection files (`instances_*.json`, Roboflow `_annotations.coco.json`).
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fmt;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+use serde_json::Value;
+
+use super::{LoadOptions, files_with_extension, parent_dir, parent_of_dir, read_class_names};
+use crate::error::{Error, Result};
+use crate::model::{Annotation, BBox, Class, Dataset, Format, Item, Space, display_path};
+use crate::rules::{Issue, Rule};
+
+#[derive(Deserialize)]
+struct CocoFile {
+    #[serde(default)]
+    images: Vec<CocoImage>,
+    #[serde(default)]
+    annotations: Vec<CocoAnnotation>,
+    #[serde(default)]
+    categories: Vec<CocoCategory>,
+}
+
+#[derive(Deserialize)]
+struct CocoImage {
+    id: CocoId,
+    file_name: String,
+    width: Option<f64>,
+    height: Option<f64>,
+}
+
+#[derive(Deserialize)]
+struct CocoAnnotation {
+    id: Option<CocoId>,
+    image_id: CocoId,
+    category_id: CocoId,
+    bbox: Option<Value>,
+    iscrowd: Option<Value>,
+}
+
+#[derive(Deserialize)]
+struct CocoCategory {
+    id: i64,
+    name: String,
+}
+
+/// COCO ids are integers, but some exporters write strings.
+#[derive(Deserialize, Clone, PartialEq, Eq, Hash)]
+#[serde(untagged)]
+enum CocoId {
+    Int(i64),
+    Str(String),
+}
+
+impl CocoId {
+    fn as_i64(&self) -> Option<i64> {
+        match self {
+            CocoId::Int(i) => Some(*i),
+            CocoId::Str(s) => s.trim().parse().ok(),
+        }
+    }
+}
+
+impl fmt::Display for CocoId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            CocoId::Int(i) => write!(f, "{i}"),
+            CocoId::Str(s) => write!(f, "\"{s}\""),
+        }
+    }
+}
+
+pub(crate) fn load(path: &Path, opts: &LoadOptions) -> Result<Dataset> {
+    let (root, files) = if path.is_file() {
+        (parent_dir(path), vec![path.to_path_buf()])
+    } else {
+        (path.to_path_buf(), find_json_files(path))
+    };
+    if files.is_empty() {
+        return Err(Error::Invalid(format!(
+            "no COCO .json files found in `{}`",
+            path.display()
+        )));
+    }
+
+    let mut ds = Dataset::new(Format::Coco, root);
+    let mut categories = BTreeMap::new();
+    for file in &files {
+        load_file(&mut ds, file, opts, &mut categories)?;
+    }
+    if let Some(class_file) = &opts.classes_file {
+        // An explicit class list replaces the categories, ids taken by position.
+        categories = read_class_names(class_file)?
+            .into_iter()
+            .enumerate()
+            .map(|(i, n)| (i as i64, n))
+            .collect();
+    }
+    ds.classes_known = !categories.is_empty();
+    ds.classes = categories
+        .into_iter()
+        .map(|(id, name)| Class { id, name })
+        .collect();
+    if !ds.classes_known {
+        ds.issues.push(Issue::new(
+            Rule::NoClassNames,
+            "the COCO file has no `categories`, so class ids are not checked",
+        ));
+    }
+    Ok(ds)
+}
+
+/// COCO files in `annotations/`, else in the directory, else one level down
+/// (Roboflow puts `_annotations.coco.json` inside each split directory).
+fn find_json_files(dir: &Path) -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = files_with_extension(&dir.join("annotations"), "json").collect();
+    if files.is_empty() {
+        files = files_with_extension(dir, "json").collect();
+    }
+    if files.is_empty() {
+        files = nested_json(dir);
+    }
+    files.sort();
+    files
+}
+
+/// JSON files one directory below `dir`.
+fn nested_json(dir: &Path) -> Vec<PathBuf> {
+    fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .flat_map(|sub| files_with_extension(&sub, "json").collect::<Vec<_>>())
+        .collect()
+}
+
+pub(crate) fn find_nested_json(dir: &Path) -> Option<PathBuf> {
+    nested_json(dir).into_iter().next()
+}
+
+/// `instances_val2017.json` -> `val2017`; `train/_annotations.coco.json` -> `train`.
+fn split_name(file: &Path) -> String {
+    let stem = file
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let stem = stem.trim_end_matches(".json").trim_end_matches(".coco");
+    if stem.starts_with("_annotations") || stem == "annotations" || stem.is_empty() {
+        return parent_dir(file)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+    }
+    for prefix in ["instances_", "annotations_", "person_keypoints_"] {
+        if let Some(rest) = stem.strip_prefix(prefix) {
+            return rest.to_string();
+        }
+    }
+    stem.to_string()
+}
+
+fn load_file(
+    ds: &mut Dataset,
+    file: &Path,
+    opts: &LoadOptions,
+    categories: &mut BTreeMap<i64, String>,
+) -> Result<()> {
+    let text = fs::read_to_string(file).map_err(|e| Error::io(file, e))?;
+    let coco: CocoFile = serde_json::from_str(&text).map_err(|e| Error::Json {
+        path: file.to_path_buf(),
+        source: e,
+    })?;
+    if coco.images.is_empty() && coco.annotations.is_empty() {
+        return Err(Error::Invalid(format!(
+            "{} has no `images` or `annotations`; is it a COCO annotation file?",
+            file.display()
+        )));
+    }
+    let disp = display_path(file);
+    let split = split_name(file);
+
+    for c in coco.categories {
+        categories.entry(c.id).or_insert(c.name);
+    }
+
+    let image_dir = locate_images(file, &split, &coco.images, opts.images_dir.as_deref());
+    if image_dir.is_none() && !coco.images.is_empty() {
+        ds.issues.push(
+            Issue::new(
+                Rule::ImagesNotFound,
+                "could not find the image directory for this file; pass --images DIR",
+            )
+            .file(disp.clone()),
+        );
+    }
+
+    let mut by_id: HashMap<CocoId, usize> = HashMap::new();
+    for img in coco.images {
+        if by_id.contains_key(&img.id) {
+            ds.issues.push(
+                Issue::new(
+                    Rule::InvalidReference,
+                    format!("duplicate image id {} (`{}`)", img.id, img.file_name),
+                )
+                .file(disp.clone()),
+            );
+            continue;
+        }
+        let image_path = match &image_dir {
+            Some(d) => d.join(&img.file_name),
+            None => PathBuf::from(&img.file_name),
+        };
+        let declared_size = match (img.width, img.height) {
+            (Some(w), Some(h)) if w >= 1.0 && h >= 1.0 => {
+                Some((w.round() as u32, h.round() as u32))
+            }
+            _ => None,
+        };
+        by_id.insert(img.id.clone(), ds.items.len());
+        ds.items.push(Item {
+            split: split.clone(),
+            rel_name: img.file_name.replace('\\', "/"),
+            image_exists: image_dir.is_some() && image_path.is_file(),
+            image_unresolved: image_dir.is_none(),
+            image_path,
+            label_path: Some(file.to_path_buf()),
+            source_id: Some(img.id.to_string()),
+            declared_size,
+            ..Item::default()
+        });
+    }
+
+    let mut seen_ann_ids = HashSet::new();
+    for ann in coco.annotations {
+        let ann_name = match &ann.id {
+            Some(id) => format!("annotation {id}"),
+            None => String::from("annotation without id"),
+        };
+        if let Some(id) = &ann.id
+            && !seen_ann_ids.insert(id.clone())
+        {
+            ds.issues.push(
+                Issue::new(
+                    Rule::InvalidReference,
+                    format!("duplicate annotation id {id}"),
+                )
+                .file(disp.clone()),
+            );
+        }
+        let Some(&idx) = by_id.get(&ann.image_id) else {
+            ds.issues.push(
+                Issue::new(
+                    Rule::InvalidReference,
+                    format!(
+                        "{ann_name} refers to image id {}, which is not in `images`",
+                        ann.image_id
+                    ),
+                )
+                .file(disp.clone()),
+            );
+            continue;
+        };
+        let Some(class_id) = ann.category_id.as_i64() else {
+            ds.issues.push(
+                Issue::new(
+                    Rule::ParseError,
+                    format!(
+                        "{ann_name}: category_id {} is not an integer",
+                        ann.category_id
+                    ),
+                )
+                .file(disp.clone()),
+            );
+            continue;
+        };
+        let Some(bbox) = parse_bbox(ann.bbox.as_ref()) else {
+            ds.issues.push(
+                Issue::new(
+                    Rule::ParseError,
+                    format!(
+                        "{ann_name} on `{}`: `bbox` must be [x, y, width, height]",
+                        ds.items[idx].rel_name
+                    ),
+                )
+                .file(disp.clone()),
+            );
+            continue;
+        };
+        let crowd = match &ann.iscrowd {
+            Some(Value::Bool(b)) => *b,
+            Some(Value::Number(n)) => n.as_f64().is_some_and(|v| v != 0.0),
+            _ => false,
+        };
+        ds.items[idx].annotations.push(Annotation {
+            class_id,
+            bbox,
+            space: Space::Pixel,
+            crowd,
+            line: None,
+            source_id: ann.id.as_ref().and_then(CocoId::as_i64),
+        });
+    }
+    Ok(())
+}
+
+fn parse_bbox(v: Option<&Value>) -> Option<BBox> {
+    let arr = v?.as_array()?;
+    if arr.len() != 4 {
+        return None;
+    }
+    let mut n = [0.0f64; 4];
+    for (slot, value) in n.iter_mut().zip(arr) {
+        let f = value.as_f64()?;
+        if !f.is_finite() {
+            return None;
+        }
+        *slot = f;
+    }
+    Some(BBox::from_xywh(n[0], n[1], n[2], n[3]))
+}
+
+/// Picks the directory where most of the first images exist.
+fn locate_images(
+    file: &Path,
+    split: &str,
+    images: &[CocoImage],
+    explicit: Option<&Path>,
+) -> Option<PathBuf> {
+    if let Some(dir) = explicit {
+        return Some(dir.to_path_buf());
+    }
+    let dir = parent_dir(file);
+    let mut candidates = vec![dir.clone(), dir.join("images"), dir.join(split)];
+    if let Some(up) = parent_of_dir(&dir) {
+        candidates.extend([
+            up.join("images").join(split),
+            up.join(split),
+            up.join("images"),
+            up,
+        ]);
+    }
+    let sample: Vec<&str> = images
+        .iter()
+        .take(25)
+        .map(|i| i.file_name.as_str())
+        .collect();
+    let mut best: Option<(usize, PathBuf)> = None;
+    for cand in candidates.into_iter().filter(|c| c.is_dir()) {
+        let hits = sample.iter().filter(|f| cand.join(f).is_file()).count();
+        if hits > 0 && best.as_ref().is_none_or(|(b, _)| hits > *b) {
+            best = Some((hits, cand));
+        }
+    }
+    best.map(|(_, dir)| dir)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn split_names() {
+        assert_eq!(split_name(Path::new("a/instances_val2017.json")), "val2017");
+        assert_eq!(
+            split_name(Path::new("ds/train/_annotations.coco.json")),
+            "train"
+        );
+        assert_eq!(split_name(Path::new("x/custom.json")), "custom");
+    }
+
+    #[test]
+    fn bbox_parsing() {
+        let v: Value = serde_json::json!([1, 2, 3.5, 4]);
+        assert_eq!(
+            parse_bbox(Some(&v)),
+            Some(BBox::from_xywh(1.0, 2.0, 3.5, 4.0))
+        );
+        let bad: Value = serde_json::json!([1, 2, 3]);
+        assert_eq!(parse_bbox(Some(&bad)), None);
+        assert_eq!(parse_bbox(None), None);
+    }
+
+    #[test]
+    fn string_ids() {
+        let id: CocoId = serde_json::from_str("\"17\"").unwrap();
+        assert_eq!(id.as_i64(), Some(17));
+    }
+}

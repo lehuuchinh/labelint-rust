@@ -1,0 +1,462 @@
+use std::collections::HashSet;
+use std::io::{IsTerminal, Write};
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::time::Instant;
+
+use anyhow::{Context, Result, bail};
+use clap::{Args, Parser, Subcommand, ValueEnum};
+
+use labelint::convert::{ConvertOptions, Target};
+use labelint::report::{self, Palette, Summary, color_enabled, group_digits};
+use labelint::{Dataset, Format, LintOptions, LoadOptions, Rule};
+
+/// A fast linter for computer-vision datasets (YOLO, COCO, Pascal VOC).
+#[derive(Parser)]
+#[command(name = "labelint", version, about, max_term_width = 100)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+    /// When to use colors
+    #[arg(long, global = true, value_enum, default_value = "auto")]
+    color: ColorArg,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum ColorArg {
+    Auto,
+    Always,
+    Never,
+}
+
+impl ColorArg {
+    fn palette(self, is_terminal: bool) -> Palette {
+        Palette::new(match self {
+            ColorArg::Auto => color_enabled(is_terminal),
+            ColorArg::Always => true,
+            ColorArg::Never => false,
+        })
+    }
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Check a dataset for broken labels, missing files and train/val leakage
+    Lint(LintArgs),
+    /// Print dataset statistics
+    Stats(StatsArgs),
+    /// Convert a dataset to YOLO or COCO
+    Convert(ConvertArgs),
+    /// Write a stratified train/val/test split as Ultralytics image lists
+    Split(SplitArgs),
+    /// List every lint rule
+    Rules,
+}
+
+#[derive(Args)]
+struct DatasetArgs {
+    /// Dataset directory, YOLO data.yaml, or COCO .json file
+    path: PathBuf,
+    /// Input format (detected when omitted)
+    #[arg(long, value_enum)]
+    format: Option<FormatArg>,
+    /// Image directory for COCO files (searched for when omitted)
+    #[arg(long, value_name = "DIR")]
+    images: Option<PathBuf>,
+    /// Class names, one per line (YOLO without data.yaml, VOC)
+    #[arg(long, value_name = "FILE")]
+    classes: Option<PathBuf>,
+}
+
+impl DatasetArgs {
+    fn load(&self) -> Result<Dataset> {
+        let opts = LoadOptions {
+            format: self.format.map(Format::from),
+            images_dir: self.images.clone(),
+            classes_file: self.classes.clone(),
+        };
+        labelint::load(&self.path, &opts)
+            .with_context(|| format!("cannot load dataset `{}`", self.path.display()))
+    }
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum FormatArg {
+    Yolo,
+    Coco,
+    Voc,
+}
+
+impl From<FormatArg> for Format {
+    fn from(f: FormatArg) -> Self {
+        match f {
+            FormatArg::Yolo => Format::Yolo,
+            FormatArg::Coco => Format::Coco,
+            FormatArg::Voc => Format::Voc,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum Output {
+    Text,
+    Json,
+    /// GitHub Actions annotations
+    Github,
+}
+
+#[derive(Args)]
+struct LintArgs {
+    #[command(flatten)]
+    dataset: DatasetArgs,
+    /// Decode every image: find corrupt files, duplicates and train/val leakage
+    #[arg(long)]
+    deep: bool,
+    /// Report style
+    #[arg(long, short, value_enum, default_value = "text")]
+    output: Output,
+    /// Rules to skip (repeatable or comma-separated)
+    #[arg(long, short = 'A', value_name = "RULE", value_delimiter = ',')]
+    allow: Vec<Rule>,
+    /// Exit with status 1 on warnings too, not only on errors
+    #[arg(long, short = 'D')]
+    deny_warnings: bool,
+    /// Text output: show at most N issues per rule (0 = all)
+    #[arg(long, value_name = "N", default_value_t = 20)]
+    max_per_rule: usize,
+    /// Do not read image headers (faster; disables pixel-based checks for YOLO)
+    #[arg(long)]
+    no_probe: bool,
+    /// IoU at or above which two boxes are duplicates
+    #[arg(long, value_name = "IOU", default_value_t = 0.95)]
+    iou: f64,
+    /// Minimum box width/height in pixels
+    #[arg(long, value_name = "PX", default_value_t = 2.0)]
+    min_box: f64,
+    /// Maximum box aspect ratio
+    #[arg(long, value_name = "RATIO", default_value_t = 20.0)]
+    max_aspect: f64,
+    /// Pixels a box may extend past the image border
+    #[arg(long, value_name = "PX", default_value_t = 1.0)]
+    bounds_tolerance: f64,
+    /// Max Hamming distance (0-64) between image hashes counted as duplicates (--deep)
+    #[arg(long, value_name = "BITS", default_value_t = 4)]
+    hash_distance: u32,
+}
+
+#[derive(Args)]
+struct StatsArgs {
+    #[command(flatten)]
+    dataset: DatasetArgs,
+    /// Report style
+    #[arg(long, short, value_enum, default_value = "text")]
+    output: Output,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum TargetArg {
+    Yolo,
+    Coco,
+}
+
+#[derive(Args)]
+struct ConvertArgs {
+    #[command(flatten)]
+    dataset: DatasetArgs,
+    /// Output format
+    #[arg(long, value_enum)]
+    to: TargetArg,
+    /// Output directory
+    #[arg(long, value_name = "DIR")]
+    out: PathBuf,
+    /// Also copy the images into the output directory
+    #[arg(long)]
+    copy_images: bool,
+    /// Write into a non-empty output directory
+    #[arg(long)]
+    force: bool,
+}
+
+#[derive(Args)]
+struct SplitArgs {
+    #[command(flatten)]
+    dataset: DatasetArgs,
+    /// Split ratios: `0.8,0.2`, `0.7,0.2,0.1` or `train=0.8,val=0.2`
+    #[arg(long, default_value = "0.8,0.2")]
+    ratios: String,
+    /// Random seed
+    #[arg(long, default_value_t = 0)]
+    seed: u64,
+    /// Where to write the lists (default: the dataset directory)
+    #[arg(long, value_name = "DIR")]
+    out: Option<PathBuf>,
+    /// Overwrite existing list files
+    #[arg(long)]
+    force: bool,
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    let color = cli.color;
+    match run(cli) {
+        Ok(code) => code,
+        Err(e) => {
+            let red = color.palette(std::io::stderr().is_terminal()).error;
+            let _ = writeln!(std::io::stderr(), "{red}error{red:#}: {e:#}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn run(cli: Cli) -> Result<ExitCode> {
+    let p = cli.color.palette(std::io::stdout().is_terminal());
+    match cli.command {
+        Command::Lint(args) => lint(args, &p),
+        Command::Stats(args) => stats(args, &p),
+        Command::Convert(args) => convert(args),
+        Command::Split(args) => split(args),
+        Command::Rules => rules(),
+    }
+}
+
+fn lint(args: LintArgs, p: &Palette) -> Result<ExitCode> {
+    if !(0.0..=1.0).contains(&args.iou) {
+        bail!("--iou must be between 0 and 1");
+    }
+    if args.hash_distance > 64 {
+        bail!("--hash-distance must be between 0 and 64");
+    }
+    let start = Instant::now();
+    let mut ds = args.dataset.load()?;
+    let opts = LintOptions {
+        probe_images: !args.no_probe,
+        deep: args.deep,
+        iou_threshold: args.iou,
+        min_box_px: args.min_box,
+        max_aspect: args.max_aspect,
+        bounds_tolerance_px: args.bounds_tolerance,
+        hash_distance: args.hash_distance,
+    };
+    let allowed: HashSet<Rule> = args.allow.iter().copied().collect();
+    let mut issues = labelint::lint(&mut ds, &opts);
+    issues.retain(|i| !allowed.contains(&i.rule));
+
+    let summary = Summary::new(&ds, &issues, start.elapsed());
+    let mut out = std::io::stdout().lock();
+    match args.output {
+        Output::Text => report::write_text(&mut out, &issues, &summary, args.max_per_rule, p)?,
+        Output::Json => report::write_json(&mut out, &issues, &summary)?,
+        Output::Github => report::write_github(&mut out, &issues, &summary)?,
+    }
+    let failed = summary.errors > 0 || (args.deny_warnings && summary.warnings > 0);
+    Ok(if failed {
+        ExitCode::from(1)
+    } else {
+        ExitCode::SUCCESS
+    })
+}
+
+fn stats(args: StatsArgs, p: &Palette) -> Result<ExitCode> {
+    let mut ds = args.dataset.load()?;
+    labelint::lint::probe_sizes(&mut ds);
+    let s = labelint::stats::compute(&ds);
+    let mut out = std::io::stdout().lock();
+    if args.output != Output::Text {
+        serde_json::to_writer_pretty(&mut out, &s)?;
+        writeln!(out)?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    let bold = p.bold;
+    writeln!(
+        out,
+        "{bold}{}{bold:#} dataset: {} images, {} boxes, {} background images",
+        s.format,
+        group_digits(s.images),
+        group_digits(s.annotations),
+        group_digits(s.background_images)
+    )?;
+    if s.missing_images > 0 {
+        writeln!(
+            out,
+            "missing image files: {}",
+            group_digits(s.missing_images)
+        )?;
+    }
+    writeln!(out, "\n{bold}Splits{bold:#}")?;
+    for sp in &s.splits {
+        let name = if sp.name.is_empty() {
+            "(none)"
+        } else {
+            &sp.name
+        };
+        writeln!(
+            out,
+            "  {name:<12} {:>9} images {:>10} boxes {:>9} background",
+            group_digits(sp.images),
+            group_digits(sp.annotations),
+            group_digits(sp.background_images)
+        )?;
+    }
+    writeln!(out, "\n{bold}Classes{bold:#}")?;
+    let name_width = s
+        .classes
+        .iter()
+        .map(|c| c.name.chars().count())
+        .max()
+        .unwrap_or(4)
+        .clamp(4, 30);
+    writeln!(
+        out,
+        "  {:>5}  {:<name_width$}  {:>10}  {:>9}  {:>6}",
+        "id", "name", "boxes", "images", "share"
+    )?;
+    for c in &s.classes {
+        let share = if s.annotations > 0 {
+            100.0 * c.annotations as f64 / s.annotations as f64
+        } else {
+            0.0
+        };
+        writeln!(
+            out,
+            "  {:>5}  {:<name_width$}  {:>10}  {:>9}  {:>5.1}%",
+            c.id,
+            c.name,
+            group_digits(c.annotations),
+            group_digits(c.images),
+            share
+        )?;
+    }
+    let b = &s.boxes_per_image;
+    writeln!(
+        out,
+        "\n{bold}Boxes per image{bold:#}: mean {:.2}, median {}, max {}",
+        b.mean, b.median, b.max
+    )?;
+    let z = &s.box_sizes;
+    write!(
+        out,
+        "{bold}Box sizes{bold:#} (COCO area): small {}, medium {}, large {}",
+        group_digits(z.small),
+        group_digits(z.medium),
+        group_digits(z.large)
+    )?;
+    if z.unknown > 0 {
+        write!(out, ", unknown {}", group_digits(z.unknown))?;
+    }
+    writeln!(out)?;
+    if !s.image_sizes.is_empty() {
+        let sizes: Vec<String> = s
+            .image_sizes
+            .iter()
+            .map(|i| format!("{}x{} ({})", i.width, i.height, group_digits(i.count)))
+            .collect();
+        writeln!(out, "{bold}Image sizes{bold:#}: {}", sizes.join(", "))?;
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn convert(args: ConvertArgs) -> Result<ExitCode> {
+    let mut ds = args.dataset.load()?;
+    labelint::lint::probe_sizes(&mut ds);
+    let opts = ConvertOptions {
+        target: match args.to {
+            TargetArg::Yolo => Target::Yolo,
+            TargetArg::Coco => Target::Coco,
+        },
+        out_dir: args.out.clone(),
+        copy_images: args.copy_images,
+        force: args.force,
+    };
+    let r = labelint::convert::convert(&ds, &opts)?;
+    let mut out = std::io::stdout().lock();
+    writeln!(
+        out,
+        "Wrote {} images and {} boxes to `{}` ({} files)",
+        group_digits(r.images),
+        group_digits(r.annotations),
+        args.out.display(),
+        group_digits(r.files_written)
+    )?;
+    if r.clipped > 0 {
+        writeln!(
+            out,
+            "  clipped to the image border: {} boxes",
+            group_digits(r.clipped)
+        )?;
+    }
+    if r.skipped_annotations > 0 {
+        writeln!(
+            out,
+            "  skipped: {} boxes (crowd, undefined class, or empty after clipping)",
+            group_digits(r.skipped_annotations)
+        )?;
+    }
+    if r.skipped_images > 0 {
+        writeln!(
+            out,
+            "  skipped: {} images whose size is unknown (missing or unreadable file)",
+            group_digits(r.skipped_images)
+        )?;
+    }
+    if !args.copy_images {
+        writeln!(
+            out,
+            "  images were not copied; pass --copy-images to include them"
+        )?;
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn split(args: SplitArgs) -> Result<ExitCode> {
+    let ratios = labelint::split::parse_ratios(&args.ratios).map_err(anyhow::Error::msg)?;
+    let ds = args.dataset.load()?;
+    let plan = labelint::split::stratified_split(&ds, &ratios, args.seed);
+    let out_dir = match &args.out {
+        Some(dir) => dir.clone(),
+        None => ds.root.clone(),
+    };
+    let files = labelint::split::write_lists(&ds, &plan, &out_dir, args.force)?;
+
+    let mut out = std::io::stdout().lock();
+    for ((name, items), file) in plan.iter().zip(&files) {
+        let boxes: usize = items.iter().map(|&i| ds.items[i].annotations.len()).sum();
+        let mut classes: Vec<i64> = items
+            .iter()
+            .flat_map(|&i| ds.items[i].annotations.iter().map(|a| a.class_id))
+            .collect();
+        classes.sort_unstable();
+        classes.dedup();
+        writeln!(
+            out,
+            "{name:<8} {:>9} images {:>10} boxes {:>5} classes  -> {}",
+            group_digits(items.len()),
+            group_digits(boxes),
+            classes.len(),
+            file.display()
+        )?;
+    }
+    writeln!(out, "\nAdd to your data.yaml:")?;
+    for (name, _) in &plan {
+        let file = std::path::absolute(out_dir.join(format!("{name}.txt")))?;
+        writeln!(
+            out,
+            "  {name}: {}",
+            file.to_string_lossy().replace('\\', "/")
+        )?;
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn rules() -> Result<ExitCode> {
+    let mut out = std::io::stdout().lock();
+    for rule in Rule::ALL {
+        writeln!(
+            out,
+            "{:<22} {:<8} {}",
+            rule.code(),
+            rule.severity().as_str(),
+            rule.summary()
+        )?;
+    }
+    Ok(ExitCode::SUCCESS)
+}

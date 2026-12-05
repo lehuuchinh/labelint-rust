@@ -1,0 +1,16 @@
+name: Rule or feature idea
+description: A dataset problem labelint should catch, a format to support, or another feature
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem does it catch or solve?
+      description: Describe the dataset bug or the workflow, ideally with an example.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal
+      description: How should labelint report or handle it? Which severity?

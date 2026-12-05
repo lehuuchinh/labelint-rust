@@ -1,0 +1,676 @@
+//! YOLO (Ultralytics / Darknet) datasets.
+//!
+//! Path rules follow Ultralytics so that labelint sees exactly the files a
+//! trainer would: the label of `.../images/.../x.jpg` is
+//! `.../labels/.../x.txt` (last `images` directory replaced), and a split may
+//! be a directory, a `.txt` list of images, or a list of either.
+
+use std::collections::HashSet;
+use std::fs;
+use std::path::{Component, Path, PathBuf};
+
+use rayon::prelude::*;
+use yaml_rust2::{Yaml, YamlLoader};
+
+use super::{LoadOptions, extension, parent_dir, read_class_names};
+use crate::error::{Error, Result};
+use crate::fsutil::walk_files;
+use crate::model::{Annotation, BBox, Class, Dataset, Format, Item, Space, display_path, is_image};
+use crate::rules::{Issue, Rule};
+
+/// Split keys read from `data.yaml`, in order.
+const SPLIT_KEYS: [&str; 3] = ["train", "val", "test"];
+
+/// Default class-list file names for YOLO datasets without `data.yaml`.
+const CLASS_FILES: [&str; 3] = ["classes.txt", "labels/classes.txt", "obj.names"];
+
+pub(crate) fn load(path: &Path, opts: &LoadOptions) -> Result<Dataset> {
+    if path.is_file() {
+        return load_yaml(path, opts);
+    }
+    if let Some(yaml) = find_data_yaml(path) {
+        return load_yaml(&yaml, opts);
+    }
+    load_dir(path, opts)
+}
+
+/// Finds a dataset YAML in `dir`: `data.yaml`, `dataset.yaml`, or any YAML with `names:`.
+pub(crate) fn find_data_yaml(dir: &Path) -> Option<PathBuf> {
+    for name in ["data.yaml", "data.yml", "dataset.yaml", "dataset.yml"] {
+        let p = dir.join(name);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    let mut yamls: Vec<PathBuf> = super::files_with_extension(dir, "yaml")
+        .chain(super::files_with_extension(dir, "yml"))
+        .collect();
+    yamls.sort();
+    yamls.into_iter().find(|p| {
+        fs::read_to_string(p)
+            .map(|t| t.lines().any(|l| l.starts_with("names:")))
+            .unwrap_or(false)
+    })
+}
+
+fn load_yaml(yaml_path: &Path, opts: &LoadOptions) -> Result<Dataset> {
+    let text = fs::read_to_string(yaml_path).map_err(|e| Error::io(yaml_path, e))?;
+    let docs = YamlLoader::load_from_str(&text).map_err(|e| Error::Yaml {
+        path: yaml_path.to_path_buf(),
+        message: e.to_string(),
+    })?;
+    let doc = docs.into_iter().next().unwrap_or(Yaml::Null);
+    let yaml_dir = parent_dir(yaml_path);
+
+    let root = match doc["path"].as_str() {
+        Some(p) if !p.is_empty() => {
+            let p = Path::new(p);
+            if p.is_absolute() {
+                p.to_path_buf()
+            } else if yaml_dir.join(p).exists() || !p.exists() {
+                yaml_dir.join(p)
+            } else {
+                p.to_path_buf()
+            }
+        }
+        _ => yaml_dir.clone(),
+    };
+    if !root.is_dir() {
+        return Err(Error::Invalid(format!(
+            "dataset root `{}` (from `path:` in {}) does not exist",
+            root.display(),
+            yaml_path.display()
+        )));
+    }
+
+    let mut ds = Dataset::new(Format::Yolo, root.clone());
+    ds.kpt_shape = parse_kpt_shape(&doc["kpt_shape"]);
+    if let Some(file) = &opts.classes_file {
+        set_class_names(&mut ds, read_class_names(file)?);
+    } else if let Some(classes) = parse_names(&doc) {
+        ds.classes = classes;
+        ds.classes_known = true;
+    }
+
+    let yaml_disp = display_path(yaml_path);
+    let mut found_split = false;
+    for key in SPLIT_KEYS {
+        let entries: Vec<String> = match &doc[key] {
+            Yaml::String(s) => vec![s.clone()],
+            Yaml::Array(a) => a
+                .iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect(),
+            _ => Vec::new(),
+        };
+        for entry in entries {
+            found_split = true;
+            let source = resolve_split_path(&root, &entry);
+            add_source(&mut ds, key, &source, Some(&yaml_disp))?;
+        }
+    }
+    if !found_split {
+        return Err(Error::Invalid(format!(
+            "{} has no `train`, `val` or `test` entry",
+            yaml_path.display()
+        )));
+    }
+    if !ds.classes_known {
+        no_class_names(&mut ds);
+    }
+    Ok(ds)
+}
+
+/// Loads a YOLO directory without `data.yaml`.
+fn load_dir(dir: &Path, opts: &LoadOptions) -> Result<Dataset> {
+    let mut ds = Dataset::new(Format::Yolo, dir.to_path_buf());
+    let images_dir = dir.join("images");
+    if images_dir.is_dir() {
+        let mut subdirs = Vec::new();
+        let mut direct_images = false;
+        for entry in fs::read_dir(&images_dir).map_err(|e| Error::io(&images_dir, e))? {
+            let p = entry.map_err(|e| Error::io(&images_dir, e))?.path();
+            if p.is_dir() {
+                subdirs.push(p);
+            } else if is_image(&p) {
+                direct_images = true;
+            }
+        }
+        subdirs.sort();
+        if subdirs.is_empty() || direct_images {
+            add_source(&mut ds, "", &images_dir, None)?;
+        } else {
+            for sub in subdirs {
+                let name = sub
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                add_source(&mut ds, &name, &sub, None)?;
+            }
+        }
+    } else {
+        add_source(&mut ds, "", dir, None)?;
+    }
+
+    let class_file = opts.classes_file.clone().or_else(|| {
+        CLASS_FILES
+            .iter()
+            .map(|f| dir.join(f))
+            .find(|p| p.is_file())
+    });
+    match class_file {
+        Some(file) => set_class_names(&mut ds, read_class_names(&file)?),
+        None => no_class_names(&mut ds),
+    }
+    Ok(ds)
+}
+
+fn set_class_names(ds: &mut Dataset, names: Vec<String>) {
+    ds.classes = names
+        .into_iter()
+        .enumerate()
+        .map(|(i, name)| Class { id: i as i64, name })
+        .collect();
+    ds.classes_known = true;
+}
+
+/// Without names, list the ids actually used so that statistics still work.
+fn no_class_names(ds: &mut Dataset) {
+    let mut ids: Vec<i64> = ds
+        .items
+        .iter()
+        .flat_map(|i| i.annotations.iter().map(|a| a.class_id))
+        .filter(|id| *id >= 0)
+        .collect();
+    ids.sort_unstable();
+    ids.dedup();
+    ds.classes = ids
+        .into_iter()
+        .map(|id| Class {
+            id,
+            name: format!("class{id}"),
+        })
+        .collect();
+    ds.classes_known = false;
+    ds.issues.push(Issue::new(
+        Rule::NoClassNames,
+        "no data.yaml or classes.txt found, so class ids are not checked (use --classes FILE)",
+    ));
+}
+
+fn parse_names(doc: &Yaml) -> Option<Vec<Class>> {
+    match &doc["names"] {
+        Yaml::Array(a) => Some(
+            a.iter()
+                .enumerate()
+                .map(|(i, v)| Class {
+                    id: i as i64,
+                    name: yaml_scalar(v),
+                })
+                .collect(),
+        ),
+        Yaml::Hash(h) => {
+            let mut classes: Vec<Class> = h
+                .iter()
+                .filter_map(|(k, v)| {
+                    let id = match k {
+                        Yaml::Integer(i) => *i,
+                        Yaml::String(s) => s.trim().parse().ok()?,
+                        _ => return None,
+                    };
+                    Some(Class {
+                        id,
+                        name: yaml_scalar(v),
+                    })
+                })
+                .collect();
+            classes.sort_by_key(|c| c.id);
+            Some(classes)
+        }
+        _ => doc["nc"].as_i64().map(|n| {
+            (0..n)
+                .map(|id| Class {
+                    id,
+                    name: format!("class{id}"),
+                })
+                .collect()
+        }),
+    }
+}
+
+fn yaml_scalar(v: &Yaml) -> String {
+    match v {
+        Yaml::String(s) | Yaml::Real(s) => s.clone(),
+        Yaml::Integer(i) => i.to_string(),
+        Yaml::Boolean(b) => b.to_string(),
+        _ => String::from("?"),
+    }
+}
+
+fn parse_kpt_shape(v: &Yaml) -> Option<(usize, usize)> {
+    let a = v.as_vec()?;
+    match a.as_slice() {
+        [k, d] => Some((
+            usize::try_from(k.as_i64()?).ok()?,
+            usize::try_from(d.as_i64()?).ok()?,
+        )),
+        _ => None,
+    }
+}
+
+/// Resolves a split entry the way Ultralytics does, including its fallback
+/// for Roboflow exports that write `../train/images`.
+fn resolve_split_path(root: &Path, entry: &str) -> PathBuf {
+    let p = Path::new(entry);
+    if p.is_absolute() {
+        return p.to_path_buf();
+    }
+    let candidate = root.join(p);
+    if !candidate.exists()
+        && let Some(rest) = entry.strip_prefix("../")
+    {
+        let alt = root.join(rest);
+        if alt.exists() {
+            return alt;
+        }
+    }
+    candidate
+}
+
+/// Adds all images of one split source (a directory or a `.txt` list).
+fn add_source(ds: &mut Dataset, split: &str, source: &Path, yaml: Option<&str>) -> Result<()> {
+    if source.is_dir() {
+        let images: Vec<PathBuf> = walk_files(source)
+            .into_iter()
+            .filter(|p| is_image(p))
+            .collect();
+        let kpt = ds.kpt_shape;
+        let loaded: Vec<(Item, Vec<Issue>)> = images
+            .into_par_iter()
+            .map(|image| {
+                let rel = image.strip_prefix(source).unwrap_or(&image).to_path_buf();
+                load_item(split, &rel, image, true, kpt)
+            })
+            .collect();
+        let mut labels = HashSet::new();
+        for (item, issues) in loaded {
+            if let Some(l) = &item.label_path {
+                labels.insert(l.clone());
+            }
+            ds.items.push(item);
+            ds.issues.extend(issues);
+        }
+        report_orphan_labels(ds, source, &labels);
+    } else if source.is_file() && extension(source).as_deref() == Some("txt") {
+        let text = fs::read_to_string(source).map_err(|e| Error::io(source, e))?;
+        let list_dir = parent_dir(source);
+        let lines: Vec<&str> = text
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .collect();
+        let (root, kpt) = (&ds.root, ds.kpt_shape);
+        let loaded: Vec<(Item, Vec<Issue>)> = lines
+            .into_par_iter()
+            .map(|line| {
+                let image = resolve_list_entry(root, &list_dir, line);
+                let rel = image
+                    .strip_prefix(root)
+                    .map(Path::to_path_buf)
+                    .unwrap_or_else(|_| PathBuf::from(image.file_name().unwrap_or_default()));
+                let exists = image.is_file();
+                load_item(split, &rel, image, exists, kpt)
+            })
+            .collect();
+        for (item, issues) in loaded {
+            ds.items.push(item);
+            ds.issues.extend(issues);
+        }
+    } else {
+        let mut issue = Issue::new(
+            Rule::ImagesNotFound,
+            format!(
+                "split `{split}` points to `{}`, which does not exist",
+                display_path(source)
+            ),
+        );
+        if let Some(y) = yaml {
+            issue = issue.file(y);
+        }
+        ds.issues.push(issue);
+    }
+    Ok(())
+}
+
+fn resolve_list_entry(root: &Path, list_dir: &Path, line: &str) -> PathBuf {
+    if let Some(rest) = line.strip_prefix("./") {
+        return list_dir.join(rest);
+    }
+    let p = Path::new(line);
+    if p.is_absolute() {
+        return p.to_path_buf();
+    }
+    let from_root = root.join(p);
+    if from_root.exists() {
+        from_root
+    } else {
+        list_dir.join(p)
+    }
+}
+
+/// Builds the item of one image and parses its label file, if any.
+fn load_item(
+    split: &str,
+    rel: &Path,
+    image: PathBuf,
+    image_exists: bool,
+    kpt_shape: Option<(usize, usize)>,
+) -> (Item, Vec<Issue>) {
+    let label = img2label(&image);
+    let mut item = Item {
+        split: split.to_string(),
+        rel_name: display_path(rel),
+        image_exists,
+        image_path: image,
+        ..Item::default()
+    };
+    let mut issues = Vec::new();
+    match fs::read(&label) {
+        Ok(bytes) => {
+            parse_label_bytes(&mut item, &label, bytes, kpt_shape, &mut issues);
+            item.label_path = Some(label);
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => item.label_missing = true,
+        Err(e) => {
+            issues.push(
+                Issue::new(Rule::ParseError, format!("cannot read file: {e}"))
+                    .file(display_path(&label)),
+            );
+            item.label_path = Some(label);
+        }
+    }
+    (item, issues)
+}
+
+/// Reports label files that no image points to.
+fn report_orphan_labels(ds: &mut Dataset, image_dir: &Path, known: &HashSet<PathBuf>) {
+    let label_dir = swap_images_dir(image_dir, true);
+    if label_dir == image_dir || !label_dir.is_dir() {
+        return;
+    }
+    let source = display_path(image_dir);
+    for p in walk_files(&label_dir) {
+        let p = p.as_path();
+        let is_label = extension(p).as_deref() == Some("txt")
+            && p.file_name().is_some_and(|n| n != "classes.txt");
+        if is_label && !known.contains(p) {
+            ds.issues.push(
+                Issue::new(
+                    Rule::MissingImage,
+                    format!("label file has no matching image in `{source}`"),
+                )
+                .file(display_path(p)),
+            );
+        }
+    }
+}
+
+fn parse_label_bytes(
+    item: &mut Item,
+    label: &Path,
+    bytes: Vec<u8>,
+    kpt_shape: Option<(usize, usize)>,
+    issues: &mut Vec<Issue>,
+) {
+    let disp = display_path(label);
+    let Ok(text) = String::from_utf8(bytes) else {
+        issues.push(Issue::new(Rule::ParseError, "file is not valid UTF-8 text").file(disp));
+        return;
+    };
+    let mut objects = 0usize;
+    for (i, line) in text.trim_start_matches('\u{feff}').lines().enumerate() {
+        let line_no = i + 1;
+        let t = line.trim();
+        if t.is_empty() {
+            continue;
+        }
+        objects += 1;
+        match parse_line(t, kpt_shape) {
+            Ok(parsed) => {
+                if let Some(msg) = parsed.not_normalized {
+                    issues
+                        .push(Issue::new(Rule::NotNormalized, msg).at(disp.clone(), Some(line_no)));
+                }
+                item.annotations.push(Annotation {
+                    class_id: parsed.class_id,
+                    bbox: parsed.bbox,
+                    space: Space::Normalized,
+                    crowd: false,
+                    line: Some(line_no),
+                    source_id: None,
+                });
+            }
+            Err(msg) => {
+                issues.push(Issue::new(Rule::ParseError, msg).at(disp.clone(), Some(line_no)));
+            }
+        }
+    }
+    item.label_empty = objects == 0;
+}
+
+/// A successfully parsed YOLO label line.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ParsedLine {
+    /// The class id.
+    pub class_id: i64,
+    /// The box (normalized corners); for polygons, their bounding box.
+    pub bbox: BBox,
+    /// Set when a coordinate lies outside `[0, 1]`.
+    pub not_normalized: Option<String>,
+}
+
+/// Parses one non-empty YOLO label line.
+///
+/// Accepts `class cx cy w h`, segmentation polygons `class x1 y1 x2 y2 ...`
+/// and, when `kpt_shape` is given, pose lines `class cx cy w h k1 k2 ...`.
+pub fn parse_line(
+    line: &str,
+    kpt_shape: Option<(usize, usize)>,
+) -> std::result::Result<ParsedLine, String> {
+    let mut tokens = line.split_whitespace();
+    let class_tok = tokens.next().ok_or_else(|| String::from("empty line"))?;
+    let class: f64 = class_tok
+        .parse()
+        .map_err(|_| format!("class id `{class_tok}` is not a number"))?;
+    if !class.is_finite() || class.fract() != 0.0 {
+        return Err(format!("class id `{class_tok}` is not an integer"));
+    }
+    let class_id = class as i64;
+
+    let mut values = Vec::with_capacity(4);
+    for tok in tokens {
+        let v: f64 = tok
+            .parse()
+            .map_err(|_| format!("value `{tok}` is not a number"))?;
+        if !v.is_finite() {
+            return Err(format!("value `{tok}` is not a finite number"));
+        }
+        values.push(v);
+    }
+
+    let n = values.len();
+    let (bbox, checked) = match kpt_shape {
+        Some((k, d)) => {
+            let expected = 4 + k * d;
+            if n != expected {
+                return Err(format!(
+                    "expected {expected} values after the class id (box + {k}x{d} keypoints), found {n}"
+                ));
+            }
+            (
+                BBox::from_cxcywh(values[0], values[1], values[2], values[3]),
+                &values[..4],
+            )
+        }
+        None if n == 4 => (
+            BBox::from_cxcywh(values[0], values[1], values[2], values[3]),
+            &values[..],
+        ),
+        None if n >= 6 && n.is_multiple_of(2) => {
+            let xs = values.iter().step_by(2);
+            let ys = values.iter().skip(1).step_by(2);
+            let bbox = BBox {
+                x0: xs.clone().copied().fold(f64::INFINITY, f64::min),
+                y0: ys.clone().copied().fold(f64::INFINITY, f64::min),
+                x1: xs.copied().fold(f64::NEG_INFINITY, f64::max),
+                y1: ys.copied().fold(f64::NEG_INFINITY, f64::max),
+            };
+            (bbox, &values[..])
+        }
+        None => {
+            return Err(format!(
+                "expected 4 values after the class id (cx cy w h) or a polygon of x y pairs, found {n}"
+            ));
+        }
+    };
+
+    let not_normalized = checked.iter().find(|v| !(0.0..=1.0).contains(*v)).map(|v| {
+        format!(
+            "value {v} is outside [0, 1]; YOLO coordinates must be normalized, and Ultralytics skips this whole image"
+        )
+    });
+    Ok(ParsedLine {
+        class_id,
+        bbox,
+        not_normalized,
+    })
+}
+
+/// Returns the label path Ultralytics uses for `image`: the last `images`
+/// directory becomes `labels` and the extension becomes `.txt`.
+pub fn img2label(image: &Path) -> PathBuf {
+    let mut label = swap_images_dir(image, false);
+    label.set_extension("txt");
+    label
+}
+
+/// Replaces the last `images` component with `labels`. The final component is
+/// only considered when `include_last` is set (it is a file name otherwise).
+fn swap_images_dir(path: &Path, include_last: bool) -> PathBuf {
+    let comps: Vec<Component> = path.components().collect();
+    let searchable = if include_last {
+        comps.len()
+    } else {
+        comps.len().saturating_sub(1)
+    };
+    let idx = comps[..searchable]
+        .iter()
+        .rposition(|c| c.as_os_str() == "images");
+    let mut out = PathBuf::new();
+    for (i, c) in comps.iter().enumerate() {
+        if Some(i) == idx {
+            out.push("labels");
+        } else {
+            out.push(c.as_os_str());
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn label_path_replaces_last_images_dir() {
+        assert_eq!(
+            img2label(Path::new("data/images/train/images/a.jpg")),
+            PathBuf::from("data/images/train/labels/a.txt")
+        );
+        assert_eq!(
+            img2label(Path::new("flat/a.b.png")),
+            PathBuf::from("flat/a.b.txt")
+        );
+        // A file called `images.jpg` is not a directory.
+        assert_eq!(
+            img2label(Path::new("x/images.jpg")),
+            PathBuf::from("x/images.txt")
+        );
+    }
+
+    #[test]
+    fn label_dir_for_image_dir() {
+        assert_eq!(
+            swap_images_dir(Path::new("d/images/val"), true),
+            PathBuf::from("d/labels/val")
+        );
+        assert_eq!(
+            swap_images_dir(Path::new("d/images"), true),
+            PathBuf::from("d/labels")
+        );
+    }
+
+    #[test]
+    fn parses_box_line() {
+        let p = parse_line("3 0.5 0.5 0.2 0.4", None).unwrap();
+        assert_eq!(p.class_id, 3);
+        assert!(p.not_normalized.is_none());
+        assert!((p.bbox.x0 - 0.4).abs() < 1e-12);
+    }
+
+    #[test]
+    fn accepts_float_class_id() {
+        assert_eq!(parse_line("2.0 0.5 0.5 0.1 0.1", None).unwrap().class_id, 2);
+        assert!(parse_line("2.5 0.5 0.5 0.1 0.1", None).is_err());
+    }
+
+    #[test]
+    fn parses_polygon_bounds() {
+        let p = parse_line("0 0.1 0.2 0.5 0.2 0.3 0.6", None).unwrap();
+        assert_eq!(
+            p.bbox,
+            BBox {
+                x0: 0.1,
+                y0: 0.2,
+                x1: 0.5,
+                y1: 0.6
+            }
+        );
+    }
+
+    #[test]
+    fn flags_unnormalized_values() {
+        let p = parse_line("0 320 240 50 60", None).unwrap();
+        assert!(p.not_normalized.unwrap().contains("outside [0, 1]"));
+        assert!(
+            parse_line("0 0.5 0.5 -0.1 0.2", None)
+                .unwrap()
+                .not_normalized
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn rejects_bad_field_counts() {
+        assert!(parse_line("0 0.5 0.5 0.2", None).is_err());
+        assert!(parse_line("0 0.5 0.5 0.2 0.2 0.3", None).is_err());
+        assert!(parse_line("x 0.5 0.5 0.2 0.2", None).is_err());
+        assert!(parse_line("0 0.5 nan 0.2 0.2", None).is_err());
+    }
+
+    #[test]
+    fn pose_lines_need_keypoints() {
+        let ok = "0 0.5 0.5 0.2 0.2 0.1 0.1 2 0.2 0.2 1";
+        assert!(parse_line(ok, Some((2, 3))).is_ok());
+        assert!(parse_line("0 0.5 0.5 0.2 0.2", Some((2, 3))).is_err());
+    }
+
+    #[test]
+    fn roboflow_relative_paths() {
+        let dir = std::env::temp_dir().join(format!("labelint-rf-{}", std::process::id()));
+        fs::create_dir_all(dir.join("train/images")).unwrap();
+        let resolved = resolve_split_path(&dir, "../train/images");
+        assert_eq!(resolved, dir.join("train/images"));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+}

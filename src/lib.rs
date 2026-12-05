@@ -1,0 +1,39 @@
+//! # labelint
+//!
+//! A fast linter for computer-vision datasets. It loads YOLO, COCO and Pascal
+//! VOC detection datasets into one model and finds the problems that silently
+//! hurt training: labels a trainer will discard, boxes outside the image,
+//! duplicate or conflicting boxes, missing files, and the same image in both
+//! the training and the validation split.
+//!
+//! ```no_run
+//! use std::path::Path;
+//! use labelint::{LintOptions, LoadOptions, Severity};
+//!
+//! let mut ds = labelint::load(Path::new("datasets/coco8/data.yaml"), &LoadOptions::default())?;
+//! let issues = labelint::lint(&mut ds, &LintOptions::default());
+//! for issue in issues.iter().filter(|i| i.severity == Severity::Error) {
+//!     println!("{}: {}", issue.rule, issue.message);
+//! }
+//! # Ok::<(), labelint::Error>(())
+//! ```
+
+#![warn(missing_docs)]
+
+pub mod convert;
+pub mod error;
+mod fsutil;
+pub mod io;
+pub mod lint;
+pub mod model;
+pub mod phash;
+pub mod report;
+pub mod rules;
+pub mod split;
+pub mod stats;
+
+pub use error::{Error, Result};
+pub use io::{LoadOptions, detect_format, load};
+pub use lint::{LintOptions, lint};
+pub use model::{Annotation, BBox, Class, Dataset, Format, Item, Space};
+pub use rules::{Issue, Rule, Severity};

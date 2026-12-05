@@ -1,0 +1,222 @@
+# labelint
+
+**A fast linter for computer-vision datasets.** labelint checks YOLO, COCO and
+Pascal VOC detection datasets for the problems that silently hurt training:
+labels your trainer throws away, boxes outside the image, duplicate and
+conflicting boxes, missing files, and the same picture in both the training and
+the validation split.
+
+[![CI](https://github.com/lehuuchinh/labelint-rust/actions/workflows/ci.yml/badge.svg)](https://github.com/lehuuchinh/labelint-rust/actions/workflows/ci.yml)
+![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)
+![MSRV 1.88](https://img.shields.io/badge/rustc-1.88+-orange)
+
+It is a single binary with no Python, no GPU and no setup. It works like
+`clippy` or `ruff`, but for datasets: rule names, `file:line` locations, JSON
+output, GitHub Actions annotations, and exit codes for CI.
+
+```text
+$ labelint lint coco128 --max-per-rule 2
+error[missing-image]: label file has no matching image in `coco128/images/train2017`
+  --> coco128/labels/train2017/000000000656.txt
+
+error[missing-image]: label file has no matching image in `coco128/images/train2017`
+  --> coco128/labels/train2017/000000000659.txt
+
+warning[missing-label]: image has no label file
+  --> coco128/images/train2017/000000000250.jpg
+
+warning[missing-label]: image has no label file
+  --> coco128/images/train2017/000000000508.jpg
+
+warning[tiny-box]: box is only 1.86 x 2.76 px
+  --> coco128/labels/train2017/000000000531.txt:6
+
+warning[tiny-box]: box is only 1.81 x 1.93 px
+  --> coco128/labels/train2017/000000000540.txt:7
+
+note[no-class-names]: no data.yaml or classes.txt found, so class ids are not checked (use --classes FILE)
+
+Issues by rule
+        2  error    missing-image
+        2  warning  missing-label
+        3  warning  tiny-box
+        1  note     no-class-names
+  (1 issue not shown above; use --max-per-rule 0 to list all)
+
+Checked 128 images and 929 boxes (yolo) in 0.07s: 2 errors, 5 warnings, 1 note
+```
+
+That is real output on Ultralytics' own `coco128` sample. Two of its label
+files have no image, and two images have no labels. The two files have the same
+count (128 each), so a quick `ls | wc -l` does not show it.
+
+## Why
+
+Most dataset bugs do not crash anything. They make the model a bit worse, or
+make your metrics look better than they are:
+
+- **A YOLO coordinate above 1.0 removes the whole image.** Ultralytics treats a
+  label file with any value outside `[0, 1]` as corrupt and skips the image and
+  all its boxes, with one warning line in a long log. labelint reports the file
+  and the line (`not-normalized`).
+- **The same image in train and val inflates mAP.** Frames from one video,
+  re-exported copies and resized duplicates leak between splits. With `--deep`,
+  labelint compares perceptual hashes of every image and reports near-duplicates
+  across splits (`split-leakage`).
+- **Duplicate and conflicting boxes** usually come from merged annotation
+  exports or double-clicks in the labeling tool (`duplicate-box`,
+  `conflicting-labels`).
+- **COCO files that do not match the images**: wrong `width`/`height` (often
+  EXIF rotation), annotations pointing at deleted images, duplicate ids
+  (`size-mismatch`, `invalid-reference`, `missing-image`).
+
+## Install
+
+From source, with [Rust](https://rustup.rs) 1.88 or newer:
+
+```sh
+cargo install --git https://github.com/lehuuchinh/labelint-rust
+```
+
+Pre-built binaries for Linux, macOS and Windows are attached to each
+[release](https://github.com/lehuuchinh/labelint-rust/releases).
+
+## Usage
+
+```sh
+labelint lint path/to/dataset            # directory, data.yaml or COCO .json
+labelint lint data.yaml --deep           # also decode images: corrupt files, duplicates, leakage
+labelint lint coco/ --output json        # machine-readable
+labelint stats path/to/dataset           # class balance, box sizes, image sizes
+labelint convert coco/ --to yolo --out yolo/ --copy-images
+labelint split path/to/dataset --ratios 0.8,0.1,0.1 --seed 42
+labelint rules                           # every rule with its severity
+```
+
+`lint` exits with status **0** when there are no errors, **1** when there are
+errors (or warnings, with `-D`/`--deny-warnings`), and **2** when the dataset
+cannot be read.
+
+### Formats
+
+The format is detected from the path. You can force it with `--format`.
+
+| Format | What labelint reads |
+| --- | --- |
+| **YOLO** (Ultralytics, Darknet, Roboflow export) | `data.yaml` with `train`/`val`/`test` as directories, `.txt` image lists or lists of either. Label paths follow the Ultralytics rule (`.../images/...` becomes `.../labels/...`). Works without `data.yaml` too: `images/` + `labels/`, optional `classes.txt`. Boxes, segmentation polygons and pose keypoints (`kpt_shape`) are supported. |
+| **COCO** | `instances_*.json` files, or a directory with `annotations/*.json`, or Roboflow's `<split>/_annotations.coco.json`. The image directory is found automatically or given with `--images`. |
+| **Pascal VOC** | `Annotations/*.xml` + `JPEGImages/`, splits from `ImageSets/Main/{train,val,test}.txt`, classes from the XML files or from `--classes`. |
+
+### Rules
+
+| Rule | Severity | What it means |
+| --- | --- | --- |
+| `parse-error` | error | A label line or annotation record could not be parsed. |
+| `class-out-of-range` | error | Class id is negative or not defined in the class list. |
+| `not-normalized` | error | YOLO value outside `[0, 1]`; Ultralytics skips the whole image. |
+| `degenerate-box` | error | Box has zero or negative width or height. |
+| `missing-image` | error | Annotation refers to an image file that does not exist. |
+| `images-not-found` | error | A split or COCO file points to images that cannot be found. |
+| `corrupt-image` | error | Image file cannot be read or decoded. |
+| `size-mismatch` | error | Image size in the annotation differs from the real image. |
+| `invalid-reference` | error | COCO file has duplicate ids or dangling references. |
+| `split-leakage` | error | The same image (or, with `--deep`, a near-identical one) is in two splits. |
+| `box-out-of-bounds` | warning | Box extends beyond the image border. |
+| `missing-label` | warning | Image has no label file (trainers treat it as background). |
+| `duplicate-box` | warning | Two boxes of the same class cover the same object (IoU ≥ 0.95). |
+| `conflicting-labels` | warning | Two boxes of different classes cover the same object. |
+| `tiny-box` | warning | Box is smaller than `--min-box` pixels (default 2) in width or height. |
+| `extreme-aspect-ratio` | warning | Box aspect ratio is above `--max-aspect` (default 20). |
+| `unused-class` | warning | Class is defined but has no annotations. |
+| `duplicate-image` | warning | Near-identical images inside one split (`--deep`). |
+| `empty-label` | note | Label file is empty (background image). |
+| `no-class-names` | note | Class names not found, so class ids cannot be validated. |
+
+Skip rules with `--allow missing-label,empty-label`. Thresholds can be changed
+with `--iou`, `--min-box`, `--max-aspect`, `--bounds-tolerance` and
+`--hash-distance`.
+
+### In CI
+
+Lint the dataset on every pull request that changes it. With `--output github`
+the problems show up as annotations on the changed files:
+
+```yaml
+# .github/workflows/dataset.yml
+on:
+  pull_request:
+    paths: ["datasets/**"]
+jobs:
+  labelint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo install --locked --git https://github.com/lehuuchinh/labelint-rust
+      - run: labelint lint datasets/my-data/data.yaml --deep --output github
+```
+
+### Stratified splits
+
+`labelint split` writes `train.txt` / `val.txt` / `test.txt` image lists that
+Ultralytics reads directly. It uses iterative stratification (Sechidis et al.,
+2011): the rarest class is placed first, so every split gets its share of
+every class, which a random split often misses. The same `--seed` always gives
+the same split.
+
+## Performance
+
+labelint loads, parses and checks in parallel. On a laptop (AMD Ryzen 7 6800H,
+8 cores, Windows 11, warm file cache), with 5,120 JPEG images (640x480) and
+37,160 boxes:
+
+| Command | Time |
+| --- | --- |
+| `labelint lint --no-probe` (labels only) | 0.12 s |
+| `labelint lint` (labels + image headers) | 0.6 to 0.7 s |
+| `labelint lint --deep` (decode and hash every image) | 1.5 s |
+
+## As a library
+
+```rust
+use std::path::Path;
+use labelint::{LintOptions, LoadOptions, Severity};
+
+fn main() -> Result<(), labelint::Error> {
+    let mut ds = labelint::load(Path::new("datasets/coco8/data.yaml"), &LoadOptions::default())?;
+    for issue in labelint::lint(&mut ds, &LintOptions::default()) {
+        if issue.severity == Severity::Error {
+            println!("{}: {}", issue.rule, issue.message);
+        }
+    }
+    Ok(())
+}
+```
+
+## Roadmap
+
+- `pip install labelint`: Python bindings, so a notebook or training script can
+  call the linter directly.
+- `--fix`: clip boxes, drop exact duplicates and degenerate boxes, write a clean copy.
+- Polygon and mask checks (self-intersection, tiny areas) and keypoint checks.
+- More formats: CVAT, LabelMe, Label Studio, YOLO OBB.
+- Model-assisted checks: given predictions, flag boxes that are likely
+  mislabeled or missing.
+- A config file (`labelint.toml`) and an HTML report.
+
+Ideas and bug reports are welcome, especially false positives. If a rule fires
+on something that is fine, please open an issue with a small example.
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). In short: `cargo fmt`,
+`cargo clippy --all-targets -- -D warnings`, `cargo test`, and add a test for
+any new rule.
+
+## License
+
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or
+[MIT license](LICENSE-MIT) at your option. Unless you explicitly state
+otherwise, any contribution intentionally submitted for inclusion in labelint
+by you, as defined in the Apache-2.0 license, shall be dual licensed as above,
+without any additional terms or conditions.

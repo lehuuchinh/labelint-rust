@@ -1,0 +1,337 @@
+//! A format-independent view of a detection dataset.
+//!
+//! Every loader (YOLO, COCO, Pascal VOC) produces a [`Dataset`]; every check,
+//! statistic and converter works on this model only.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use serde::Serialize;
+
+use crate::rules::Issue;
+
+/// The on-disk annotation format.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Format {
+    /// Ultralytics / Darknet `.txt` files with normalized `class cx cy w h`.
+    Yolo,
+    /// A COCO `instances_*.json` file.
+    Coco,
+    /// Pascal VOC `.xml` files, one per image.
+    Voc,
+}
+
+impl Format {
+    /// Lowercase name.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Format::Yolo => "yolo",
+            Format::Coco => "coco",
+            Format::Voc => "voc",
+        }
+    }
+}
+
+impl std::fmt::Display for Format {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// A class (category) of the dataset.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Class {
+    /// The id used in annotations (YOLO index, COCO `category_id`).
+    pub id: i64,
+    /// Human-readable name.
+    pub name: String,
+}
+
+/// The coordinate space of a [`BBox`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Space {
+    /// Fractions of the image width and height, as in YOLO.
+    Normalized,
+    /// Pixels, as in COCO and VOC.
+    Pixel,
+}
+
+/// An axis-aligned box given by its corners.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct BBox {
+    /// Left edge.
+    pub x0: f64,
+    /// Top edge.
+    pub y0: f64,
+    /// Right edge.
+    pub x1: f64,
+    /// Bottom edge.
+    pub y1: f64,
+}
+
+impl BBox {
+    /// Builds a box from a YOLO-style center, width and height.
+    pub fn from_cxcywh(cx: f64, cy: f64, w: f64, h: f64) -> Self {
+        BBox {
+            x0: cx - w / 2.0,
+            y0: cy - h / 2.0,
+            x1: cx + w / 2.0,
+            y1: cy + h / 2.0,
+        }
+    }
+
+    /// Builds a box from a COCO-style top-left corner, width and height.
+    pub fn from_xywh(x: f64, y: f64, w: f64, h: f64) -> Self {
+        BBox {
+            x0: x,
+            y0: y,
+            x1: x + w,
+            y1: y + h,
+        }
+    }
+
+    /// Width (may be negative for malformed boxes).
+    pub fn width(&self) -> f64 {
+        self.x1 - self.x0
+    }
+
+    /// Height (may be negative for malformed boxes).
+    pub fn height(&self) -> f64 {
+        self.y1 - self.y0
+    }
+
+    /// Area, or 0 for degenerate boxes.
+    pub fn area(&self) -> f64 {
+        self.width().max(0.0) * self.height().max(0.0)
+    }
+
+    /// Multiplies x by `sx` and y by `sy`.
+    pub fn scale(&self, sx: f64, sy: f64) -> Self {
+        BBox {
+            x0: self.x0 * sx,
+            y0: self.y0 * sy,
+            x1: self.x1 * sx,
+            y1: self.y1 * sy,
+        }
+    }
+
+    /// Clips the box to `[0, w] x [0, h]`.
+    pub fn clip(&self, w: f64, h: f64) -> Self {
+        BBox {
+            x0: self.x0.clamp(0.0, w),
+            y0: self.y0.clamp(0.0, h),
+            x1: self.x1.clamp(0.0, w),
+            y1: self.y1.clamp(0.0, h),
+        }
+    }
+
+    /// Intersection over union with another box in the same space.
+    pub fn iou(&self, other: &BBox) -> f64 {
+        let iw = (self.x1.min(other.x1) - self.x0.max(other.x0)).max(0.0);
+        let ih = (self.y1.min(other.y1) - self.y0.max(other.y0)).max(0.0);
+        let inter = iw * ih;
+        let union = self.area() + other.area() - inter;
+        if union <= 0.0 { 0.0 } else { inter / union }
+    }
+}
+
+/// One object annotation.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Annotation {
+    /// Class id as written in the source (not an index into [`Dataset::classes`]).
+    pub class_id: i64,
+    /// The box.
+    pub bbox: BBox,
+    /// The coordinate space of `bbox`.
+    pub space: Space,
+    /// COCO `iscrowd` flag.
+    pub crowd: bool,
+    /// 1-based line in the label file (YOLO).
+    pub line: Option<usize>,
+    /// Annotation id (COCO) or object index (VOC).
+    pub source_id: Option<i64>,
+}
+
+impl Annotation {
+    /// Returns the box in pixels, if it can be computed.
+    pub fn pixel_bbox(&self, size: Option<(u32, u32)>) -> Option<BBox> {
+        match self.space {
+            Space::Pixel => Some(self.bbox),
+            Space::Normalized => size.map(|(w, h)| self.bbox.scale(f64::from(w), f64::from(h))),
+        }
+    }
+}
+
+/// One image and its annotations.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct Item {
+    /// Split name (`train`, `val`, ...); empty when the dataset has no splits.
+    pub split: String,
+    /// Image path relative to its split's image directory (or the COCO `file_name`).
+    pub rel_name: String,
+    /// Where the image is, or should be.
+    pub image_path: PathBuf,
+    /// Whether `image_path` exists.
+    pub image_exists: bool,
+    /// When `true`, nobody knows where the image should be, so a missing image
+    /// is not reported per item (an `images-not-found` issue is reported instead).
+    pub image_unresolved: bool,
+    /// The file the annotations come from (YOLO `.txt`, VOC `.xml`, COCO `.json`).
+    pub label_path: Option<PathBuf>,
+    /// YOLO: the image has no label file.
+    pub label_missing: bool,
+    /// YOLO: the label file exists but holds no objects and no errors.
+    pub label_empty: bool,
+    /// COCO / VOC image id or file stem, used in messages.
+    pub source_id: Option<String>,
+    /// Width and height written in the annotation (COCO / VOC).
+    pub declared_size: Option<(u32, u32)>,
+    /// Width and height read from the image header.
+    pub actual_size: Option<(u32, u32)>,
+    /// The objects in the image.
+    pub annotations: Vec<Annotation>,
+}
+
+impl Item {
+    /// The best known image size: the real one, else the declared one.
+    pub fn size(&self) -> Option<(u32, u32)> {
+        self.actual_size.or(self.declared_size)
+    }
+
+    /// The image path as displayed to users.
+    pub fn image_display(&self) -> String {
+        display_path(&self.image_path)
+    }
+
+    /// The label path as displayed to users, falling back to the image.
+    pub fn label_display(&self) -> String {
+        match &self.label_path {
+            Some(p) => display_path(p),
+            None => self.image_display(),
+        }
+    }
+}
+
+/// A loaded dataset.
+#[derive(Debug, Clone, Serialize)]
+pub struct Dataset {
+    /// Source format.
+    pub format: Format,
+    /// The directory the dataset lives in.
+    pub root: PathBuf,
+    /// Known classes, sorted by id.
+    pub classes: Vec<Class>,
+    /// Whether `classes` comes from the dataset (as opposed to being unknown).
+    pub classes_known: bool,
+    /// YOLO pose datasets: keypoints per object and values per keypoint.
+    pub kpt_shape: Option<(usize, usize)>,
+    /// All images.
+    pub items: Vec<Item>,
+    /// Problems found while loading.
+    pub issues: Vec<Issue>,
+}
+
+impl Dataset {
+    /// Creates an empty dataset.
+    pub fn new(format: Format, root: impl Into<PathBuf>) -> Self {
+        Dataset {
+            format,
+            root: root.into(),
+            classes: Vec::new(),
+            classes_known: false,
+            kpt_shape: None,
+            items: Vec::new(),
+            issues: Vec::new(),
+        }
+    }
+
+    /// Maps class ids to their index in [`Dataset::classes`].
+    pub fn class_index(&self) -> HashMap<i64, usize> {
+        self.classes
+            .iter()
+            .enumerate()
+            .map(|(i, c)| (c.id, i))
+            .collect()
+    }
+
+    /// Split names in order of first appearance.
+    pub fn splits(&self) -> Vec<String> {
+        let mut seen = Vec::<String>::new();
+        for item in &self.items {
+            if !seen.contains(&item.split) {
+                seen.push(item.split.clone());
+            }
+        }
+        seen
+    }
+
+    /// Total number of annotations.
+    pub fn annotation_count(&self) -> usize {
+        self.items.iter().map(|i| i.annotations.len()).sum()
+    }
+}
+
+/// Formats a path the way users typed it, with forward slashes.
+pub fn display_path(path: &Path) -> String {
+    let s = path.to_string_lossy().replace('\\', "/");
+    match s.strip_prefix("./") {
+        Some(rest) => rest.to_string(),
+        None => s,
+    }
+}
+
+/// Image file extensions accepted by Ultralytics.
+pub const IMAGE_EXTENSIONS: [&str; 11] = [
+    "bmp", "dng", "jpeg", "jpg", "mpo", "png", "tif", "tiff", "webp", "pfm", "heic",
+];
+
+/// Whether `path` has an image extension (case-insensitive).
+pub fn is_image(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| IMAGE_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn iou_of_identical_boxes_is_one() {
+        let a = BBox::from_xywh(10.0, 10.0, 20.0, 20.0);
+        assert!((a.iou(&a) - 1.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn iou_of_disjoint_boxes_is_zero() {
+        let a = BBox::from_xywh(0.0, 0.0, 10.0, 10.0);
+        let b = BBox::from_xywh(20.0, 20.0, 10.0, 10.0);
+        assert_eq!(a.iou(&b), 0.0);
+    }
+
+    #[test]
+    fn iou_of_half_overlap() {
+        let a = BBox::from_xywh(0.0, 0.0, 10.0, 10.0);
+        let b = BBox::from_xywh(5.0, 0.0, 10.0, 10.0);
+        assert!((a.iou(&b) - 50.0 / 150.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn cxcywh_round_trip() {
+        let b = BBox::from_cxcywh(0.5, 0.5, 0.2, 0.4);
+        assert!((b.x0 - 0.4).abs() < 1e-12 && (b.y1 - 0.7).abs() < 1e-12);
+    }
+
+    #[test]
+    fn image_extensions_are_case_insensitive() {
+        assert!(is_image(Path::new("a/B.JPG")));
+        assert!(!is_image(Path::new("a/b.txt")));
+    }
+
+    #[test]
+    fn display_uses_forward_slashes() {
+        assert_eq!(display_path(Path::new("./a\\b/c.txt")), "a/b/c.txt");
+    }
+}

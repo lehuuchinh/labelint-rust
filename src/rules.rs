@@ -1,0 +1,278 @@
+//! Lint rules, severities and the [`Issue`] type.
+
+use std::fmt;
+use std::str::FromStr;
+
+use serde::Serialize;
+
+/// How serious an issue is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Severity {
+    /// Worth knowing, usually intentional.
+    Note,
+    /// Probably a mistake; training still works but results may suffer.
+    Warning,
+    /// Definitely wrong; trainers will crash, silently drop data or learn garbage.
+    Error,
+}
+
+impl Severity {
+    /// Lowercase name used in every output format.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Severity::Note => "note",
+            Severity::Warning => "warning",
+            Severity::Error => "error",
+        }
+    }
+}
+
+impl fmt::Display for Severity {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Every check labelint performs.
+///
+/// The kebab-case name (for example `box-out-of-bounds`) is the stable
+/// identifier used on the command line (`--allow`) and in JSON output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Rule {
+    /// A label line or annotation record could not be parsed.
+    ParseError,
+    /// A class id is negative or not defined in the class list.
+    ClassOutOfRange,
+    /// A YOLO coordinate is outside `[0, 1]`.
+    NotNormalized,
+    /// A box has zero or negative width or height.
+    DegenerateBox,
+    /// A box extends beyond the image border.
+    BoxOutOfBounds,
+    /// An annotation refers to an image file that does not exist.
+    MissingImage,
+    /// No image directory could be found for a COCO annotation file.
+    ImagesNotFound,
+    /// An image file cannot be read or decoded.
+    CorruptImage,
+    /// The image size written in the annotation differs from the real image.
+    SizeMismatch,
+    /// A COCO file has duplicate ids or dangling references.
+    InvalidReference,
+    /// An image has no label file.
+    MissingLabel,
+    /// A label file exists but contains no objects.
+    EmptyLabel,
+    /// Two boxes of the same class cover the same object.
+    DuplicateBox,
+    /// Two boxes of different classes cover the same object.
+    ConflictingLabels,
+    /// A box is only a pixel or two wide or tall.
+    TinyBox,
+    /// A box is extremely thin.
+    ExtremeAspectRatio,
+    /// A class is defined but never used.
+    UnusedClass,
+    /// Class names could not be found, so class ids cannot be validated.
+    NoClassNames,
+    /// Two images in the same split are (near-)identical.
+    DuplicateImage,
+    /// The same image appears in two different splits.
+    SplitLeakage,
+}
+
+impl Rule {
+    /// All rules, in documentation order.
+    pub const ALL: [Rule; 20] = [
+        Rule::ParseError,
+        Rule::ClassOutOfRange,
+        Rule::NotNormalized,
+        Rule::DegenerateBox,
+        Rule::BoxOutOfBounds,
+        Rule::MissingImage,
+        Rule::ImagesNotFound,
+        Rule::CorruptImage,
+        Rule::SizeMismatch,
+        Rule::InvalidReference,
+        Rule::MissingLabel,
+        Rule::EmptyLabel,
+        Rule::DuplicateBox,
+        Rule::ConflictingLabels,
+        Rule::TinyBox,
+        Rule::ExtremeAspectRatio,
+        Rule::UnusedClass,
+        Rule::NoClassNames,
+        Rule::DuplicateImage,
+        Rule::SplitLeakage,
+    ];
+
+    /// The stable kebab-case identifier.
+    pub fn code(self) -> &'static str {
+        match self {
+            Rule::ParseError => "parse-error",
+            Rule::ClassOutOfRange => "class-out-of-range",
+            Rule::NotNormalized => "not-normalized",
+            Rule::DegenerateBox => "degenerate-box",
+            Rule::BoxOutOfBounds => "box-out-of-bounds",
+            Rule::MissingImage => "missing-image",
+            Rule::ImagesNotFound => "images-not-found",
+            Rule::CorruptImage => "corrupt-image",
+            Rule::SizeMismatch => "size-mismatch",
+            Rule::InvalidReference => "invalid-reference",
+            Rule::MissingLabel => "missing-label",
+            Rule::EmptyLabel => "empty-label",
+            Rule::DuplicateBox => "duplicate-box",
+            Rule::ConflictingLabels => "conflicting-labels",
+            Rule::TinyBox => "tiny-box",
+            Rule::ExtremeAspectRatio => "extreme-aspect-ratio",
+            Rule::UnusedClass => "unused-class",
+            Rule::NoClassNames => "no-class-names",
+            Rule::DuplicateImage => "duplicate-image",
+            Rule::SplitLeakage => "split-leakage",
+        }
+    }
+
+    /// The severity used when the rule fires.
+    pub fn severity(self) -> Severity {
+        match self {
+            Rule::ParseError
+            | Rule::ClassOutOfRange
+            | Rule::NotNormalized
+            | Rule::DegenerateBox
+            | Rule::MissingImage
+            | Rule::ImagesNotFound
+            | Rule::CorruptImage
+            | Rule::SizeMismatch
+            | Rule::InvalidReference
+            | Rule::SplitLeakage => Severity::Error,
+            Rule::BoxOutOfBounds
+            | Rule::MissingLabel
+            | Rule::DuplicateBox
+            | Rule::ConflictingLabels
+            | Rule::TinyBox
+            | Rule::ExtremeAspectRatio
+            | Rule::UnusedClass
+            | Rule::DuplicateImage => Severity::Warning,
+            Rule::EmptyLabel | Rule::NoClassNames => Severity::Note,
+        }
+    }
+
+    /// One-line explanation, shown by `labelint rules`.
+    pub fn summary(self) -> &'static str {
+        match self {
+            Rule::ParseError => "A label line or annotation record could not be parsed.",
+            Rule::ClassOutOfRange => "Class id is negative or not defined in the class list.",
+            Rule::NotNormalized => "YOLO value outside [0, 1]; Ultralytics skips the whole image.",
+            Rule::DegenerateBox => "Box has zero or negative width or height.",
+            Rule::BoxOutOfBounds => "Box extends beyond the image border.",
+            Rule::MissingImage => "Annotation refers to an image file that does not exist.",
+            Rule::ImagesNotFound => "A split or COCO file points to images that cannot be found.",
+            Rule::CorruptImage => "Image file cannot be read or decoded.",
+            Rule::SizeMismatch => "Image size in the annotation differs from the real image.",
+            Rule::InvalidReference => "COCO file has duplicate ids or dangling references.",
+            Rule::MissingLabel => "Image has no label file (trainers treat it as background).",
+            Rule::EmptyLabel => "Label file is empty (background image).",
+            Rule::DuplicateBox => "Two boxes of the same class cover the same object.",
+            Rule::ConflictingLabels => "Two boxes of different classes cover the same object.",
+            Rule::TinyBox => "Box is smaller than --min-box pixels in width or height.",
+            Rule::ExtremeAspectRatio => "Box aspect ratio is above --max-aspect.",
+            Rule::UnusedClass => "Class is defined but has no annotations.",
+            Rule::NoClassNames => "Class names not found, so class ids cannot be validated.",
+            Rule::DuplicateImage => "Near-identical images inside one split (--deep).",
+            Rule::SplitLeakage => {
+                "The same image (or, with --deep, a near-identical one) is in two splits."
+            }
+        }
+    }
+}
+
+impl fmt::Display for Rule {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.code())
+    }
+}
+
+impl FromStr for Rule {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Rule::ALL
+            .into_iter()
+            .find(|r| r.code() == s)
+            .ok_or_else(|| {
+                let names: Vec<&str> = Rule::ALL.iter().map(|r| r.code()).collect();
+                format!("unknown rule `{s}`; known rules: {}", names.join(", "))
+            })
+    }
+}
+
+/// One problem found in a dataset.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Issue {
+    /// Which check fired.
+    pub rule: Rule,
+    /// How serious it is.
+    pub severity: Severity,
+    /// Human-readable explanation.
+    pub message: String,
+    /// File the issue points at, as it should be displayed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    /// 1-based line number inside `file`, when meaningful.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line: Option<usize>,
+}
+
+impl Issue {
+    /// Creates an issue with the rule's default severity and no location.
+    pub fn new(rule: Rule, message: impl Into<String>) -> Self {
+        Issue {
+            rule,
+            severity: rule.severity(),
+            message: message.into(),
+            file: None,
+            line: None,
+        }
+    }
+
+    /// Sets the file the issue points at.
+    pub fn file(mut self, file: impl Into<String>) -> Self {
+        self.file = Some(file.into());
+        self
+    }
+
+    /// Sets the file and, if known, the line.
+    pub fn at(mut self, file: impl Into<String>, line: Option<usize>) -> Self {
+        self.file = Some(file.into());
+        self.line = line;
+        self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn codes_match_serde_names() {
+        for rule in Rule::ALL {
+            let json = serde_json::to_string(&rule).unwrap();
+            assert_eq!(json, format!("\"{}\"", rule.code()));
+            assert_eq!(rule.code().parse::<Rule>().unwrap(), rule);
+        }
+    }
+
+    #[test]
+    fn unknown_rule_lists_known_ones() {
+        let err = "nope".parse::<Rule>().unwrap_err();
+        assert!(err.contains("missing-image"));
+    }
+
+    #[test]
+    fn severities_are_ordered() {
+        assert!(Severity::Error > Severity::Warning);
+        assert!(Severity::Warning > Severity::Note);
+    }
+}
