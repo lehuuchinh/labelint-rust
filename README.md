@@ -8,6 +8,7 @@ the validation split.
 
 [![CI](https://github.com/lehuuchinh/labelint-rust/actions/workflows/ci.yml/badge.svg)](https://github.com/lehuuchinh/labelint-rust/actions/workflows/ci.yml)
 ![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)
+[![crates.io](https://img.shields.io/crates/v/labelint.svg)](https://crates.io/crates/labelint)
 ![MSRV 1.88](https://img.shields.io/badge/rustc-1.88+-orange)
 
 <p align="center">
@@ -97,10 +98,11 @@ Expand-Archive labelint.zip -DestinationPath .
 Put the `labelint` binary somewhere on your `PATH`. All archives are on the
 [releases page](https://github.com/lehuuchinh/labelint-rust/releases).
 
-Or build from source with [Rust](https://rustup.rs) 1.88 or newer:
+Or install from [crates.io](https://crates.io/crates/labelint) with
+[Rust](https://rustup.rs) 1.88 or newer:
 
 ```sh
-cargo install --git https://github.com/lehuuchinh/labelint-rust
+cargo install labelint
 ```
 
 To try it on the demo dataset shown above (needs only Python 3):
