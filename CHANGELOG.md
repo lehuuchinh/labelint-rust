@@ -6,6 +6,24 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-05
+
+### Fixed
+
+- Paths are shown without `./` components (`ds/images/x.png`, not
+  `ds/./images/x.png`).
+- Runs shorter than 10 ms report `<0.01s` instead of `0.00s`.
+
+### Changed
+
+- Release archives are named without the version
+  (`labelint-x86_64-unknown-linux-gnu.tar.gz`), so
+  `releases/latest/download/...` links keep working.
+
+### Added
+
+- Animated demo in the README, with the scripts that build it in `docs/demo/`.
+
 ## [0.1.0] - 2026-12-05
 
 First release.

@@ -220,12 +220,16 @@ pub fn write_text(
         writeln!(w)?;
     }
 
+    let elapsed = if summary.elapsed_ms < 10 {
+        "<0.01s".to_string()
+    } else {
+        format!("{:.2}s", summary.elapsed_ms as f64 / 1000.0)
+    };
     let checked = format!(
-        "{} and {} ({}) in {:.2}s",
+        "{} and {} ({}) in {elapsed}",
         plural(summary.images, "image", "images"),
         plural(summary.annotations, "box", "boxes"),
         summary.format,
-        summary.elapsed_ms as f64 / 1000.0
     );
     if issues.is_empty() {
         let ok = p.ok;

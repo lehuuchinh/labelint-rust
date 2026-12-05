@@ -10,6 +10,10 @@ the validation split.
 ![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)
 ![MSRV 1.88](https://img.shields.io/badge/rustc-1.88+-orange)
 
+<p align="center">
+  <img src="docs/demo.svg" width="880" alt="labelint lint site-cam --deep reports a class id that does not exist, a value above 1.0, a label without an image, an image copied from train into val, a box outside the image and a duplicate box">
+</p>
+
 It is a single binary with no Python, no GPU and no setup. It works like
 `clippy` or `ruff`, but for datasets: rule names, `file:line` locations, JSON
 output, GitHub Actions annotations, and exit codes for CI.
@@ -72,14 +76,39 @@ make your metrics look better than they are:
 
 ## Install
 
-From source, with [Rust](https://rustup.rs) 1.88 or newer:
+Download a pre-built binary (no Rust, Python or GPU needed):
+
+```sh
+# Linux (x86_64; for ARM use aarch64-unknown-linux-gnu)
+curl -sSL https://github.com/lehuuchinh/labelint-rust/releases/latest/download/labelint-x86_64-unknown-linux-gnu.tar.gz | tar xz
+./labelint-*/labelint --version
+
+# macOS (Apple silicon)
+curl -sSL https://github.com/lehuuchinh/labelint-rust/releases/latest/download/labelint-aarch64-apple-darwin.tar.gz | tar xz
+./labelint-*/labelint --version
+```
+
+```powershell
+# Windows (PowerShell)
+Invoke-WebRequest https://github.com/lehuuchinh/labelint-rust/releases/latest/download/labelint-x86_64-pc-windows-msvc.zip -OutFile labelint.zip
+Expand-Archive labelint.zip -DestinationPath .
+```
+
+Put the `labelint` binary somewhere on your `PATH`. All archives are on the
+[releases page](https://github.com/lehuuchinh/labelint-rust/releases).
+
+Or build from source with [Rust](https://rustup.rs) 1.88 or newer:
 
 ```sh
 cargo install --git https://github.com/lehuuchinh/labelint-rust
 ```
 
-Pre-built binaries for Linux, macOS and Windows are attached to each
-[release](https://github.com/lehuuchinh/labelint-rust/releases).
+To try it on the demo dataset shown above (needs only Python 3):
+
+```sh
+python docs/demo/make_dataset.py site-cam
+labelint lint site-cam --deep
+```
 
 ## Usage
 

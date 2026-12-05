@@ -31,7 +31,7 @@ jobs:
       - name: Package
         shell: bash
         run: |
-          name="labelint-${GITHUB_REF_NAME}-${{ matrix.target }}"
+          name="labelint-${{ matrix.target }}"
           mkdir "$name"
           cp README.md LICENSE-MIT LICENSE-APACHE "$name/"
           if [[ "${{ matrix.target }}" == *windows* ]]; then

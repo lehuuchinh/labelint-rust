@@ -275,10 +275,30 @@ impl Dataset {
 
 /// Formats a path the way users typed it, with forward slashes.
 pub fn display_path(path: &Path) -> String {
-    let s = path.to_string_lossy().replace('\\', "/");
-    match s.strip_prefix("./") {
-        Some(rest) => rest.to_string(),
-        None => s,
+    let mut s = path.to_string_lossy().replace('\\', "/");
+    while s.contains("/./") {
+        s = s.replace("/./", "/");
+    }
+    while let Some(rest) = s.strip_prefix("./") {
+        s = rest.to_string();
+    }
+    s
+}
+
+#[cfg(test)]
+mod display_path_tests {
+    use super::display_path;
+    use std::path::Path;
+
+    #[test]
+    fn removes_current_dir_components() {
+        assert_eq!(display_path(Path::new("./a/b.txt")), "a/b.txt");
+        assert_eq!(
+            display_path(Path::new("ds/./images/./x.png")),
+            "ds/images/x.png"
+        );
+        assert_eq!(display_path(Path::new("ds\\.\\x.png")), "ds/x.png");
+        assert_eq!(display_path(Path::new("../a/b")), "../a/b");
     }
 }
 
