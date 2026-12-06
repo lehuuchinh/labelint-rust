@@ -672,3 +672,102 @@ fn mixed_box_and_polygon_rows_are_flagged() {
     let issue = find(&report, "mixed-label-rows");
     assert_eq!(issue["line"], 2);
 }
+
+/// The data embedded in an HTML report.
+fn html_data(html: &str) -> Value {
+    let start = r#"<script id="data" type="application/json">"#;
+    let from = html.find(start).expect("data script") + start.len();
+    let len = html[from..].find("</script>").expect("end of data script");
+    serde_json::from_str(&html[from..from + len]).expect("report data is JSON")
+}
+
+#[test]
+fn html_report_shows_each_issue_with_its_image() {
+    let dir = TempDir::new("html");
+    for i in 0..3 {
+        dir.png(&format!("images/train/img{i}.png"), 64, 48, i + 1);
+        dir.write(&format!("labels/train/img{i}.txt"), "0 0.5 0.5 0.4 0.4\n");
+    }
+    // A training image copied into val, and a box written twice.
+    dir.png("images/val/copy.png", 64, 48, 1);
+    dir.write("labels/val/copy.txt", "0 0.5 0.5 0.4 0.4\n");
+    dir.write(
+        "labels/train/img2.txt",
+        "0 0.5 0.5 0.4 0.4\n0 0.2 0.2 0.1 0.1\n0 0.5 0.5 0.4 0.4\n",
+    );
+    // A class name that would end the data script if it were not escaped.
+    dir.write(
+        "data.yaml",
+        "path: .\ntrain: images/train\nval: images/val\nnames:\n  0: \"</script><b>x\"\n",
+    );
+    let yaml = dir.path().join("data.yaml");
+    let (code, html, stderr) = labelint(&["lint", s(&yaml), "--deep", "-o", "html"]);
+    assert_eq!(code, 1, "{stderr}");
+    assert!(html.starts_with("<!DOCTYPE html>"), "{html}");
+    assert!(!html.contains("</script><b>"));
+
+    let data = html_data(&html);
+    assert_eq!(data["classes"]["0"], "</script><b>x");
+    let issues = data["issues"].as_array().unwrap();
+    let find = |rule: &str| {
+        issues
+            .iter()
+            .find(|i| i["rule"] == rule)
+            .unwrap_or_else(|| panic!("no {rule}: {issues:?}"))
+    };
+
+    let leak = find("split-leakage");
+    assert_eq!(leak["split"], "val");
+    let (item, other) = (
+        &data["items"][leak["item"].to_string()],
+        &data["items"][leak["other"].to_string()],
+    );
+    assert!(
+        item["name"]
+            .as_str()
+            .unwrap()
+            .ends_with("images/val/copy.png"),
+        "{item}"
+    );
+    assert!(
+        other["name"]
+            .as_str()
+            .unwrap()
+            .ends_with("images/train/img0.png"),
+        "{other}"
+    );
+    for pic in [item, other] {
+        assert!(
+            pic["thumb"]
+                .as_str()
+                .unwrap()
+                .starts_with("data:image/jpeg;base64,")
+        );
+        assert_eq!(pic["size"], serde_json::json!([64, 48]));
+    }
+
+    // The third line repeats the first: the report marks the third box.
+    let dup = find("duplicate-box");
+    assert_eq!(dup["line"], 3);
+    assert_eq!(dup["annotation"], 2);
+    let boxes = &data["items"][dup["item"].to_string()]["boxes"];
+    assert_eq!(boxes[2], serde_json::json!([0, 0.3, 0.3, 0.7, 0.7]));
+
+    // Only the first issue of each rule gets pictures with --max-per-rule 1.
+    let (_, html, _) = labelint(&[
+        "lint",
+        s(&yaml),
+        "--deep",
+        "-o",
+        "html",
+        "--max-per-rule",
+        "1",
+    ]);
+    let data = html_data(&html);
+    let rules = data["rules"].as_array().unwrap().len();
+    assert!(data["items"].as_object().unwrap().len() <= 2 * rules);
+
+    let (code, _, stderr) = labelint(&["stats", s(&yaml), "-o", "html"]);
+    assert_eq!(code, 2);
+    assert!(stderr.contains("no HTML output"), "{stderr}");
+}

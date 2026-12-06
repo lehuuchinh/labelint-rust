@@ -123,6 +123,7 @@ labelint lint site-cam --deep
 labelint lint path/to/dataset            # directory, data.yaml or COCO .json
 labelint lint data.yaml --deep           # also decode images: corrupt files, duplicates, leakage
 labelint lint coco/ --output json        # machine-readable
+labelint lint data.yaml --deep -o html > report.html   # review in a browser
 labelint stats path/to/dataset           # class balance, box sizes, image sizes
 labelint convert coco/ --to yolo --out yolo/ --copy-images
 labelint split path/to/dataset --ratios 0.8,0.1,0.1 --seed 42
@@ -132,6 +133,18 @@ labelint rules                           # every rule with its severity
 `lint` exits with status **0** when there are no errors, **1** when there are
 errors (or warnings, with `-D`/`--deny-warnings`), and **2** when the dataset
 cannot be read.
+
+### Review in a browser
+
+`labelint lint data.yaml --deep -o html > report.html` writes a single HTML
+file. Open it in any browser, or keep it as a CI artifact. Each issue shows its
+image with the boxes drawn and the problem box marked. A leaked or duplicate
+image appears next to the image it matches. Click a picture to enlarge it, and
+filter by rule, split or file name. The thumbnails are embedded in the file:
+by default for the first 20 issues of each rule, or for every issue with
+`--max-per-rule 0`.
+
+<img src="docs/report.png" width="880" alt="labelint HTML report: a box with an undefined class, a box wider than the image, and a val image shown next to the identical training image">
 
 ### Formats
 

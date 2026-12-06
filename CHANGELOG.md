@@ -6,8 +6,17 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `lint -o html` writes a self-contained HTML report for reviewing a dataset in
+  a browser. Each issue shows a thumbnail of its image with the boxes drawn and
+  the problem box marked. Leaked and duplicate images are shown next to the
+  image they match, and the issues can be filtered by rule, split and file. The
+  thumbnails are embedded for the first `--max-per-rule` issues of each rule.
+
 ### Fixed
 
+- Paths no longer end in `/.` (`ds/.` is shown as `ds`).
 - `split` prints the list paths with forward slashes and without `/./`, as the
   other commands print paths. With `path: .` in data.yaml it showed
   `dir\.\train.txt` on Windows.
