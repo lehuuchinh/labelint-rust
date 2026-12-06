@@ -108,6 +108,9 @@ fn probe_one(item: &mut Item) -> Option<Issue> {
                 None
             }
         }
+        Err(_) if is_lfs_pointer(&item.image_path) => {
+            Some(Issue::new(Rule::CorruptImage, LFS_POINTER).file(item.image_display()))
+        }
         // Formats imagesize does not know (e.g. PFM) are not reported.
         _ if !header_is_checkable(item) => None,
         Ok(_) => Some(
@@ -119,6 +122,20 @@ fn probe_one(item: &mut Item) -> Option<Issue> {
                 .file(item.image_display()),
         ),
     }
+}
+
+/// Message for an image that is a Git LFS pointer file.
+pub(crate) const LFS_POINTER: &str = "this is a Git LFS pointer file, not the image: run `git lfs pull` (in GitHub Actions, check out with `lfs: true`)";
+
+/// Whether `path` is a Git LFS pointer, which stands in for the real file
+/// when a checkout skips LFS.
+pub(crate) fn is_lfs_pointer(path: &Path) -> bool {
+    const MAGIC: &[u8] = b"version https://git-lfs.github.com/spec/";
+    let Ok(mut f) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut head = [0u8; MAGIC.len()];
+    f.read_exact(&mut head).is_ok() && head == MAGIC
 }
 
 fn is_truncated_jpeg(path: &Path) -> bool {

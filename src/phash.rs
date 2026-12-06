@@ -204,8 +204,13 @@ pub fn find_duplicates(ds: &Dataset, max_dist: u32, probed: bool) -> Vec<Issue> 
             Err(e) => {
                 let item = &ds.items[i];
                 if !probed || item.actual_size.is_some() {
+                    let message = if crate::lint::is_lfs_pointer(&item.image_path) {
+                        String::from(crate::lint::LFS_POINTER)
+                    } else {
+                        format!("cannot decode image: {e}")
+                    };
                     issues.push(
-                        Issue::new(Rule::CorruptImage, format!("cannot decode image: {e}"))
+                        Issue::new(Rule::CorruptImage, message)
                             .file(item.image_display())
                             .on(i),
                     );

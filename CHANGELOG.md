@@ -26,6 +26,32 @@ All notable changes to this project are documented here. The format follows
   `save_conf` files or a COCO results JSON file. `--pred-conf` sets the
   confidence threshold (default 0.5). The HTML report draws the model's box.
 
+### Changed
+
+- `split` stops with an error, before writing any file, when a split would get
+  no images (for example because one group of related images holds them all),
+  and a ratio of 0 is an error. Ratios that do not add up to 1 are used as
+  weights, as before, and `split` now says so.
+- `stats --output` accepts only `text` and `json`. `github` printed JSON.
+
+### Fixed
+
+- Pascal VOC: an image listed in two of the `ImageSets/Main` files is reported
+  as `split-leakage`, as it is for YOLO and COCO. Only the first listing was
+  kept.
+- YOLO: when two splits point at the same folder or list (Ultralytics'
+  `coco128.yaml` uses `images/train2017` for both), the images are read once
+  and one `split-leakage` error names the two splits. Every image and every
+  issue was counted twice.
+- An image that is a Git LFS pointer file is reported as such, with
+  `git lfs pull` as the fix, instead of as an unreadable image.
+- A YOLO line with 4 + 3k values in a dataset without `kpt_shape` suggests
+  `kpt_shape: [k, 3]`, which is the usual cause when a pose dataset comes
+  without its data.yaml.
+- A text report without `--deep` and without errors ends with a hint that
+  `--deep` also finds corrupt images, duplicates and train/val leakage. "No
+  problems found" hid that the leakage check had not run.
+
 ## [0.3.0] - 2026-12-06
 
 ### Added

@@ -160,7 +160,13 @@ struct StatsArgs {
     dataset: DatasetArgs,
     /// Report style
     #[arg(long, short, value_enum, default_value = "text")]
-    output: Output,
+    output: StatsOutput,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum StatsOutput {
+    Text,
+    Json,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -290,7 +296,16 @@ fn lint(args: LintArgs, p: &Palette) -> Result<ExitCode> {
     let summary = Summary::new(&ds, &issues, start.elapsed());
     let mut out = std::io::stdout().lock();
     match args.output {
-        Output::Text => report::write_text(&mut out, &issues, &summary, args.max_per_rule, p)?,
+        Output::Text => {
+            report::write_text(&mut out, &issues, &summary, args.max_per_rule, p)?;
+            if !args.deep && summary.errors == 0 {
+                let note = p.note;
+                writeln!(
+                    out,
+                    "{note}hint{note:#}: add --deep to also decode every image and find corrupt files, duplicate images and train/val leakage"
+                )?;
+            }
+        }
         Output::Json => report::write_json(&mut out, &issues, &summary)?,
         Output::Github => report::write_github(&mut out, &issues, &summary)?,
         Output::Html => {
@@ -310,14 +325,11 @@ fn lint(args: LintArgs, p: &Palette) -> Result<ExitCode> {
 }
 
 fn stats(args: StatsArgs, p: &Palette) -> Result<ExitCode> {
-    if args.output == Output::Html {
-        bail!("`stats` has no HTML output; use `-o text` or `-o json`");
-    }
     let mut ds = args.dataset.load()?;
     labelint::lint::probe_sizes(&mut ds);
     let s = labelint::stats::compute(&ds);
     let mut out = std::io::stdout().lock();
-    if args.output != Output::Text {
+    if args.output == StatsOutput::Json {
         serde_json::to_writer_pretty(&mut out, &s)?;
         writeln!(out)?;
         return Ok(ExitCode::SUCCESS);
@@ -495,6 +507,20 @@ fn split(args: SplitArgs) -> Result<ExitCode> {
     }
     let groups = labelint::split::groups_from_links(ds.items.len(), &links);
     let plan = labelint::split::grouped_split(&ds, &ratios, args.seed, &groups);
+    // An empty list breaks training or makes validation meaningless.
+    if let Some((name, _)) = plan.iter().find(|(_, items)| items.is_empty()) {
+        let placed: usize = plan.iter().map(|(_, items)| items.len()).sum();
+        let mut sizes: HashMap<usize, usize> = HashMap::new();
+        for &i in plan.iter().flat_map(|(_, items)| items) {
+            *sizes.entry(groups[i]).or_insert(0) += 1;
+        }
+        let largest = sizes.into_values().max().unwrap_or(0);
+        bail!(
+            "split `{name}` would get no images ({} images in all, the largest group of related images holds {}); nothing was written. Use more images, a larger ratio for `{name}`, a narrower --group-by or --group none",
+            group_digits(placed),
+            group_digits(largest)
+        );
+    }
     let out_dir = match &args.out {
         Some(dir) => dir.clone(),
         None => ds.root.clone(),
@@ -552,6 +578,17 @@ fn split(args: SplitArgs) -> Result<ExitCode> {
     }
     let placed: usize = plan.iter().map(|(_, items)| items.len()).sum();
     let total: f64 = ratios.iter().map(|(_, r)| r).sum();
+    if (total - 1.0).abs() > 1e-9 {
+        let shares: Vec<String> = ratios
+            .iter()
+            .map(|(name, r)| format!("{name} {:.1}%", r / total * 100.0))
+            .collect();
+        writeln!(
+            out,
+            "  note: the ratios add up to {total}, not 1; they are used as weights: {}",
+            shares.join(", ")
+        )?;
+    }
     for ((name, items), (_, r)) in plan.iter().zip(&ratios) {
         let (got, want) = (items.len() as f64 / placed.max(1) as f64, r / total);
         if (got - want).abs() > 0.02 {

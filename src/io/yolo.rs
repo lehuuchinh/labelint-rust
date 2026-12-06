@@ -5,7 +5,7 @@
 //! `.../labels/.../x.txt` (last `images` directory replaced), and a split may
 //! be a directory, a `.txt` list of images, or a list of either.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
@@ -96,6 +96,8 @@ fn load_yaml(yaml_path: &Path, opts: &LoadOptions) -> Result<Dataset> {
 
     let yaml_disp = display_path(yaml_path);
     let mut found_split = false;
+    // Each source once: the split that read it first and its image count.
+    let mut seen: HashMap<PathBuf, (&str, usize)> = HashMap::new();
     for key in SPLIT_KEYS {
         let entries: Vec<String> = match &doc[key] {
             Yaml::String(s) => vec![s.clone()],
@@ -108,7 +110,26 @@ fn load_yaml(yaml_path: &Path, opts: &LoadOptions) -> Result<Dataset> {
         for entry in entries {
             found_split = true;
             let source = resolve_split_path(&root, &entry);
+            let id = fs::canonicalize(&source).unwrap_or_else(|_| source.clone());
+            if let Some(&(first, n)) = seen.get(&id) {
+                // Reading it again would repeat every image and every issue.
+                if first != key && n > 0 {
+                    ds.issues.push(
+                        Issue::new(
+                            Rule::SplitLeakage,
+                            format!(
+                                "split `{key}` is the same as split `{first}` (`{}`): all {n} of its images are in both splits",
+                                display_path(&source)
+                            ),
+                        )
+                        .file(yaml_disp.clone()),
+                    );
+                }
+                continue;
+            }
+            let before = ds.items.len();
             add_source(&mut ds, key, &source, Some(&yaml_disp))?;
+            seen.insert(id, (key, ds.items.len() - before));
         }
     }
     if !found_split {
@@ -638,8 +659,18 @@ pub fn parse_line(
             (bbox, Shape::Polygon, outside)
         }
         None => {
+            // A pose line (box + k keypoints of x y visibility) is read as one
+            // only when data.yaml gives kpt_shape.
+            let hint = if n > 4 && (n - 4) % 3 == 0 {
+                format!(
+                    "; if these are keypoints, add `kpt_shape: [{}, 3]` to data.yaml",
+                    (n - 4) / 3
+                )
+            } else {
+                String::new()
+            };
             return Err(format!(
-                "expected 4 values after the class id (cx cy w h) or a polygon of x y pairs, found {n}"
+                "expected 4 values after the class id (cx cy w h) or a polygon of x y pairs, found {n}{hint}"
             ));
         }
     };

@@ -61,16 +61,15 @@ pub fn parse_ratios(spec: &str) -> std::result::Result<Vec<(String, f64)>, Strin
         let r: f64 = value
             .parse()
             .map_err(|_| format!("ratio `{value}` is not a number"))?;
-        if !(r.is_finite() && r >= 0.0) {
-            return Err(format!("ratio `{value}` must be zero or positive"));
+        if !(r.is_finite() && r > 0.0) {
+            return Err(format!(
+                "ratio `{value}` of split `{name}` must be positive; leave the split out instead"
+            ));
         }
         if name.is_empty() || out.iter().any(|(n, _)| *n == name) {
             return Err(format!("split name `{name}` is empty or repeated"));
         }
         out.push((name, r));
-    }
-    if out.iter().map(|(_, r)| r).sum::<f64>() <= 0.0 {
-        return Err(String::from("ratios must not all be zero"));
     }
     Ok(out)
 }
@@ -352,6 +351,7 @@ mod tests {
         assert!(parse_ratios("0.5,0.2,0.2,0.1").is_err());
         assert!(parse_ratios("train=x").is_err());
         assert!(parse_ratios("0,0").is_err());
+        assert!(parse_ratios("1,0").is_err());
     }
 
     #[test]

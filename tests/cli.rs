@@ -769,7 +769,142 @@ fn html_report_shows_each_issue_with_its_image() {
 
     let (code, _, stderr) = labelint(&["stats", s(&yaml), "-o", "html"]);
     assert_eq!(code, 2);
-    assert!(stderr.contains("no HTML output"), "{stderr}");
+    assert!(stderr.contains("invalid value 'html'"), "{stderr}");
+}
+
+#[test]
+fn voc_image_in_two_image_sets_leaks() {
+    let dir = TempDir::new("voc-leak");
+    dir.png("JPEGImages/x.png", 64, 48, 1);
+    dir.write(
+        "Annotations/x.xml",
+        "<annotation>\n  <filename>x.png</filename>\n  <size><width>64</width><height>48</height></size>\n  <object>\n    <name>car</name>\n    <bndbox><xmin>10</xmin><ymin>10</ymin><xmax>30</xmax><ymax>30</ymax></bndbox>\n  </object>\n</annotation>\n",
+    );
+    dir.write("ImageSets/Main/train.txt", "x\n");
+    dir.write("ImageSets/Main/val.txt", "x\n");
+    let (code, report) = json_lint(&[s(dir.path())]);
+    assert_eq!(code, 1, "{report:#}");
+    assert_eq!(rules_of(&report), ["split-leakage"]);
+    let leak = find(&report, "split-leakage");
+    assert!(
+        leak["message"]
+            .as_str()
+            .unwrap()
+            .contains("listed in splits `train`, `val`"),
+        "{leak}"
+    );
+    assert!(leak["file"].as_str().unwrap().ends_with("JPEGImages/x.png"));
+}
+
+#[test]
+fn a_split_folder_listed_twice_is_read_once() {
+    let dir = TempDir::new("same-split");
+    clean_yolo(&dir);
+    dir.write(
+        "data.yaml",
+        "path: .\ntrain: images/train\nval: images/train\nnames:\n  0: cat\n  1: dog\n",
+    );
+    let (code, report) = json_lint(&[s(&dir.path().join("data.yaml"))]);
+    assert_eq!(code, 1, "{report:#}");
+    // One issue for the whole folder, and each image counted once.
+    assert_eq!(rules_of(&report), ["split-leakage"]);
+    let message = find(&report, "split-leakage")["message"].as_str().unwrap();
+    assert!(
+        message.starts_with("split `val` is the same as split `train` (`")
+            && message.ends_with("images/train`): all 3 of its images are in both splits"),
+        "{message}"
+    );
+    assert_eq!(report["summary"]["images"], 3);
+}
+
+#[test]
+fn git_lfs_pointers_are_named() {
+    let dir = TempDir::new("lfs");
+    clean_yolo(&dir);
+    dir.write(
+        "images/train/img0.png",
+        "version https://git-lfs.github.com/spec/v1\noid sha256:4d7a214614ab2935c943f9e0ff69d22eadbb8f32b1258daaa5e2ca24d17e2393\nsize 12345\n",
+    );
+    for deep in [false, true] {
+        let mut args = vec![s(dir.path())];
+        if deep {
+            args.extend(["--deep", "--no-probe"]);
+        }
+        let (code, report) = json_lint(&args);
+        assert_eq!(code, 1, "{report:#}");
+        let corrupt = find(&report, "corrupt-image");
+        assert!(
+            corrupt["message"]
+                .as_str()
+                .unwrap()
+                .contains("Git LFS pointer file, not the image: run `git lfs pull`"),
+            "{corrupt}"
+        );
+    }
+}
+
+#[test]
+fn pose_lines_without_kpt_shape_get_a_hint() {
+    let dir = TempDir::new("pose-hint");
+    clean_yolo(&dir);
+    let line: Vec<String> = std::iter::once("0".to_string())
+        .chain(std::iter::repeat_n("0.5".to_string(), 4 + 17 * 3))
+        .collect();
+    dir.write("labels/train/img0.txt", &format!("{}\n", line.join(" ")));
+    let (_, report) = json_lint(&[s(dir.path())]);
+    let err = find(&report, "parse-error");
+    assert!(
+        err["message"]
+            .as_str()
+            .unwrap()
+            .ends_with("found 55; if these are keypoints, add `kpt_shape: [17, 3]` to data.yaml"),
+        "{err}"
+    );
+}
+
+#[test]
+fn split_refuses_to_write_an_empty_split() {
+    let dir = TempDir::new("split-empty");
+    clean_yolo(&dir);
+    // Every image name matches `img`, so all images form one group.
+    let (code, stdout, stderr) = labelint(&[
+        "split",
+        s(dir.path()),
+        "--group",
+        "none",
+        "--group-by",
+        "^(img)",
+    ]);
+    assert_eq!(code, 2, "{stdout}");
+    assert!(
+        stderr.contains("split `val` would get no images"),
+        "{stderr}"
+    );
+    assert!(!dir.path().join("train.txt").exists());
+    let (code, _, stderr) = labelint(&["split", s(dir.path()), "--ratios", "1,0"]);
+    assert_eq!(code, 2);
+    assert!(stderr.contains("must be positive"), "{stderr}");
+    // Weights that do not add up to 1 are explained.
+    let (code, stdout, _) =
+        labelint(&["split", s(dir.path()), "--ratios", "3,1", "--group", "none"]);
+    assert_eq!(code, 0, "{stdout}");
+    assert!(
+        stdout.contains(
+            "the ratios add up to 4, not 1; they are used as weights: train 75.0%, val 25.0%"
+        ),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn a_run_without_deep_says_what_it_skipped() {
+    let dir = TempDir::new("hint");
+    clean_yolo(&dir);
+    let (code, stdout, _) = labelint(&["lint", s(dir.path())]);
+    assert_eq!(code, 0);
+    assert!(stdout.contains("hint: add --deep"), "{stdout}");
+    let (_, stdout, _) = labelint(&["lint", s(dir.path()), "--deep"]);
+    assert!(!stdout.contains("hint"), "{stdout}");
 }
 
 /// The datasets the GitHub Action is tested on must keep giving the results

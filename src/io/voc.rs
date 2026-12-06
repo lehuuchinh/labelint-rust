@@ -53,6 +53,22 @@ pub(crate) fn load(path: &Path, opts: &LoadOptions) -> Result<Dataset> {
     let mut names: Vec<Vec<String>> = Vec::new();
     for xml in &xmls {
         let (item, item_names) = load_xml(&root, xml, &split_of, &mut ds.issues);
+        // An image listed in two of the ImageSets files leaks between splits.
+        if let Some(splits) = item.source_id.as_ref().and_then(|id| split_of.get(id))
+            && splits.len() > 1
+        {
+            ds.issues.push(
+                Issue::new(
+                    Rule::SplitLeakage,
+                    format!(
+                        "image is listed in splits `{}` (ImageSets/Main)",
+                        splits.join("`, `")
+                    ),
+                )
+                .file(item.image_display())
+                .on(ds.items.len()),
+            );
+        }
         ds.items.push(item);
         names.push(item_names);
     }
@@ -101,9 +117,10 @@ pub(crate) fn load(path: &Path, opts: &LoadOptions) -> Result<Dataset> {
     Ok(ds)
 }
 
-/// Reads `ImageSets/Main/{train,val,test}.txt` into image-id -> split.
-fn read_image_sets(root: &Path) -> HashMap<String, String> {
-    let mut map = HashMap::new();
+/// Reads `ImageSets/Main/{train,val,test}.txt` into image id -> the splits
+/// that list it, in that order.
+fn read_image_sets(root: &Path) -> HashMap<String, Vec<String>> {
+    let mut map: HashMap<String, Vec<String>> = HashMap::new();
     for split in ["train", "val", "test"] {
         let file = root
             .join("ImageSets")
@@ -111,8 +128,10 @@ fn read_image_sets(root: &Path) -> HashMap<String, String> {
             .join(format!("{split}.txt"));
         if let Ok(text) = fs::read_to_string(&file) {
             for id in text.lines().filter_map(|l| l.split_whitespace().next()) {
-                map.entry(id.to_string())
-                    .or_insert_with(|| split.to_string());
+                let splits = map.entry(id.to_string()).or_default();
+                if !splits.iter().any(|s| s == split) {
+                    splits.push(split.to_string());
+                }
             }
         }
     }
@@ -133,7 +152,7 @@ fn child_text<'a>(node: Node<'a, '_>, name: &str) -> Option<&'a str> {
 fn load_xml(
     root: &Path,
     xml: &Path,
-    split_of: &HashMap<String, String>,
+    split_of: &HashMap<String, Vec<String>>,
     issues: &mut Vec<Issue>,
 ) -> (Item, Vec<String>) {
     let disp = display_path(xml);
@@ -142,7 +161,11 @@ fn load_xml(
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default();
     let mut item = Item {
-        split: split_of.get(&stem).cloned().unwrap_or_default(),
+        split: split_of
+            .get(&stem)
+            .and_then(|s| s.first())
+            .cloned()
+            .unwrap_or_default(),
         label_path: Some(xml.to_path_buf()),
         source_id: Some(stem.clone()),
         ..Item::default()
