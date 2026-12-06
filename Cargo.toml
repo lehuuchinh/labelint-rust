@@ -1,6 +1,6 @@
 [package]
 name = "labelint"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.88"
 description = "A fast linter for computer-vision datasets: finds broken labels, train/val leakage and format problems in YOLO, COCO and Pascal VOC datasets."
