@@ -28,9 +28,28 @@ All notable changes to this project are documented here. The format follows
 - `lint --output-file FILE` and `stats --output-file FILE` write the report to
   a file, always as UTF-8. Windows PowerShell 5 writes UTF-16 with `>`, which
   doubled the size of an HTML report and broke JSON readers.
+- `--deep` finds copies that augmentation rotated by a quarter turn, turned
+  upside down or mirrored, and says how the copy was turned. On Ultralytics'
+  carparts-seg, where Roboflow file names show which images are copies, 1% of
+  the 656 leaked val and test images were found before and 57% now.
+- Roboflow exports name every copy after its source image
+  (`<source>.rf.<hash>.<ext>`). `--deep` compares copies of one source in two
+  splits once more, tilted by up to 30 degrees, and reports them as leakage
+  when their pixels match. `split` keeps them in one split.
+- `split` keeps frames of one scene taken seconds apart in one split even when
+  they are not copies, unless they are scans on a black background, whose
+  shared outline would chain different patients into one group. On KITTI, 57
+  such pairs were left on both sides before.
 
 ### Changed
 
+- `--deep` confirms every pair of close hashes on the pixels of the middle of
+  the two images, which must match in grey levels and in fine detail. Concrete
+  and crack textures, black corners left by rotation and fixed cameras gave
+  unrelated images close hashes: on crack-seg, 58 reported duplicates fall to
+  19, all of them copies, and on package-seg 142 leaks between frames far apart
+  in the video fall to 38. Messages call a pair a copy or a near-duplicate and
+  give the pixel correlation as well as the hash distance.
 - `split` stops with an error, before writing any file, when a split would get
   no images (for example because one group of related images holds them all),
   and a ratio of 0 is an error. Ratios that do not add up to 1 are used as

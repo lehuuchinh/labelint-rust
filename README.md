@@ -69,10 +69,14 @@ make your metrics look better than they are:
   skips the image and all its boxes, with one warning line in a long log.
   labelint reports the file and the line (`not-normalized`).
 - **The same image in train and val inflates mAP.** Frames from one video,
-  re-exported copies and resized duplicates leak between splits. With `--deep`,
-  labelint compares perceptual hashes of every image and reports near-duplicates
-  across splits (`split-leakage`). `labelint split` makes new splits that keep
-  them on one side.
+  re-exported copies and resized duplicates leak between splits, and so do
+  copies that an augmentation step rotated or mirrored. With `--deep`, labelint
+  compares perceptual hashes of every image, turned all eight ways, confirms
+  each match on the pixels, and reports near-duplicates across splits
+  (`split-leakage`). Roboflow exports name every copy after its source image,
+  so copies of one source in two splits are also found when augmentation tilted
+  them by a few degrees. `labelint split` makes new splits that keep them on one
+  side.
 - **Duplicate and conflicting boxes** usually come from merged annotation
   exports or double-clicks in the labeling tool (`duplicate-box`,
   `conflicting-labels`).
@@ -311,16 +315,17 @@ the same split.
 
 Frames of one video and re-saved copies of one photo must stay on the same
 side, or the validation score measures memory. So `split` first hashes every
-image, as `lint --deep` does, and keeps near-identical images together
+image, as `lint --deep` does, and keeps together near-identical images, frames
+of one scene taken seconds apart, and Roboflow exports of one source image
 (`--group none` turns this off). Images that belong together without looking
 alike, such as the slices of one scan, can be grouped by name:
 `--group-by '^(patient\d+)_'` keeps together the images whose paths give the
 same first capture group. Large groups make the ratios approximate, and `split`
 says when a split ends up more than 2 points off.
 
-On KITTI (7,481 images), a plain stratified 80/20 split puts 459 validation
-images next to a near-copy in train. The grouped split puts none there, for
-2.5 s of hashing.
+On KITTI (7,481 images), a plain stratified 80/20 split puts 414 validation
+images next to a near-copy in train. The grouped split puts none there, and
+takes 3.4 s.
 
 ## Performance
 
@@ -333,7 +338,7 @@ best of 3:
 | --- | --- |
 | `labelint lint --no-probe` (labels only) | 0.15 s |
 | `labelint lint` (labels + image headers) | 0.22 s |
-| `labelint lint --deep` (decode and hash every image) | 1.8 s |
+| `labelint lint --deep` (decode and hash every image) | 2.1 s |
 
 ## As a library
 

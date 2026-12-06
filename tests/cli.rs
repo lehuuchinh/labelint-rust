@@ -48,6 +48,20 @@ impl TempDir {
         });
         img.save(p).unwrap();
     }
+
+    /// Writes a PNG of grey noise, a different picture for every seed.
+    fn noise(&self, rel: &str, w: u32, h: u32, seed: u32) {
+        let p = self.0.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        let img = image::RgbImage::from_fn(w, h, |x, y| {
+            let mut v = (x + 1).wrapping_mul(73_856_093) ^ (y + 1).wrapping_mul(19_349_663);
+            v ^= seed.wrapping_mul(83_492_791);
+            v = v.wrapping_mul(2_654_435_761);
+            let v = (v >> 24) as u8;
+            image::Rgb([v, v, v])
+        });
+        img.save(p).unwrap();
+    }
 }
 
 impl Drop for TempDir {
@@ -177,10 +191,8 @@ fn yolo_problems_are_found() {
     let leak = find(&report, "split-leakage");
     assert!(leak["file"].as_str().unwrap().ends_with("images/val/d.png"));
     assert!(
-        leak["message"]
-            .as_str()
-            .unwrap()
-            .contains("visually identical")
+        leak["message"].as_str().unwrap().contains("is a copy of"),
+        "{leak}"
     );
     assert!(
         find(&report, "missing-label")["file"]
@@ -1136,4 +1148,101 @@ fn a_closed_pipe_is_not_an_error() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.is_empty(), "{stderr}");
     assert_eq!(out.status.code(), Some(0));
+}
+
+/// Saves the image at `src` rotated by `degrees` about its centre, with black
+/// corners, as augmentation tools do.
+fn tilt(src: &Path, dst: &Path, degrees: f64) {
+    let img = image::open(src).unwrap().to_rgb8();
+    let (w, h) = img.dimensions();
+    let (cx, cy) = (f64::from(w) / 2.0, f64::from(h) / 2.0);
+    let (sin, cos) = degrees.to_radians().sin_cos();
+    let out = image::RgbImage::from_fn(w, h, |x, y| {
+        let (dx, dy) = (f64::from(x) - cx, f64::from(y) - cy);
+        let (sx, sy) = (cos * dx + sin * dy + cx, -sin * dx + cos * dy + cy);
+        if sx >= 0.0 && sy >= 0.0 && (sx as u32) < w && (sy as u32) < h {
+            *img.get_pixel(sx as u32, sy as u32)
+        } else {
+            image::Rgb([0, 0, 0])
+        }
+    });
+    out.save(dst).unwrap();
+}
+
+#[test]
+fn rotated_flipped_and_tilted_copies_leak() {
+    let dir = TempDir::new("turned");
+    dir.write("data.yaml", DATA_YAML);
+    let rf = |source: &str, n: u32| format!("{source}_jpg.rf.{n:032x}.png");
+    for (name, seed) in [
+        ("a.png".to_string(), 1),
+        ("b.png".to_string(), 2),
+        ("c.png".to_string(), 3),
+        (rf("car1", 1), 4),
+        (rf("car2", 2), 5),
+    ] {
+        dir.png(&format!("images/train/{name}"), 96, 96, seed);
+    }
+    let train = |name: &str| image::open(dir.path().join("images/train").join(name)).unwrap();
+    let val = |name: &str| dir.path().join("images/val").join(name);
+    fs::create_dir_all(dir.path().join("images/val")).unwrap();
+    train("a.png").fliph().save(val("mirrored.png")).unwrap();
+    train("b.png").rotate90().save(val("turned.png")).unwrap();
+    // A copy of car1, tilted: no hash survives that.
+    tilt(
+        &dir.path().join("images/train").join(rf("car1", 1)),
+        &val(&rf("car1", 3)),
+        12.0,
+    );
+    // Another photo that only shares a source name with car2.
+    dir.noise(&format!("images/val/{}", rf("car2", 4)), 96, 96, 9);
+    // An unrelated picture.
+    dir.png("images/val/new.png", 96, 96, 10);
+
+    let (_, report) = json_lint(&[s(dir.path()), "--deep"]);
+    let leaks: Vec<(String, String)> = report["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|i| i["rule"] == "split-leakage")
+        .map(|i| {
+            let file = i["file"].as_str().unwrap().replace('\\', "/");
+            let name = file.rsplit('/').next().unwrap().to_string();
+            (name, i["message"].as_str().unwrap().to_string())
+        })
+        .collect();
+    let message = |name: &str| {
+        leaks
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, m)| m.as_str())
+            .unwrap_or_else(|| panic!("{name} not reported: {leaks:?}"))
+    };
+    assert!(message("mirrored.png").contains("a.png` in split `train`, mirrored"));
+    assert!(message("turned.png").contains("b.png` in split `train`, rotated 90"));
+    assert!(
+        message(&rf("car1", 3)).contains("are Roboflow exports of one source image `car1_jpg`"),
+        "{leaks:?}"
+    );
+    assert_eq!(leaks.len(), 3, "{leaks:?}");
+}
+
+#[test]
+fn split_keeps_roboflow_copies_together() {
+    // Six source photos, each exported twice with different augmentation:
+    // the copies look different, but their names give them away.
+    let dir = TempDir::new("split-rf");
+    for i in 0..12u32 {
+        let name = format!("photo{}_jpg.rf.{:032x}", i / 2, i);
+        dir.noise(&format!("images/{name}.png"), 64, 48, i + 1);
+        dir.write(&format!("labels/{name}.txt"), "0 0.5 0.5 0.5 0.5\n");
+    }
+    dir.write("classes.txt", "a\n");
+    let (code, stdout, stderr) =
+        labelint(&["split", s(dir.path()), "--ratios", "0.5,0.5", "--seed", "3"]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(
+        stdout.contains("Kept 12 images together in 6 groups (largest: 2 images)"),
+        "{stdout}"
+    );
 }
