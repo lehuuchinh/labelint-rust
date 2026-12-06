@@ -10,6 +10,7 @@ the validation split.
 ![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)
 [![crates.io](https://img.shields.io/crates/v/labelint.svg)](https://crates.io/crates/labelint)
 ![MSRV 1.88](https://img.shields.io/badge/rustc-1.88+-orange)
+[![good first issues](https://img.shields.io/github/issues/lehuuchinh/labelint-rust/good%20first%20issue?label=good%20first%20issues&color=7057ff)](https://github.com/lehuuchinh/labelint-rust/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22)
 
 <p align="center">
   <img src="docs/demo.svg" width="880" alt="labelint lint site-cam --deep reports a class id that does not exist, a value above 1.0, a label without an image, an image copied from train into val, a box outside the image and a duplicate box">
@@ -259,9 +260,20 @@ on something that is fine, please open an issue with a small example.
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md). In short: `cargo fmt`,
+Pull requests are welcome, and I review them within a day. Issues labelled
+[good first issue](https://github.com/lehuuchinh/labelint-rust/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22)
+say which files to change and how to test the change. Comment on one to take it.
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the details. In short: `cargo fmt`,
 `cargo clippy --all-targets -- -D warnings`, `cargo test`, and add a test for
 any new rule.
+
+### Thanks
+
+- [@sumitkhond111-del](https://github.com/sumitkhond111-del): four checks that
+  make labelint agree with Ultralytics' loader: UTF-8 byte order marks (#25),
+  truncated JPEGs (#28), images under 10 pixels (#27), and label files that mix
+  boxes and polygons (#29).
 
 ## License
 
