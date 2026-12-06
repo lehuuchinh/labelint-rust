@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Binary wheels for PyPI, built with maturin for Linux (x86_64, aarch64),
+  macOS (arm64, x86_64) and Windows (x64), so that `pip install labelint` and
+  `uvx labelint` work without Rust (#22).
+
 ## [0.3.0] - 2026-12-06
 
 ### Added

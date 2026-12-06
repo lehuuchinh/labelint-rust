@@ -1,0 +1,86 @@
+name: PyPI
+
+# Builds binary-only wheels with maturin, so `pip install labelint` and
+# `uvx labelint` work without a Rust toolchain. Pull requests that touch the
+# packaging build the wheels as a check; a v* tag also publishes them, once
+# trusted publishing is set up on PyPI and the repository variable
+# PYPI_PUBLISH is "true" (see CONTRIBUTING.md, "Releases").
+
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths:
+      - pyproject.toml
+      - Cargo.toml
+      - Cargo.lock
+      - .github/workflows/pypi.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  wheels:
+    name: wheel (${{ matrix.platform }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: linux-x86_64, os: ubuntu-latest, target: x86_64, manylinux: auto, run: true }
+          - { platform: linux-aarch64, os: ubuntu-24.04-arm, target: aarch64, manylinux: auto, run: true }
+          - { platform: macos-arm64, os: macos-latest, target: aarch64, run: true }
+          - { platform: macos-x86_64, os: macos-latest, target: x86_64, run: false }
+          - { platform: windows-x64, os: windows-latest, target: x64, run: true }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: PyO3/maturin-action@v1
+        with:
+          target: ${{ matrix.target }}
+          manylinux: ${{ matrix.manylinux }}
+          args: --release --locked --out dist
+      - uses: actions/setup-python@v7
+        if: matrix.run
+        with:
+          python-version: "3.12"
+      - name: Install the wheel and run it
+        if: matrix.run
+        shell: bash
+        run: |
+          python -m pip install --no-index --find-links dist labelint
+          labelint --version
+          labelint rules > /dev/null
+      - uses: actions/upload-artifact@v7
+        with:
+          name: wheel-${{ matrix.platform }}
+          path: dist
+
+  sdist:
+    name: sdist
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: PyO3/maturin-action@v1
+        with:
+          command: sdist
+          args: --out dist
+      - uses: actions/upload-artifact@v7
+        with:
+          name: sdist
+          path: dist
+
+  publish:
+    name: publish to PyPI
+    if: startsWith(github.ref, 'refs/tags/v') && vars.PYPI_PUBLISH == 'true'
+    needs: [wheels, sdist]
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - uses: pypa/gh-action-pypi-publish@release/v1

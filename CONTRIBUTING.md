@@ -138,6 +138,12 @@ and the Apache-2.0 licenses, as described in the README.
    ```
 
 3. Publish the crate with `cargo publish --locked`.
+4. The PyPI workflow builds wheels for the tag and publishes them to PyPI with
+   trusted publishing. It publishes only when the repository variable
+   `PYPI_PUBLISH` is `true`. One-time setup: on pypi.org, add a trusted
+   publisher for the project `labelint` (owner `lehuuchinh`, repository
+   `labelint-rust`, workflow `pypi.yml`, environment `pypi`). Then create the
+   `pypi` environment in the repository settings and set the variable.
 
 Versions follow [Semantic Versioning](https://semver.org/). While labelint is
 0.x, a patch release only fixes bugs. Anything that adds or changes rules,
