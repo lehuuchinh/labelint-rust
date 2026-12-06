@@ -288,6 +288,17 @@ fn check_item(ctx: &Ctx<'_>, item: &Item) -> Vec<Issue> {
             .file(item.label_display()),
         );
     }
+    if let Some((w, h)) = item.actual_size
+        && (w < 10 || h < 10)
+    {
+        out.push(
+            Issue::new(
+                Rule::ImageTooSmall,
+                format!("image is {w}x{h} px; Ultralytics skips images under 10 px"),
+            )
+            .file(item.image_display()),
+        );
+    }
     if let (Some(d), Some(a)) = (item.declared_size, item.actual_size)
         && d != a
     {
@@ -735,6 +746,27 @@ mod tests {
         let mut padded = buf.clone();
         padded.extend_from_slice(&[0x00, 0x00, 0x00, 0x00]);
         assert!(jpeg_has_eoi(&padded));
+    }
+
+    #[test]
+    fn flags_images_smaller_than_ten_pixels() {
+        let item = |w, h| Item {
+            image_exists: true,
+            actual_size: Some((w, h)),
+            label_path: Some("l.txt".into()),
+            annotations: vec![ann(
+                0,
+                BBox::from_cxcywh(0.5, 0.5, 0.5, 0.5),
+                Space::Normalized,
+                1,
+            )],
+            ..Item::default()
+        };
+        let mut small = dataset(Format::Yolo, vec![item(8, 12)]);
+        assert!(rules(&lint(&mut small, &opts())).contains(&Rule::ImageTooSmall));
+
+        let mut ok = dataset(Format::Yolo, vec![item(10, 10)]);
+        assert!(!rules(&lint(&mut ok, &opts())).contains(&Rule::ImageTooSmall));
     }
 
     #[test]

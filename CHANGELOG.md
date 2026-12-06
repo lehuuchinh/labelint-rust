@@ -15,6 +15,8 @@ All notable changes to this project are documented here. The format follows
   `split` says how many images it grouped, and when a split's share is more
   than 2 points off the requested ratio. On KITTI, an 80/20 split went from 459
   leaked validation images to none.
+- `image-too-small` error rule for images narrower or shorter than 10 pixels,
+  which Ultralytics skips (#17).
 
 ### Fixed
 

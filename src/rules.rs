@@ -57,6 +57,8 @@ pub enum Rule {
     ImagesNotFound,
     /// An image file cannot be read or decoded.
     CorruptImage,
+    /// An image is smaller than 10 pixels in width or height.
+    ImageTooSmall,
     /// The image size written in the annotation differs from the real image.
     SizeMismatch,
     /// A COCO file has duplicate ids or dangling references.
@@ -85,7 +87,7 @@ pub enum Rule {
 
 impl Rule {
     /// All rules, in documentation order.
-    pub const ALL: [Rule; 20] = [
+    pub const ALL: [Rule; 21] = [
         Rule::ParseError,
         Rule::ClassOutOfRange,
         Rule::NotNormalized,
@@ -94,6 +96,7 @@ impl Rule {
         Rule::MissingImage,
         Rule::ImagesNotFound,
         Rule::CorruptImage,
+        Rule::ImageTooSmall,
         Rule::SizeMismatch,
         Rule::InvalidReference,
         Rule::MissingLabel,
@@ -119,6 +122,7 @@ impl Rule {
             Rule::MissingImage => "missing-image",
             Rule::ImagesNotFound => "images-not-found",
             Rule::CorruptImage => "corrupt-image",
+            Rule::ImageTooSmall => "image-too-small",
             Rule::SizeMismatch => "size-mismatch",
             Rule::InvalidReference => "invalid-reference",
             Rule::MissingLabel => "missing-label",
@@ -144,6 +148,7 @@ impl Rule {
             | Rule::MissingImage
             | Rule::ImagesNotFound
             | Rule::CorruptImage
+            | Rule::ImageTooSmall
             | Rule::SizeMismatch
             | Rule::InvalidReference
             | Rule::SplitLeakage => Severity::Error,
@@ -172,6 +177,7 @@ impl Rule {
             Rule::MissingImage => "Annotation refers to an image file that does not exist.",
             Rule::ImagesNotFound => "A split or COCO file points to images that cannot be found.",
             Rule::CorruptImage => "Image file cannot be read or decoded.",
+            Rule::ImageTooSmall => "Image is smaller than 10 pixels; Ultralytics skips it.",
             Rule::SizeMismatch => "Image size in the annotation differs from the real image.",
             Rule::InvalidReference => "COCO file has duplicate ids or dangling references.",
             Rule::MissingLabel => "Image has no label file (trainers treat it as background).",

@@ -529,7 +529,7 @@ fn stats_and_rules_commands() {
 
     let (code, stdout, _) = labelint(&["rules"]);
     assert_eq!(code, 0);
-    assert_eq!(stdout.lines().count(), 20);
+    assert_eq!(stdout.lines().count(), 21);
     assert!(stdout.contains("split-leakage"));
 }
 
@@ -612,5 +612,19 @@ fn truncated_jpeg_is_flagged_as_corrupt() {
     assert_eq!(
         issue["message"],
         "JPEG is truncated: no end-of-image marker"
+    );
+}
+
+#[test]
+fn images_smaller_than_ten_pixels_are_flagged() {
+    let dir = TempDir::new("tiny-img");
+    clean_yolo(&dir);
+    dir.png("images/train/img0.png", 8, 8, 99);
+    let (code, report) = json_lint(&[s(dir.path())]);
+    assert_eq!(code, 1, "{report:#}");
+    let issue = find(&report, "image-too-small");
+    assert_eq!(
+        issue["message"],
+        "image is 8x8 px; Ultralytics skips images under 10 px"
     );
 }
