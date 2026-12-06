@@ -1,0 +1,25 @@
+# Hooks for https://pre-commit.com. Usage is in README.md, section "In CI".
+#
+# A hook lints the whole dataset once, when a commit changes a label, image or
+# config file. Give the dataset path in `args` and narrow `files` to it.
+
+# Builds labelint with Cargo the first time, in about two minutes. pre-commit
+# uses the Rust toolchain on the PATH, or installs one if there is none.
+- id: labelint
+  name: labelint
+  description: Lint a YOLO, COCO or Pascal VOC dataset
+  entry: labelint lint
+  language: rust
+  pass_filenames: false
+  args: ["."]
+  files: (?i)\.(txt|json|xml|ya?ml|bmp|dng|jpe?g|mpo|png|tiff?|webp|pfm|heic)$
+
+# Uses the labelint already on the PATH: nothing to build.
+- id: labelint-system
+  name: labelint
+  description: Lint a YOLO, COCO or Pascal VOC dataset with the installed labelint
+  entry: labelint lint
+  language: system
+  pass_filenames: false
+  args: ["."]
+  files: (?i)\.(txt|json|xml|ya?ml|bmp|dng|jpe?g|mpo|png|tiff?|webp|pfm|heic)$

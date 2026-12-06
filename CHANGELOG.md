@@ -15,6 +15,9 @@ All notable changes to this project are documented here. The format follows
   binary for the runner (Linux x86_64 and ARM64, macOS Apple silicon, Windows
   x86_64), lints the dataset and shows the problems as annotations. The job
   fails when there are errors. Inputs: `path`, `args` and `version`.
+- Hooks for [pre-commit](https://pre-commit.com): `labelint` builds labelint
+  with Cargo, `labelint-system` runs the one on your `PATH`. They lint the
+  dataset when a commit changes one of its files.
 
 ## [0.3.0] - 2026-12-06
 
