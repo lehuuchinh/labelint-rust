@@ -11,6 +11,10 @@ All notable changes to this project are documented here. The format follows
 - Binary wheels for PyPI, built with maturin for Linux (x86_64, aarch64),
   macOS (arm64, x86_64) and Windows (x64), so that `pip install labelint` and
   `uvx labelint` work without Rust (#22).
+- A GitHub Action: `uses: lehuuchinh/labelint-rust@v0.4.0` downloads the release
+  binary for the runner (Linux x86_64 and ARM64, macOS Apple silicon, Windows
+  x86_64), lints the dataset and shows the problems as annotations. The job
+  fails when there are errors. Inputs: `path`, `args` and `version`.
 
 ## [0.3.0] - 2026-12-06
 
