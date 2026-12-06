@@ -44,11 +44,44 @@ and a build with the minimum supported Rust version.
 
 ### Adding a rule
 
-1. Add a variant to `Rule` in `src/rules.rs`, with its code, severity and summary
-   (the `codes_match_serde_names` test checks the code).
-2. Emit it from a loader (problems found while parsing) or from `src/lint.rs`.
-3. Add a unit test, and an end-to-end case in `tests/cli.rs` if it depends on files.
-4. Add it to the rules table in `README.md` and to `CHANGELOG.md`.
+A rule touches four places. `tiny-box`, the rule for boxes smaller than
+`--min-box` pixels, shows each of them; search for `TinyBox` and `tiny-box` to
+follow it through the code.
+
+1. **Declare it in `src/rules.rs`.**
+   - Add a variant to `Rule`, with a doc comment (`TinyBox`).
+   - Add it to `Rule::ALL` and raise the array length by one. The order is the
+     order `labelint rules` prints.
+   - `code()` returns the kebab-case name (`"tiny-box"`). The
+     `codes_match_serde_names` test checks that it matches the JSON name.
+   - `severity()`: `Error` when trainers crash or silently drop data, `Warning`
+     when it is probably a mistake, `Note` when it is often intentional.
+   - `summary()`: one sentence, shown by `labelint rules`.
+2. **Emit it.**
+   - Checks on one box go in `check_item` in `src/lint.rs`, in the loop over
+     `item.annotations`. Build the issue with the `issue(rule, message)`
+     closure: it adds the file, the line and the annotation index, which the
+     HTML report uses to draw the box.
+   - Checks on the whole dataset are separate functions, like
+     `check_classes`, called from `lint`.
+   - Problems found while parsing belong in the loader in `src/io/`.
+   - A threshold becomes a field of `LintOptions` with its default, and a flag
+     in `src/main.rs` (`min_box_px` and `--min-box` for `tiny-box`).
+   - Messages start in lower case, have no final period and give the numbers
+     that make the problem clear: `box is only 1.86 x 2.76 px`. When a trainer
+     drops the data, say so: `image is 8x8 px; Ultralytics skips images under
+     10 px`.
+3. **Test it.**
+   - A unit test in the `tests` module of `src/lint.rs`: the helpers `dataset`,
+     `ann`, `opts` and `rules` build an `Item`, run `lint` and list the rules
+     found.
+   - If the rule reads files, an end-to-end test in `tests/cli.rs`: `TempDir`
+     writes labels (`write`) and images (`png`, `noise`), `json_lint` runs the
+     binary, and `find(&report, "tiny-box")` returns the issue.
+   - Test a correct case too. A rule that fires on good data is a bug, and
+     usually the one users report first.
+4. **Document it** in the rules table in `README.md` and under `Unreleased` in
+   `CHANGELOG.md`.
 
 Rule codes are a public interface (people use them in `--allow` and in JSON), so
 do not rename existing ones.
