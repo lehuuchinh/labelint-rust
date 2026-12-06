@@ -587,3 +587,30 @@ fn utf8_bom_in_yolo_label_is_a_parse_error() {
     let norm = find(&report, "not-normalized");
     assert_eq!(norm["line"], 2);
 }
+
+#[test]
+fn truncated_jpeg_is_flagged_as_corrupt() {
+    let dir = TempDir::new("trunc-jpg");
+    clean_yolo(&dir);
+    let mut buf = Vec::new();
+    let img = image::RgbImage::from_fn(64, 48, |x, y| {
+        image::Rgb([(x * 4) as u8, (y * 5) as u8, 128])
+    });
+    image::DynamicImage::ImageRgb8(img)
+        .write_to(
+            &mut std::io::Cursor::new(&mut buf),
+            image::ImageFormat::Jpeg,
+        )
+        .unwrap();
+    let jpg_path = dir.path().join("images/train/cut.jpg");
+    fs::write(&jpg_path, &buf[..buf.len() / 2]).unwrap();
+    dir.write("labels/train/cut.txt", "0 0.5 0.5 0.2 0.2\n");
+
+    let (code, report) = json_lint(&[s(dir.path())]);
+    assert_eq!(code, 1, "{report:#}");
+    let issue = find(&report, "corrupt-image");
+    assert_eq!(
+        issue["message"],
+        "JPEG is truncated: no end-of-image marker"
+    );
+}

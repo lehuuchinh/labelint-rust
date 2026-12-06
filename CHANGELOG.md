@@ -21,6 +21,9 @@ All notable changes to this project are documented here. The format follows
 - YOLO label files starting with a UTF-8 byte order mark (`\u{feff}`) now
   report a `parse-error` on line 1 instead of being silently stripped, matching
   Ultralytics' plain-UTF-8 reader (#18).
+- Truncated JPEGs missing the end-of-image marker (`FF D9`) are now reported as
+  `corrupt-image` during header probing, while complete JPEGs with trailing
+  padding remain accepted (#16).
 - `not-normalized` now matches Ultralytics' loader, so it is an error exactly
   when Ultralytics skips the image (#14):
   - values up to 1% outside `[0, 1]` are accepted, and a box that reaches past

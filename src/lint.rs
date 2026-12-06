@@ -2,7 +2,8 @@
 
 use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashMap};
-use std::path::PathBuf;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
 
 use rayon::prelude::*;
 
@@ -89,7 +90,17 @@ pub fn probe_sizes(ds: &mut Dataset) -> Vec<Issue> {
                     let w = u32::try_from(s.width).unwrap_or(u32::MAX);
                     let h = u32::try_from(s.height).unwrap_or(u32::MAX);
                     item.actual_size = Some((w, h));
-                    None
+                    if is_truncated_jpeg(&item.image_path) {
+                        Some(
+                            Issue::new(
+                                Rule::CorruptImage,
+                                "JPEG is truncated: no end-of-image marker",
+                            )
+                            .file(item.image_display()),
+                        )
+                    } else {
+                        None
+                    }
                 }
                 // Formats imagesize does not know (e.g. PFM) are not reported.
                 _ if !header_is_checkable(item) => None,
@@ -104,6 +115,79 @@ pub fn probe_sizes(ds: &mut Dataset) -> Vec<Issue> {
             }
         })
         .collect()
+}
+
+fn is_truncated_jpeg(path: &Path) -> bool {
+    let Ok(mut f) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut head = [0u8; 2];
+    if f.read_exact(&mut head).is_err() || head != [0xFF, 0xD8] {
+        return false;
+    }
+    let mut tail = [0u8; 2];
+    if f.seek(SeekFrom::End(-2)).is_ok() && f.read_exact(&mut tail).is_ok() && tail == [0xFF, 0xD9]
+    {
+        return false;
+    }
+    let Ok(data) = std::fs::read(path) else {
+        return false;
+    };
+    !jpeg_has_eoi(&data)
+}
+
+/// Returns `true` if `data` (starting with SOI `FF D8`) contains a JPEG EOI
+/// marker (`FF D9`) at the end of its image stream, ignoring any trailing
+/// padding after EOI.
+fn jpeg_has_eoi(data: &[u8]) -> bool {
+    if !data.starts_with(&[0xFF, 0xD8]) {
+        return true;
+    }
+    if data.ends_with(&[0xFF, 0xD9]) {
+        return true;
+    }
+    let mut i = 2;
+    let mut in_scan = false;
+    while i < data.len() {
+        if in_scan {
+            let Some(rel) = data[i..].iter().position(|&b| b == 0xFF) else {
+                return false;
+            };
+            i += rel;
+        } else if data[i] != 0xFF {
+            return false;
+        }
+        while i < data.len() && data[i] == 0xFF {
+            i += 1;
+        }
+        if i >= data.len() {
+            return false;
+        }
+        let marker = data[i];
+        i += 1;
+        if in_scan && (marker == 0x00 || (0xD0..=0xD7).contains(&marker)) {
+            continue;
+        }
+        in_scan = false;
+        match marker {
+            0x00 | 0x01 | 0xD0..=0xD8 => {}
+            0xD9 => return true,
+            _ => {
+                if i + 2 > data.len() {
+                    return false;
+                }
+                let len = u16::from_be_bytes([data[i], data[i + 1]]) as usize;
+                if len < 2 || i + len > data.len() {
+                    return false;
+                }
+                i += len;
+                if marker == 0xDA {
+                    in_scan = true;
+                }
+            }
+        }
+    }
+    false
 }
 
 fn header_is_checkable(item: &Item) -> bool {
@@ -628,6 +712,29 @@ mod tests {
         let found = rules(&lint(&mut ds, &opts()));
         assert!(found.contains(&Rule::UnusedClass));
         assert!(found.contains(&Rule::SplitLeakage));
+    }
+
+    #[test]
+    fn detects_truncated_jpeg_without_eoi() {
+        let mut buf = Vec::new();
+        let img = image::RgbImage::from_fn(32, 32, |x, y| {
+            image::Rgb([(x * 7) as u8, (y * 7) as u8, 128])
+        });
+        image::DynamicImage::ImageRgb8(img)
+            .write_to(
+                &mut std::io::Cursor::new(&mut buf),
+                image::ImageFormat::Jpeg,
+            )
+            .unwrap();
+        assert!(jpeg_has_eoi(&buf));
+
+        // Truncated JPEG (cut in half) has no EOI marker.
+        assert!(!jpeg_has_eoi(&buf[..buf.len() / 2]));
+
+        // Complete JPEG with trailing padding is still accepted.
+        let mut padded = buf.clone();
+        padded.extend_from_slice(&[0x00, 0x00, 0x00, 0x00]);
+        assert!(jpeg_has_eoi(&padded));
     }
 
     #[test]
