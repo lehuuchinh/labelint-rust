@@ -146,6 +146,39 @@ by default for the first 20 issues of each rule, or for every issue with
 
 <img src="docs/report.png" width="880" alt="labelint HTML report: a box with an undefined class, a box wider than the image, and a val image shown next to the identical training image">
 
+### Check the labels against a model
+
+A model trained on similar data sees most objects the way they should be
+labelled. Where it confidently disagrees with a label, the label is often
+wrong. Give `lint` the model's predictions and it reports three kinds of
+disagreement:
+
+| Rule | What it means |
+| --- | --- |
+| `unlabeled-object` | The model finds an object (confidence at least `--pred-conf`, default 0.5) that overlaps no label (IoU below 0.2). Often a box someone forgot to draw. |
+| `wrong-class` | The model's box matches a label (IoU at least 0.5) with another class, and no prediction of the label's class matches it. |
+| `misplaced-box` | The model's box of the same class overlaps the label only partly (IoU 0.25 to 0.5), so the label may be too loose, too tight or shifted. |
+
+The model can be the one that is wrong, so these are warnings, listed most
+confident first. Use predictions from a model that did not train on the images
+it checks, such as predictions on the validation split or on held-out folds: a
+model repeats the label errors it has learned. The idea comes from ObjectLab
+(Tkachenko et al., 2023), here in a simpler form without a combined score.
+
+```sh
+# Ultralytics: one .txt file per image, with a confidence column
+yolo predict model=best.pt source=datasets/my-data/images/val save_txt=True save_conf=True
+labelint lint datasets/my-data/data.yaml --predictions runs/detect/predict/labels
+
+# A COCO results file (Ultralytics `yolo val save_json=True`, Detectron2, MMDetection)
+labelint lint coco/ --predictions predictions.json -o html > review.html
+```
+
+Predictions are matched to images by file name; images without predictions are
+not checked. In a COCO results file for a YOLO dataset, `category_id` is read
+the way Ultralytics writes it, as the class index plus 1. In the HTML report
+the model's box is drawn with a dashed line next to the labels.
+
 ### Formats
 
 The format is detected from the path. You can force it with `--format`.
@@ -180,12 +213,16 @@ The format is detected from the path. You can force it with `--format`.
 | `extreme-aspect-ratio` | warning | Box aspect ratio is above `--max-aspect` (default 20). |
 | `unused-class` | warning | Class is defined but has no annotations. |
 | `duplicate-image` | warning | Near-identical images inside one split (`--deep`). |
+| `unlabeled-object` | warning | A model finds an object where no box is labelled (`--predictions`). |
+| `wrong-class` | warning | A model sees a labelled object as another class (`--predictions`). |
+| `misplaced-box` | warning | A model's box for the same class only partly overlaps the label (`--predictions`). |
 | `empty-label` | note | Label file is empty (background image). |
 | `no-class-names` | note | Class names not found, so class ids cannot be validated. |
+| `unusable-prediction` | note | Predictions that cannot be read or match no image (`--predictions`). |
 
 Skip rules with `--allow missing-label,empty-label`. Thresholds can be changed
-with `--iou`, `--min-box`, `--max-aspect`, `--bounds-tolerance` and
-`--hash-distance`.
+with `--iou`, `--min-box`, `--max-aspect`, `--bounds-tolerance`,
+`--hash-distance` and `--pred-conf`.
 
 ### In CI
 
@@ -315,10 +352,10 @@ fn main() -> Result<(), labelint::Error> {
   call the linter directly.
 - `--fix`: clip boxes, drop exact duplicates and degenerate boxes, write a clean copy.
 - Polygon and mask checks (self-intersection, tiny areas) and keypoint checks.
-- More formats: CVAT, LabelMe, Label Studio, YOLO OBB.
-- Model-assisted checks: given predictions, flag boxes that are likely
-  mislabeled or missing.
-- A config file (`labelint.toml`) and an HTML report.
+- More formats: CVAT, LabelMe, Label Studio.
+- Image-embedding checks: find labels whose crop looks like another class, and
+  near-duplicates that differ in more than pixels.
+- A config file (`labelint.toml`) with per-rule severity and per-path ignores.
 
 Ideas and bug reports are welcome, especially false positives. If a rule fires
 on something that is fine, please open an issue with a small example.

@@ -559,8 +559,8 @@ fn stats_and_rules_commands() {
 
     let (code, stdout, _) = labelint(&["rules"]);
     assert_eq!(code, 0);
-    assert_eq!(stdout.lines().count(), 22);
-    assert!(stdout.contains("split-leakage"));
+    assert_eq!(stdout.lines().count(), 26);
+    assert!(stdout.contains("split-leakage") && stdout.contains("wrong-class"));
 }
 
 #[test]
@@ -789,4 +789,139 @@ fn action_fixtures_stay_valid() {
         ["class-out-of-range", "missing-image", "not-normalized"],
         "{report:#}"
     );
+}
+
+#[test]
+fn predictions_find_label_errors() {
+    let dir = TempDir::new("predict");
+    clean_yolo(&dir);
+    // Every image is labelled `cat` at x 0.15-0.35, y 0.15-0.35 and `dog` at
+    // x 0.55-0.85, y 0.4-0.8.
+    let both = "0 0.25 0.25 0.2 0.2 0.9\n1 0.70 0.60 0.3 0.4 0.95\n";
+    dir.write("preds/img0.txt", both);
+    // The model sees the dog as a cat.
+    dir.write(
+        "preds/img1.txt",
+        "0 0.25 0.25 0.2 0.2 0.9\n0 0.70 0.60 0.3 0.4 0.88\n",
+    );
+    // A dog nobody labelled, and a guess below the confidence threshold.
+    dir.write(
+        "preds/img2.txt",
+        &format!("{both}1 0.15 0.80 0.2 0.2 0.8\n0 0.9 0.1 0.1 0.1 0.3\n"),
+    );
+    // The model's cat box is much larger than the label.
+    dir.write(
+        "preds/img3.txt",
+        "0 0.35 0.30 0.4 0.3 0.9\n1 0.70 0.60 0.3 0.4 0.95\n",
+    );
+    dir.write("preds/other.txt", "0 0.5 0.5 0.2 0.2 0.9\n");
+    let preds = dir.path().join("preds");
+
+    let (code, report) = json_lint(&[s(dir.path()), "--predictions", s(&preds)]);
+    assert_eq!(code, 0, "{report:#}");
+    let mut rules = rules_of(&report);
+    rules.sort();
+    assert_eq!(
+        rules,
+        [
+            "misplaced-box",
+            "unlabeled-object",
+            "unusable-prediction",
+            "wrong-class"
+        ]
+    );
+    let wrong = find(&report, "wrong-class");
+    assert!(wrong["file"].as_str().unwrap().ends_with("img1.txt"));
+    assert_eq!(wrong["line"], 2);
+    assert!(
+        wrong["message"]
+            .as_str()
+            .unwrap()
+            .contains("labelled 1 (`dog`), but the model predicts 0 (`cat`)"),
+        "{wrong}"
+    );
+    let unlabeled = find(&report, "unlabeled-object");
+    assert!(unlabeled["file"].as_str().unwrap().ends_with("img2.txt"));
+    assert_eq!(unlabeled["region"]["class_id"], 1);
+    assert!(
+        find(&report, "misplaced-box")["message"]
+            .as_str()
+            .unwrap()
+            .contains("IoU 0.33")
+    );
+    assert!(
+        find(&report, "unusable-prediction")["message"]
+            .as_str()
+            .unwrap()
+            .contains("1 of the predicted images match no image of the dataset (other)")
+    );
+
+    // Warnings fail the run with -D; a higher threshold hides the 0.8 dog.
+    let (code, _) = json_lint(&[s(dir.path()), "--predictions", s(&preds), "-D"]);
+    assert_eq!(code, 1);
+    let (_, report) = json_lint(&[
+        s(dir.path()),
+        "--predictions",
+        s(&preds),
+        "--pred-conf",
+        "0.85",
+    ]);
+    assert!(!rules_of(&report).contains(&String::from("unlabeled-object")));
+
+    // The HTML report draws the model's box.
+    let (_, html, _) = labelint(&[
+        "lint",
+        s(dir.path()),
+        "--predictions",
+        s(&preds),
+        "-o",
+        "html",
+    ]);
+    let data = html_data(&html);
+    let issue = data["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["rule"] == "unlabeled-object")
+        .unwrap();
+    assert!((issue["region"]["x0"].as_f64().unwrap() - 0.05).abs() < 1e-6);
+}
+
+#[test]
+fn predictions_from_a_coco_results_file() {
+    let dir = TempDir::new("predict-json");
+    clean_yolo(&dir);
+    // Ultralytics numbers the classes of a YOLO dataset from 1, so 2 is `dog`.
+    // The cat of img0 is x 9.6-22.4, y 7.2-16.8 in pixels.
+    dir.write(
+        "results.json",
+        r#"[
+            {"image_id": "img0", "category_id": 2, "bbox": [9.6, 7.2, 12.8, 9.6], "score": 0.91},
+            {"image_id": "img0", "category_id": 2, "bbox": [35.2, 19.2, 19.2, 19.2], "score": 0.9},
+            {"image_id": "missing", "category_id": 1, "bbox": [1, 1, 5, 5], "score": 0.9}
+        ]"#,
+    );
+    let results = dir.path().join("results.json");
+    let (code, report) = json_lint(&[s(dir.path()), "--predictions", s(&results)]);
+    assert_eq!(code, 0, "{report:#}");
+    let mut rules = rules_of(&report);
+    rules.sort();
+    assert_eq!(rules, ["unusable-prediction", "wrong-class"], "{report:#}");
+    let wrong = find(&report, "wrong-class");
+    assert_eq!(wrong["line"], 1);
+    assert!(wrong["file"].as_str().unwrap().ends_with("img0.txt"));
+
+    // Predictions that match nothing are a mistake, not a clean result.
+    dir.write(
+        "bad.json",
+        r#"[{"image_id": "x", "category_id": 1, "bbox": [1, 1, 5, 5], "score": 0.9}]"#,
+    );
+    let (code, _, stderr) = labelint(&[
+        "lint",
+        s(dir.path()),
+        "--predictions",
+        s(&dir.path().join("bad.json")),
+    ]);
+    assert_eq!(code, 2);
+    assert!(stderr.contains("matches an image"), "{stderr}");
 }

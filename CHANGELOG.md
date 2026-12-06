@@ -18,6 +18,13 @@ All notable changes to this project are documented here. The format follows
 - Hooks for [pre-commit](https://pre-commit.com): `labelint` builds labelint
   with Cargo, `labelint-system` runs the one on your `PATH`. They lint the
   dataset when a commit changes one of its files.
+- `lint --predictions PATH` compares the labels with a model's predictions and
+  reports objects the model finds where nothing is labelled
+  (`unlabeled-object`), labels the model sees as another class (`wrong-class`)
+  and boxes that only partly overlap the model's box (`misplaced-box`), most
+  confident first. It reads a directory of Ultralytics `save_txt` +
+  `save_conf` files or a COCO results JSON file. `--pred-conf` sets the
+  confidence threshold (default 0.5). The HTML report draws the model's box.
 
 ## [0.3.0] - 2026-12-06
 

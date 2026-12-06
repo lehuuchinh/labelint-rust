@@ -15,7 +15,7 @@ use serde::Serialize;
 
 use crate::model::{Dataset, Format, Item, Space};
 use crate::report::Summary;
-use crate::rules::{Issue, Rule, Severity};
+use crate::rules::{Issue, Region, Rule, Severity};
 
 const TEMPLATE: &str = include_str!("report.html");
 const DATA_MARK: &str = "/*LABELINT_DATA*/";
@@ -73,6 +73,8 @@ struct IssueOut<'a> {
     annotation: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     other: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    region: Option<Region>,
 }
 
 /// One image shown in the report.
@@ -160,6 +162,7 @@ fn build<'a>(
             item,
             annotation,
             other: issue.other,
+            region: issue.region,
         });
     }
     wanted.sort_unstable();

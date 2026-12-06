@@ -243,16 +243,16 @@ impl Ctx<'_> {
 }
 
 /// How an annotation is referred to in messages.
-struct Where {
-    file: String,
-    line: Option<usize>,
+pub(crate) struct Where {
+    pub(crate) file: String,
+    pub(crate) line: Option<usize>,
     /// Message prefix for formats without line numbers (COCO).
-    prefix: String,
+    pub(crate) prefix: String,
     /// Short reference used by other messages ("line 3", "annotation 17").
     name: String,
 }
 
-fn locate(format: Format, item: &Item, ann: &Annotation) -> Where {
+pub(crate) fn locate(format: Format, item: &Item, ann: &Annotation) -> Where {
     let file = item.label_display();
     match format {
         Format::Coco => {
@@ -525,16 +525,25 @@ fn check_repeated_images(ds: &Dataset) -> Vec<Issue> {
     out
 }
 
-/// Sorts most severe first, then by rule, file and line.
+/// Sorts most severe first, then by rule, rank (highest first), file and line.
 pub fn sort_issues(issues: &mut [Issue]) {
     issues.sort_by(|a, b| {
-        (Reverse(a.severity), a.rule, &a.file, a.line, &a.message).cmp(&(
-            Reverse(b.severity),
-            b.rule,
-            &b.file,
-            b.line,
-            &b.message,
-        ))
+        (
+            Reverse(a.severity),
+            a.rule,
+            Reverse(a.rank),
+            &a.file,
+            a.line,
+            &a.message,
+        )
+            .cmp(&(
+                Reverse(b.severity),
+                b.rule,
+                Reverse(b.rank),
+                &b.file,
+                b.line,
+                &b.message,
+            ))
     });
 }
 

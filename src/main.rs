@@ -145,6 +145,13 @@ struct LintArgs {
     /// Max Hamming distance (0-64) between image hashes counted as duplicates (--deep)
     #[arg(long, value_name = "BITS", default_value_t = 4)]
     hash_distance: u32,
+    /// Compare the labels with a model's predictions: a directory of YOLO .txt
+    /// files (`save_txt` + `save_conf`) or a COCO results .json file
+    #[arg(long, value_name = "PATH")]
+    predictions: Option<PathBuf>,
+    /// Ignore predictions below this confidence (--predictions)
+    #[arg(long, value_name = "CONF", default_value_t = 0.5)]
+    pred_conf: f64,
 }
 
 #[derive(Args)]
@@ -250,6 +257,9 @@ fn lint(args: LintArgs, p: &Palette) -> Result<ExitCode> {
     if args.hash_distance > 64 {
         bail!("--hash-distance must be between 0 and 64");
     }
+    if !(0.0..=1.0).contains(&args.pred_conf) {
+        bail!("--pred-conf must be between 0 and 1");
+    }
     if args.output == Output::Html && std::io::stdout().is_terminal() {
         bail!(
             "the HTML report goes to standard output; redirect it to a file: `-o html > report.html`"
@@ -268,6 +278,13 @@ fn lint(args: LintArgs, p: &Palette) -> Result<ExitCode> {
     };
     let allowed: HashSet<Rule> = args.allow.iter().copied().collect();
     let mut issues = labelint::lint(&mut ds, &opts);
+    if let Some(path) = &args.predictions {
+        let preds = labelint::predict::load(path, &ds)
+            .with_context(|| format!("cannot load predictions `{}`", path.display()))?;
+        issues.extend(preds.issues.iter().cloned());
+        issues.extend(labelint::predict::check(&ds, &preds, args.pred_conf));
+        labelint::lint::sort_issues(&mut issues);
+    }
     issues.retain(|i| !allowed.contains(&i.rule));
 
     let summary = Summary::new(&ds, &issues, start.elapsed());

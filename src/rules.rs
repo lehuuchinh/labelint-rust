@@ -85,11 +85,19 @@ pub enum Rule {
     DuplicateImage,
     /// The same image appears in two different splits.
     SplitLeakage,
+    /// A model finds an object where no box is labelled (`--predictions`).
+    UnlabeledObject,
+    /// A model sees a labelled object as another class (`--predictions`).
+    WrongClass,
+    /// A model's box for the same class only partly overlaps the label (`--predictions`).
+    MisplacedBox,
+    /// Predictions that cannot be read or match no image (`--predictions`).
+    UnusablePrediction,
 }
 
 impl Rule {
     /// All rules, in documentation order.
-    pub const ALL: [Rule; 22] = [
+    pub const ALL: [Rule; 26] = [
         Rule::ParseError,
         Rule::MixedLabelRows,
         Rule::ClassOutOfRange,
@@ -112,6 +120,10 @@ impl Rule {
         Rule::NoClassNames,
         Rule::DuplicateImage,
         Rule::SplitLeakage,
+        Rule::UnlabeledObject,
+        Rule::WrongClass,
+        Rule::MisplacedBox,
+        Rule::UnusablePrediction,
     ];
 
     /// The stable kebab-case identifier.
@@ -139,6 +151,10 @@ impl Rule {
             Rule::NoClassNames => "no-class-names",
             Rule::DuplicateImage => "duplicate-image",
             Rule::SplitLeakage => "split-leakage",
+            Rule::UnlabeledObject => "unlabeled-object",
+            Rule::WrongClass => "wrong-class",
+            Rule::MisplacedBox => "misplaced-box",
+            Rule::UnusablePrediction => "unusable-prediction",
         }
     }
 
@@ -164,8 +180,11 @@ impl Rule {
             | Rule::TinyBox
             | Rule::ExtremeAspectRatio
             | Rule::UnusedClass
-            | Rule::DuplicateImage => Severity::Warning,
-            Rule::EmptyLabel | Rule::NoClassNames => Severity::Note,
+            | Rule::DuplicateImage
+            | Rule::UnlabeledObject
+            | Rule::WrongClass
+            | Rule::MisplacedBox => Severity::Warning,
+            Rule::EmptyLabel | Rule::NoClassNames | Rule::UnusablePrediction => Severity::Note,
         }
     }
 
@@ -200,6 +219,16 @@ impl Rule {
             Rule::SplitLeakage => {
                 "The same image (or, with --deep, a near-identical one) is in two splits."
             }
+            Rule::UnlabeledObject => {
+                "A model finds an object where no box is labelled (--predictions)."
+            }
+            Rule::WrongClass => "A model sees a labelled object as another class (--predictions).",
+            Rule::MisplacedBox => {
+                "A model's box for the same class only partly overlaps the label (--predictions)."
+            }
+            Rule::UnusablePrediction => {
+                "Predictions that cannot be read or match no image (--predictions)."
+            }
         }
     }
 }
@@ -222,6 +251,24 @@ impl FromStr for Rule {
                 format!("unknown rule `{s}`; known rules: {}", names.join(", "))
             })
     }
+}
+
+/// A box an issue is about that is not one of the image's labels, such as a
+/// model's prediction. Coordinates are fractions of the image size.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct Region {
+    /// The class of the box.
+    pub class_id: i64,
+    /// Left edge.
+    pub x0: f64,
+    /// Top edge.
+    pub y0: f64,
+    /// Right edge.
+    pub x1: f64,
+    /// Bottom edge.
+    pub y1: f64,
+    /// The model's confidence.
+    pub confidence: f64,
 }
 
 /// One problem found in a dataset.
@@ -250,6 +297,14 @@ pub struct Issue {
     /// leaked image.
     #[serde(skip)]
     pub other: Option<usize>,
+    /// A box that is not one of the image's labels, such as the prediction an
+    /// issue is about.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub region: Option<Region>,
+    /// Within a rule, issues with a higher rank are listed first (for example
+    /// the more confident predictions). Most rules leave it at 0.
+    #[serde(skip)]
+    pub rank: u32,
 }
 
 impl Issue {
@@ -264,6 +319,8 @@ impl Issue {
             item: None,
             annotation: None,
             other: None,
+            region: None,
+            rank: 0,
         }
     }
 
@@ -282,6 +339,18 @@ impl Issue {
     /// Sets the other image the issue involves.
     pub fn other(mut self, item: usize) -> Self {
         self.other = Some(item);
+        self
+    }
+
+    /// Sets the box the issue is about when it is not one of the labels.
+    pub fn region(mut self, region: Region) -> Self {
+        self.region = Some(region);
+        self
+    }
+
+    /// Sets the rank: within a rule, higher ranks are listed first.
+    pub fn rank(mut self, rank: u32) -> Self {
+        self.rank = rank;
         self
     }
 

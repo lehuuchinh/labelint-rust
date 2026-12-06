@@ -54,6 +54,9 @@ figure { margin: 0; width: 320px; max-width: 100%; }
 .box.hit { border: 3px solid var(--error); opacity: 1; box-shadow: 0 0 0 1px #000; z-index: 1; }
 .tag { position: absolute; left: -3px; bottom: 100%; padding: 1px 5px; background: var(--c); color: #000; font: 600 11px/1.4 system-ui, sans-serif; white-space: nowrap; }
 .box.hit .tag { background: var(--error); color: #fff; }
+.box.pred { border: 2.5px dashed #00e5ff; opacity: 1; box-shadow: 0 0 0 1px #000; z-index: 2; }
+.box.pred .tag { top: 100%; bottom: auto; background: #00e5ff; color: #000; }
+.box.pred.low .tag { top: auto; bottom: 0; }
 .missing { display: flex; align-items: center; justify-content: center; aspect-ratio: 4 / 3; border: 1px dashed var(--line); color: var(--muted); padding: 10px; text-align: center; line-height: 1.4; }
 figcaption { margin-top: 5px; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; line-height: 1.4; }
 figcaption b { color: var(--fg); font-weight: 600; }
@@ -130,7 +133,8 @@ function classColor(id) {
 }
 const clamp = v => Math.min(1.12, Math.max(-0.12, v));
 
-function picture(index, hitBox, caption, large) {
+// `region`: a box that is not a label, such as the model's prediction.
+function picture(index, hitBox, caption, large, region) {
   const item = D.items[index];
   if (!item) return null;
   const imageHit = hitBox === -1;
@@ -149,7 +153,17 @@ function picture(index, hitBox, caption, large) {
       box.style.setProperty("--c", classColor(cls));
       frame.append(box);
     });
-    if (!large) frame.addEventListener("click", () => openLightbox(index, hitBox, caption));
+    if (region) {
+      const [a, b, c, d] = [clamp(region.x0), clamp(region.y0), clamp(region.x1), clamp(region.y1)];
+      const label = `model: ${className(region.class_id)} ${region.confidence.toFixed(2)}`;
+      frame.append(el("div", {
+        // near the bottom edge the tag goes inside the box
+        class: "box pred" + (region.y1 > 0.9 ? " low" : ""),
+        title: label,
+        style: { left: `${a * 100}%`, top: `${b * 100}%`, width: `${Math.max(0, c - a) * 100}%`, height: `${Math.max(0, d - b) * 100}%` },
+      }, el("span", { class: "tag" }, label)));
+    }
+    if (!large) frame.addEventListener("click", () => openLightbox(index, hitBox, caption, region));
     body = frame;
   } else {
     body = el("div", { class: "missing" }, item.error || "no image");
@@ -160,9 +174,9 @@ function picture(index, hitBox, caption, large) {
       item.split ? `${item.split} · ` : "", el("a", { href: item.href, target: "_blank", rel: "noopener" }, item.name), size));
 }
 
-function openLightbox(index, hitBox, caption) {
+function openLightbox(index, hitBox, caption, region) {
   const lb = document.getElementById("lightbox");
-  lb.replaceChildren(picture(index, hitBox, caption, true));
+  lb.replaceChildren(picture(index, hitBox, caption, true, region));
   lb.hidden = false;
 }
 document.getElementById("lightbox").addEventListener("click", e => {
@@ -176,8 +190,9 @@ function card(issue) {
   const loc = issue.file ? issue.file + (issue.line ? `:${issue.line}` : "") : "dataset";
   const pics = [];
   if (issue.item !== undefined) {
-    const hit = issue.annotation !== undefined ? issue.annotation : -1;
-    pics.push(picture(issue.item, hit, issue.other !== undefined ? "This image:" : null));
+    // -1 marks the whole image, unless the issue is about a box of its own.
+    const hit = issue.annotation !== undefined ? issue.annotation : issue.region ? null : -1;
+    pics.push(picture(issue.item, hit, issue.other !== undefined ? "This image:" : null, false, issue.region));
   }
   if (issue.other !== undefined) pics.push(picture(issue.other, null, "Matches:"));
   const shown = pics.filter(Boolean);
