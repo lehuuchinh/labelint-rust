@@ -488,17 +488,25 @@ fn parse_label_bytes(
     // Ultralytics drops a label file that mixes polygon and box rows. Point
     // at the first row of the rarer kind, which is most likely the mistake.
     if boxes > 0 && polygons > 0 {
-        let (line, kind, other, others) =
+        let (line, kind, mine, other, others) =
             if boxes < polygons || (boxes == polygons && first_box_line > first_poly_line) {
-                (first_box_line, "box", "polygon", polygons)
+                (first_box_line, "box", boxes, "polygon", polygons)
             } else {
-                (first_poly_line, "polygon", "box", boxes)
+                (first_poly_line, "polygon", polygons, "box", boxes)
             };
+        let rows =
+            |n: usize, kind: &str| format!("{n} {kind} row{}", if n == 1 { "" } else { "s" });
+        let what = if mine == 1 {
+            format!("{kind} row")
+        } else {
+            format!("first of {}", rows(mine, kind))
+        };
         issues.push(
             Issue::new(
                 Rule::MixedLabelRows,
                 format!(
-                    "{kind} row in a file with {others} {other} rows ({boxes} boxes and {polygons} polygons in all); Ultralytics skips an image whose labels mix boxes and polygons"
+                    "{what} among {}; Ultralytics skips an image whose labels mix boxes and polygons",
+                    rows(others, other)
                 ),
             )
             .at(disp, line),
@@ -850,6 +858,13 @@ mod tests {
         parse_label_bytes(&mut item, Path::new("mix.txt"), bytes, None, &mut issues);
         assert_eq!(issues.len(), 1);
         assert_eq!(issues[0].rule, Rule::MixedLabelRows);
+        assert!(
+            issues[0]
+                .message
+                .starts_with("box row among 2 polygon rows;"),
+            "{}",
+            issues[0].message
+        );
         assert_eq!(issues[0].line, Some(3));
 
         // Pose files with kpt_shape are not affected.
