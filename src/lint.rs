@@ -332,12 +332,11 @@ fn check_item(ctx: &Ctx<'_>, item: &Item) -> Vec<Issue> {
 fn out_of_bounds(ann: &Annotation, size: Option<(u32, u32)>, tol_px: f64) -> Option<String> {
     let b = ann.bbox;
     if ann.space == Space::Normalized {
-        // Raw values outside [0, 1] are already reported as `not-normalized`.
+        // Boxes Ultralytics rejects (pixel coordinates, for example) are
+        // already reported as `not-normalized`. The ones it accepts, a little
+        // past the border, are reported here.
         let (cx, cy) = ((b.x0 + b.x1) / 2.0, (b.y0 + b.y1) / 2.0);
-        if [cx, cy, b.width(), b.height()]
-            .iter()
-            .any(|v| !(0.0..=1.0).contains(v))
-        {
+        if crate::io::box_out_of_range(cx, cy, b.width(), b.height()).is_some() {
             return None;
         }
     }

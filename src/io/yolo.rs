@@ -465,8 +465,50 @@ pub struct ParsedLine {
     pub class_id: i64,
     /// The box (normalized corners); for polygons, their bounding box.
     pub bbox: BBox,
-    /// Set when a coordinate lies outside `[0, 1]`.
+    /// Set when a coordinate lies outside the range Ultralytics accepts, so
+    /// that it skips the whole image (see [`MIN_COORD`]).
     pub not_normalized: Option<String>,
+}
+
+/// The lowest normalized value Ultralytics accepts. Its loader allows 1% on
+/// either side of `[0, 1]` (`verify_image_label` in `ultralytics/data/utils.py`).
+pub const MIN_COORD: f64 = -0.01;
+/// The highest normalized value Ultralytics accepts.
+pub const MAX_COORD: f64 = 1.01;
+
+/// The first value of a box that Ultralytics rejects, as `(name, value)`:
+/// a centre outside `[MIN_COORD, MAX_COORD]` or a size above `MAX_COORD`.
+/// A negative size is left to `degenerate-box`.
+pub(crate) fn box_out_of_range(cx: f64, cy: f64, w: f64, h: f64) -> Option<(&'static str, f64)> {
+    [
+        ("x center", cx, true),
+        ("y center", cy, true),
+        ("width", w, false),
+        ("height", h, false),
+    ]
+    .into_iter()
+    .find(|&(_, v, centre)| v > MAX_COORD || (centre && v < MIN_COORD))
+    .map(|(name, v, _)| (name, v))
+}
+
+/// The first pose value Ultralytics rejects: a keypoint `x` or `y` above
+/// `MAX_COORD`, or any value (box, keypoints, visibility) below `MIN_COORD`.
+/// Ultralytics does not check the box of a pose line against `MAX_COORD`.
+fn pose_out_of_range(values: &[f64], dims: usize) -> Option<String> {
+    if let Some((name, v)) = [("x center", values[0]), ("y center", values[1])]
+        .into_iter()
+        .find(|&(_, v)| v < MIN_COORD)
+    {
+        return Some(format!("{name} {v}"));
+    }
+    for (i, point) in values[4..].chunks(dims).enumerate() {
+        for (axis, &v) in ["x", "y", "visibility"].iter().zip(point) {
+            if v < MIN_COORD || (*axis != "visibility" && v > MAX_COORD) {
+                return Some(format!("keypoint {i} {axis} {v}"));
+            }
+        }
+    }
+    None
 }
 
 /// Parses one non-empty YOLO label line.
@@ -499,7 +541,8 @@ pub fn parse_line(
     }
 
     let n = values.len();
-    let (bbox, checked) = match kpt_shape {
+    // What lies outside the accepted range, checked the way Ultralytics does.
+    let (bbox, outside) = match kpt_shape {
         Some((k, d)) => {
             let expected = 4 + k * d;
             if n != expected {
@@ -509,12 +552,13 @@ pub fn parse_line(
             }
             (
                 BBox::from_cxcywh(values[0], values[1], values[2], values[3]),
-                &values[..4],
+                pose_out_of_range(&values, d),
             )
         }
         None if n == 4 => (
             BBox::from_cxcywh(values[0], values[1], values[2], values[3]),
-            &values[..],
+            box_out_of_range(values[0], values[1], values[2], values[3])
+                .map(|(name, v)| format!("{name} {v}")),
         ),
         None if n >= 6 && n.is_multiple_of(2) => {
             let xs = values.iter().step_by(2);
@@ -525,7 +569,12 @@ pub fn parse_line(
                 x1: xs.copied().fold(f64::NEG_INFINITY, f64::max),
                 y1: ys.copied().fold(f64::NEG_INFINITY, f64::max),
             };
-            (bbox, &values[..])
+            // Ultralytics checks a polygon through its bounding box, so a
+            // vertex a little outside the image is fine.
+            let (cx, cy) = ((bbox.x0 + bbox.x1) / 2.0, (bbox.y0 + bbox.y1) / 2.0);
+            let outside = box_out_of_range(cx, cy, bbox.width(), bbox.height())
+                .map(|(name, v)| format!("the box around this polygon has {name} {v}, which"));
+            (bbox, outside)
         }
         None => {
             return Err(format!(
@@ -534,9 +583,9 @@ pub fn parse_line(
         }
     };
 
-    let not_normalized = checked.iter().find(|v| !(0.0..=1.0).contains(*v)).map(|v| {
+    let not_normalized = outside.map(|what| {
         format!(
-            "value {v} is outside [0, 1]; YOLO coordinates must be normalized, and Ultralytics skips this whole image"
+            "{what} is outside [{MIN_COORD}, {MAX_COORD}]; YOLO coordinates must be normalized, and Ultralytics skips this whole image"
         )
     });
     Ok(ParsedLine {
@@ -638,16 +687,70 @@ mod tests {
         );
     }
 
+    fn outside(line: &str, kpt_shape: Option<(usize, usize)>) -> Option<String> {
+        parse_line(line, kpt_shape).unwrap().not_normalized
+    }
+
     #[test]
     fn flags_unnormalized_values() {
-        let p = parse_line("0 320 240 50 60", None).unwrap();
-        assert!(p.not_normalized.unwrap().contains("outside [0, 1]"));
+        let msg = outside("0 320 240 50 60", None).unwrap();
         assert!(
-            parse_line("0 0.5 0.5 -0.1 0.2", None)
-                .unwrap()
-                .not_normalized
-                .is_some()
+            msg.starts_with("x center 320 is outside [-0.01, 1.01]"),
+            "{msg}"
         );
+        // A negative size is a degenerate box, reported by that rule.
+        assert_eq!(outside("0 0.5 0.5 -0.1 0.2", None), None);
+    }
+
+    #[test]
+    fn allows_the_one_percent_ultralytics_allows() {
+        for line in [
+            "0 1.005 0.5 0.2 0.2",
+            "0 -0.005 0.5 0.2 0.2",
+            "0 0.5 0.5 1.01 0.2",
+        ] {
+            assert_eq!(outside(line, None), None, "{line}");
+        }
+        assert!(
+            outside("0 1.02 0.5 0.2 0.2", None)
+                .unwrap()
+                .starts_with("x center 1.02")
+        );
+        assert!(
+            outside("0 0.5 -0.02 0.2 0.2", None)
+                .unwrap()
+                .starts_with("y center -0.02")
+        );
+        assert!(
+            outside("0 0.5 0.5 0.2 1.5", None)
+                .unwrap()
+                .starts_with("height 1.5")
+        );
+    }
+
+    #[test]
+    fn checks_polygons_by_their_bounding_box() {
+        // A vertex past the border, as in DOTA crops: the box centre is inside.
+        assert_eq!(outside("0 -0.02 0.1 0.2 0.1 0.15 0.2", None), None);
+        let msg = outside("0 1.1 0.1 1.3 0.1 1.2 0.2", None).unwrap();
+        assert!(
+            msg.starts_with("the box around this polygon has x center 1.2"),
+            "{msg}"
+        );
+    }
+
+    #[test]
+    fn checks_pose_keypoints() {
+        let kpt = Some((2, 3));
+        assert_eq!(outside("0 0.5 0.5 0.2 0.2 0.1 0.1 2 0.2 0.2 1", kpt), None);
+        let msg = outside("0 0.5 0.5 0.2 0.2 0.1 0.1 2 1.2 0.2 1", kpt).unwrap();
+        assert!(msg.starts_with("keypoint 1 x 1.2 is outside"), "{msg}");
+        let msg = outside("0 0.5 0.5 0.2 0.2 0.1 -0.5 2 0.2 0.2 1", kpt).unwrap();
+        assert!(msg.starts_with("keypoint 0 y -0.5"), "{msg}");
+        let msg = outside("0 0.5 0.5 0.2 0.2 0.1 0.1 -1 0.2 0.2 1", kpt).unwrap();
+        assert!(msg.starts_with("keypoint 0 visibility -1"), "{msg}");
+        // Ultralytics checks only the keypoints against the upper bound.
+        assert_eq!(outside("0 1.2 0.5 0.2 0.2 0.1 0.1 2 0.2 0.2 1", kpt), None);
     }
 
     #[test]

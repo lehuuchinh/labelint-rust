@@ -63,10 +63,10 @@ them by hand ([#5342](https://github.com/ultralytics/ultralytics/issues/5342),
 Most dataset bugs do not crash anything. They make the model a bit worse, or
 make your metrics look better than they are:
 
-- **A YOLO coordinate above 1.0 removes the whole image.** Ultralytics treats a
-  label file with any value outside `[0, 1]` as corrupt and skips the image and
-  all its boxes, with one warning line in a long log. labelint reports the file
-  and the line (`not-normalized`).
+- **A YOLO coordinate past 1.01 removes the whole image.** Ultralytics treats a
+  label file with any coordinate more than 1% outside `[0, 1]` as corrupt and
+  skips the image and all its boxes, with one warning line in a long log.
+  labelint reports the file and the line (`not-normalized`).
 - **The same image in train and val inflates mAP.** Frames from one video,
   re-exported copies and resized duplicates leak between splits. With `--deep`,
   labelint compares perceptual hashes of every image and reports near-duplicates
@@ -147,7 +147,7 @@ The format is detected from the path. You can force it with `--format`.
 | --- | --- | --- |
 | `parse-error` | error | A label line or annotation record could not be parsed. |
 | `class-out-of-range` | error | Class id is negative or not defined in the class list. |
-| `not-normalized` | error | YOLO value outside `[0, 1]`; Ultralytics skips the whole image. |
+| `not-normalized` | error | YOLO coordinate outside `[-0.01, 1.01]`; Ultralytics skips the whole image. |
 | `degenerate-box` | error | Box has zero or negative width or height. |
 | `missing-image` | error | Annotation refers to an image file that does not exist. |
 | `images-not-found` | error | A split or COCO file points to images that cannot be found. |

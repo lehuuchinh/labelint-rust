@@ -45,7 +45,7 @@ pub enum Rule {
     ParseError,
     /// A class id is negative or not defined in the class list.
     ClassOutOfRange,
-    /// A YOLO coordinate is outside `[0, 1]`.
+    /// A YOLO coordinate is outside the range Ultralytics accepts (`[-0.01, 1.01]`).
     NotNormalized,
     /// A box has zero or negative width or height.
     DegenerateBox,
@@ -164,7 +164,9 @@ impl Rule {
         match self {
             Rule::ParseError => "A label line or annotation record could not be parsed.",
             Rule::ClassOutOfRange => "Class id is negative or not defined in the class list.",
-            Rule::NotNormalized => "YOLO value outside [0, 1]; Ultralytics skips the whole image.",
+            Rule::NotNormalized => {
+                "YOLO coordinate outside [-0.01, 1.01]; Ultralytics skips the whole image."
+            }
             Rule::DegenerateBox => "Box has zero or negative width or height.",
             Rule::BoxOutOfBounds => "Box extends beyond the image border.",
             Rule::MissingImage => "Annotation refers to an image file that does not exist.",

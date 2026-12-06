@@ -451,3 +451,22 @@ fn github_output_uses_workflow_commands() {
         "{line}"
     );
 }
+
+#[test]
+fn values_ultralytics_accepts_are_warnings_not_errors() {
+    let dir = TempDir::new("tolerance");
+    clean_yolo(&dir);
+    // 0.5% past the border: Ultralytics loads the image, so only a warning.
+    dir.write("labels/train/img0.txt", "0 1.005 0.5 0.2 0.2\n");
+    // A polygon vertex past the border, as in DOTA crops.
+    dir.write("labels/train/img1.txt", "1 -0.02 0.1 0.2 0.1 0.15 0.2\n");
+    let (code, report) = json_lint(&[s(dir.path())]);
+    assert_eq!(code, 0, "{report:#}");
+    let rules = rules_of(&report);
+    assert!(!rules.iter().any(|r| r == "not-normalized"), "{rules:?}");
+    assert_eq!(
+        rules.iter().filter(|r| *r == "box-out-of-bounds").count(),
+        2,
+        "{rules:?}"
+    );
+}

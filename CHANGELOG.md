@@ -6,6 +6,18 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- `not-normalized` now matches Ultralytics' loader, so it is an error exactly
+  when Ultralytics skips the image (#14):
+  - values up to 1% outside `[0, 1]` are accepted, and a box that reaches past
+    the border is reported as `box-out-of-bounds` instead;
+  - polygons and oriented boxes are checked through their bounding box, so a
+    vertex past the border (as in DOTA crops) is no longer an error;
+  - pose keypoints are checked, which was missed before.
+
+  On Ultralytics' `dota8` sample, this removes all 17 false errors.
+
 ## [0.1.2] - 2026-12-06
 
 ### Fixed

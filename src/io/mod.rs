@@ -10,7 +10,8 @@ use std::path::{Path, PathBuf};
 use crate::error::{Error, Result};
 use crate::model::{Dataset, Format};
 
-pub use yolo::{ParsedLine, img2label, parse_line as parse_yolo_line};
+pub(crate) use yolo::box_out_of_range;
+pub use yolo::{MAX_COORD, MIN_COORD, ParsedLine, img2label, parse_line as parse_yolo_line};
 
 /// Options that tell the loaders where to look.
 #[derive(Debug, Clone, Default)]
