@@ -36,7 +36,7 @@ impl Progress {
     /// 100k-image dataset does not spend more time writing than hashing.
     pub(crate) fn step(&self) {
         let n = self.done.fetch_add(1, Ordering::Relaxed) + 1;
-        if self.draw && (n == 1 || n == self.total || n % 128 == 0) {
+        if self.draw && (n == 1 || n == self.total || n.is_multiple_of(128)) {
             self.draw_at(n);
         }
     }
@@ -51,7 +51,13 @@ impl Progress {
 
     fn draw_at(&self, n: usize) {
         let mut err = std::io::stderr().lock();
-        let _ = write!(err, "\r{} {}/{}", self.label, thousands(n), thousands(self.total));
+        let _ = write!(
+            err,
+            "\r{} {}/{}",
+            self.label,
+            thousands(n),
+            thousands(self.total)
+        );
     }
 }
 
@@ -60,7 +66,7 @@ fn thousands(n: usize) -> String {
     let digits = n.to_string();
     let mut out = String::with_capacity(digits.len() + digits.len() / 3);
     for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i) % 3 == 0 {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
             out.push(',');
         }
         out.push(c);
@@ -514,8 +520,6 @@ fn fmt_num(v: f64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
     #[test]
     fn thousands_groups_by_three() {
         assert_eq!(thousands(0), "0");
