@@ -2,76 +2,79 @@
 
 use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashMap};
-use std::io::{IsTerminal, Write};
+use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use rayon::prelude::*;
 
 use crate::model::{Annotation, Dataset, Format, Item, Space};
+use crate::report::group_digits;
 use crate::rules::{Issue, Rule};
 
 /// A one-line stderr progress for one phase, redrawn with `\r` while stderr
-/// is a terminal: `hashing images 41,000/120,000`. A pipe or a redirect (or
-/// `--output json`, whose stdout stays clean) gets nothing at all — the line
-/// is only ever written to stderr, and only when it is a terminal (#9).
+/// is a terminal: `hashing images 41,000/120,000`. The line is padded to the
+/// width of the completed one so every redraw covers the last, and `finish`
+/// blanks it: the line is transient and leaves no blank gap above the report.
+/// A pipe or a redirect (or `--output json`, whose stdout stays clean) gets
+/// nothing at all — the line is only ever written to stderr, and only when
+/// the caller asked for it (#9).
 pub(crate) struct Progress {
     label: &'static str,
     total: usize,
     done: AtomicUsize,
     draw: bool,
+    /// Width of the completed line, the widest one.
+    width: usize,
 }
 
 impl Progress {
-    pub(crate) fn new(label: &'static str, total: usize) -> Self {
+    pub(crate) fn new(label: &'static str, total: usize, draw: bool) -> Self {
         Progress {
             label,
             total,
             done: AtomicUsize::new(0),
-            draw: std::io::stderr().is_terminal(),
+            draw,
+            width: format!("{label} {}/{}", group_digits(total), group_digits(total)).len(),
         }
     }
 
     /// Counts one finished item; every 128th one redraws the line, so a
     /// 100k-image dataset does not spend more time writing than hashing.
+    /// Counted after the work, so the line only reaches the total once the
+    /// last item is done.
     pub(crate) fn step(&self) {
         let n = self.done.fetch_add(1, Ordering::Relaxed) + 1;
         if self.draw && (n == 1 || n == self.total || n.is_multiple_of(128)) {
-            self.draw_at(n);
+            let mut err = std::io::stderr().lock();
+            self.draw_at(n, &mut err);
         }
     }
 
-    /// Ends the line, with the total on it.
+    /// Blanks the line: spaces over it and a `\r`, with no `\n`, so the
+    /// progress disappears instead of scrolling the report down.
     pub(crate) fn finish(&self) {
         if self.draw {
-            self.draw_at(self.done.load(Ordering::Relaxed));
-            let _ = writeln!(std::io::stderr().lock());
+            let _ = write!(std::io::stderr(), "\r{}\r", " ".repeat(self.width));
         }
     }
 
-    fn draw_at(&self, n: usize) {
-        let mut err = std::io::stderr().lock();
+    /// Draws `label done/total`, padded to the width of the completed line so
+    /// a redraw out of order still covers every earlier one. The writer is a
+    /// parameter so a test can assert the exact bytes.
+    fn draw_at(&self, n: usize, out: &mut impl Write) {
         let _ = write!(
-            err,
-            "\r{} {}/{}",
-            self.label,
-            thousands(n),
-            thousands(self.total)
+            out,
+            "\r{:<width$}",
+            format!(
+                "{} {}/{}",
+                self.label,
+                group_digits(n),
+                group_digits(self.total)
+            ),
+            width = self.width,
         );
     }
-}
-
-/// `41000` as `41,000`, the way the proposal spells the progress line.
-fn thousands(n: usize) -> String {
-    let digits = n.to_string();
-    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
-    for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(c);
-    }
-    out
 }
 
 /// Tunable thresholds and switches for [`lint`].
@@ -91,6 +94,9 @@ pub struct LintOptions {
     pub bounds_tolerance_px: f64,
     /// Maximum Hamming distance between perceptual hashes of duplicate images.
     pub hash_distance: u32,
+    /// Draw a one-line stderr progress per phase. The CLI sets it when
+    /// stderr is a terminal; the library stays quiet unless asked to (#9).
+    pub progress: bool,
 }
 
 impl Default for LintOptions {
@@ -103,6 +109,7 @@ impl Default for LintOptions {
             max_aspect: 20.0,
             bounds_tolerance_px: 1.0,
             hash_distance: 4,
+            progress: false,
         }
     }
 }
@@ -113,7 +120,7 @@ impl Default for LintOptions {
 pub fn lint(ds: &mut Dataset, opts: &LintOptions) -> Vec<Issue> {
     let mut issues = ds.issues.clone();
     if opts.probe_images {
-        issues.extend(probe_sizes(ds));
+        issues.extend(probe_sizes(ds, opts.progress));
     }
     let ds: &Dataset = ds;
     let ctx = Ctx {
@@ -121,13 +128,14 @@ pub fn lint(ds: &mut Dataset, opts: &LintOptions) -> Vec<Issue> {
         index: ds.class_index(),
         opts,
     };
-    let checking = Progress::new("checking items", ds.items.len());
+    let checking = Progress::new("checking items", ds.items.len(), opts.progress);
     let per_item: Vec<Issue> = ds
         .items
         .par_iter()
         .flat_map_iter(|item| {
+            let issues = check_item(&ctx, item);
             checking.step();
-            check_item(&ctx, item)
+            issues
         })
         .collect();
     checking.finish();
@@ -139,6 +147,7 @@ pub fn lint(ds: &mut Dataset, opts: &LintOptions) -> Vec<Issue> {
             ds,
             opts.hash_distance,
             opts.probe_images,
+            opts.progress,
         ));
     }
     sort_issues(&mut issues);
@@ -146,35 +155,38 @@ pub fn lint(ds: &mut Dataset, opts: &LintOptions) -> Vec<Issue> {
 }
 
 /// Reads the header of every existing image to fill [`Item::actual_size`].
-/// Returns `corrupt-image` issues for unreadable headers.
-pub fn probe_sizes(ds: &mut Dataset) -> Vec<Issue> {
-    let probing = Progress::new("probing sizes", ds.items.len());
+/// Returns `corrupt-image` issues where unreadable headers.
+pub fn probe_sizes(ds: &mut Dataset, progress: bool) -> Vec<Issue> {
+    let probing = Progress::new("probing sizes", ds.items.len(), progress);
     let issues = ds
         .items
         .par_iter_mut()
         .filter_map(|item| {
-            probing.step();
-            if !item.image_exists || item.actual_size.is_some() {
-                return None;
-            }
-            match imagesize::size(&item.image_path) {
-                Ok(s) if s.width > 0 && s.height > 0 => {
-                    let w = u32::try_from(s.width).unwrap_or(u32::MAX);
-                    let h = u32::try_from(s.height).unwrap_or(u32::MAX);
-                    item.actual_size = Some((w, h));
-                    None
+            let issue = (|| {
+                if !item.image_exists || item.actual_size.is_some() {
+                    return None;
                 }
-                // Formats imagesize does not know (e.g. PFM) are not reported.
-                _ if !header_is_checkable(item) => None,
-                Ok(_) => Some(
-                    Issue::new(Rule::CorruptImage, "image header reports a zero size")
-                        .file(item.image_display()),
-                ),
-                Err(e) => Some(
-                    Issue::new(Rule::CorruptImage, format!("cannot read image header: {e}"))
-                        .file(item.image_display()),
-                ),
-            }
+                match imagesize::size(&item.image_path) {
+                    Ok(s) if s.width > 0 && s.height > 0 => {
+                        let w = u32::try_from(s.width).unwrap_or(u32::MAX);
+                        let h = u32::try_from(s.height).unwrap_or(u32::MAX);
+                        item.actual_size = Some((w, h));
+                        None
+                    }
+                    // Formats imagesize does not know (e.g. PFM) are not reported.
+                    _ if !header_is_checkable(item) => None,
+                    Ok(_) => Some(
+                        Issue::new(Rule::CorruptImage, "image header reports a zero size")
+                            .file(item.image_display()),
+                    ),
+                    Err(e) => Some(
+                        Issue::new(Rule::CorruptImage, format!("cannot read image header: {e}"))
+                            .file(item.image_display()),
+                    ),
+                }
+            })();
+            probing.step();
+            issue
         })
         .collect();
     probing.finish();
@@ -521,25 +533,54 @@ fn fmt_num(v: f64) -> String {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn thousands_groups_by_three() {
-        assert_eq!(thousands(0), "0");
-        assert_eq!(thousands(999), "999");
-        assert_eq!(thousands(41000), "41,000");
-        assert_eq!(thousands(120000), "120,000");
-        assert_eq!(thousands(1000000), "1,000,000");
+    fn group_digits_groups_by_three() {
+        use crate::report::group_digits;
+        assert_eq!(group_digits(0), "0");
+        assert_eq!(group_digits(999), "999");
+        assert_eq!(group_digits(41000), "41,000");
+        assert_eq!(group_digits(120000), "120,000");
+        assert_eq!(group_digits(1000000), "1,000,000");
     }
 
     // On a pipe (every test run), a Progress writes nothing, however many
     // steps it takes: `--output json` must stay the only stdout noise, and a
     // redirected stderr must not collect 100k carriage returns.
     #[test]
-    fn progress_on_a_pipe_stays_silent() {
-        let p = Progress::new("hashing images", 3);
+    fn progress_off_stays_silent() {
+        let p = Progress::new("hashing images", 3, false);
         p.step();
         p.step();
         p.step();
         p.finish();
         assert_eq!(p.done.load(std::sync::atomic::Ordering::Relaxed), 3);
+    }
+
+    // The drawn line is padded to the width of the completed one, so a redraw
+    // out of order cannot leave stale characters at the end of the line.
+    #[test]
+    fn progress_draws_the_exact_padded_line() {
+        let p = Progress::new("hashing images", 3, true);
+        let mut buf: Vec<u8> = Vec::new();
+        p.draw_at(1, &mut buf);
+        assert_eq!(String::from_utf8(buf).unwrap(), "\rhashing images 1/3");
+        let mut buf: Vec<u8> = Vec::new();
+        p.draw_at(3, &mut buf);
+        assert_eq!(String::from_utf8(buf).unwrap(), "\rhashing images 3/3");
+        // A total with more digits than the count pads the line with spaces:
+        // `896` drawn after `1,024` must cover it completely.
+        let p = Progress::new("hashing images", 1200, true);
+        let mut buf: Vec<u8> = Vec::new();
+        p.draw_at(1, &mut buf);
+        assert_eq!(
+            String::from_utf8(buf).unwrap(),
+            "\rhashing images 1/1,200    "
+        );
+        let mut buf: Vec<u8> = Vec::new();
+        p.draw_at(896, &mut buf);
+        assert_eq!(
+            String::from_utf8(buf).unwrap(),
+            "\rhashing images 896/1,200  "
+        );
     }
 
     use super::*;

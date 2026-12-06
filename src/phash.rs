@@ -132,7 +132,8 @@ pub fn near_duplicate_pairs(hashes: &[u64], max_dist: u32) -> Vec<(usize, usize,
 ///
 /// When `probed` is true, images whose header could not be read were already
 /// reported, so only decode failures of readable headers are reported here.
-pub fn find_duplicates(ds: &Dataset, max_dist: u32, probed: bool) -> Vec<Issue> {
+/// `progress` draws a one-line stderr progress while hashing.
+pub fn find_duplicates(ds: &Dataset, max_dist: u32, probed: bool, progress: bool) -> Vec<Issue> {
     // One entry per distinct image file.
     let mut seen = HashSet::new();
     let candidates: Vec<usize> = ds
@@ -143,12 +144,12 @@ pub fn find_duplicates(ds: &Dataset, max_dist: u32, probed: bool) -> Vec<Issue> 
         .map(|(i, _)| i)
         .collect();
 
-    let hashing = crate::lint::Progress::new("hashing images", candidates.len());
+    let hashing = crate::lint::Progress::new("hashing images", candidates.len(), progress);
     let results: Vec<(usize, Result<Fingerprint, String>)> = candidates
         .par_iter()
         .map(|&i| {
-            hashing.step();
             let found = decode(&ds.items[i].image_path).map(|img| fingerprint_of(&img));
+            hashing.step();
             (i, found.map_err(|e| e.to_string()))
         })
         .collect();

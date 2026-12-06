@@ -236,6 +236,7 @@ fn lint(args: LintArgs, p: &Palette) -> Result<ExitCode> {
         max_aspect: args.max_aspect,
         bounds_tolerance_px: args.bounds_tolerance,
         hash_distance: args.hash_distance,
+        progress: std::io::stderr().is_terminal(),
     };
     let allowed: HashSet<Rule> = args.allow.iter().copied().collect();
     let mut issues = labelint::lint(&mut ds, &opts);
@@ -258,7 +259,7 @@ fn lint(args: LintArgs, p: &Palette) -> Result<ExitCode> {
 
 fn stats(args: StatsArgs, p: &Palette) -> Result<ExitCode> {
     let mut ds = args.dataset.load()?;
-    labelint::lint::probe_sizes(&mut ds);
+    labelint::lint::probe_sizes(&mut ds, std::io::stderr().is_terminal());
     let s = labelint::stats::compute(&ds);
     let mut out = std::io::stdout().lock();
     if args.output != Output::Text {
@@ -357,7 +358,7 @@ fn stats(args: StatsArgs, p: &Palette) -> Result<ExitCode> {
 
 fn convert(args: ConvertArgs) -> Result<ExitCode> {
     let mut ds = args.dataset.load()?;
-    labelint::lint::probe_sizes(&mut ds);
+    labelint::lint::probe_sizes(&mut ds, std::io::stderr().is_terminal());
     let opts = ConvertOptions {
         target: match args.to {
             TargetArg::Yolo => Target::Yolo,
