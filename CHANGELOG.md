@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- `split` prints the list paths with forward slashes and without `/./`, as the
+  other commands print paths. With `path: .` in data.yaml it showed
+  `dir\.\train.txt` on Windows.
+
 ## [0.2.0] - 2026-12-06
 
 ### Added

@@ -442,6 +442,36 @@ fn split_writes_ultralytics_lists() {
 }
 
 #[test]
+fn split_prints_clean_list_paths() {
+    // `path: .` in data.yaml used to show up as `dir/./train.txt`, with
+    // backslashes on Windows.
+    let dir = TempDir::new("split-paths");
+    for i in 0..4 {
+        dir.png(&format!("images/train/img{i}.png"), 16, 16, i);
+        dir.write(&format!("labels/train/img{i}.txt"), "0 0.5 0.5 0.5 0.5\n");
+    }
+    dir.write(
+        "data.yaml",
+        "path: .\ntrain: images/train\nval: images/train\nnames:\n  0: a\n",
+    );
+    let yaml = dir.path().join("data.yaml");
+    let (code, stdout, stderr) = labelint(&["split", s(&yaml), "--group", "none"]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    let shown: Vec<&str> = stdout
+        .lines()
+        .filter_map(|l| l.split_once("-> ").map(|(_, p)| p))
+        .collect();
+    assert_eq!(shown.len(), 2, "{stdout}");
+    for path in shown {
+        assert!(!path.contains('\\') && !path.contains("/./"), "{stdout}");
+        assert!(
+            path.ends_with("/train.txt") || path.ends_with("/val.txt"),
+            "{stdout}"
+        );
+    }
+}
+
+#[test]
 fn split_keeps_related_images_together() {
     // Six scenes, each saved twice under different names.
     let dir = TempDir::new("split-dups");

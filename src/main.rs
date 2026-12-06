@@ -512,7 +512,7 @@ fn split(args: SplitArgs) -> Result<ExitCode> {
             group_digits(items.len()),
             group_digits(boxes),
             classes.len(),
-            file.display()
+            labelint::model::display_path(file)
         )?;
     }
     let placed: usize = plan.iter().map(|(_, items)| items.len()).sum();

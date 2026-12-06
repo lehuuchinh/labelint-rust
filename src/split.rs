@@ -294,7 +294,7 @@ pub fn write_lists(
         if path.exists() && !force {
             return Err(Error::Invalid(format!(
                 "`{}` already exists; use --force to overwrite",
-                path.display()
+                crate::model::display_path(&path)
             )));
         }
     }
