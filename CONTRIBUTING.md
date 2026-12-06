@@ -22,8 +22,8 @@ cargo fmt
 cargo clippy --all-targets -- -D warnings
 ```
 
-CI runs the same commands on Linux, macOS and Windows, plus a build with the
-minimum supported Rust version.
+CI runs the tests on Linux, macOS and Windows, formatting and clippy on Linux,
+and a build with the minimum supported Rust version.
 
 ### Layout
 
@@ -34,8 +34,10 @@ minimum supported Rust version.
 | `src/rules.rs` | The list of rules, their severities and summaries. |
 | `src/lint.rs` | The checks. |
 | `src/phash.rs` | Perceptual hashing for duplicate and leakage detection. |
+| `src/predict.rs` | `lint --predictions`: reading a model's predictions and comparing them with the labels. |
 | `src/stats.rs`, `src/convert.rs`, `src/split.rs` | The other subcommands. |
 | `src/report.rs` | Text, JSON and GitHub Actions output. |
+| `src/html.rs`, `src/report.html` | The HTML report: the data is built in Rust and drawn by the page's script. |
 | `tests/cli.rs` | End-to-end tests that build small datasets and run the binary. |
 | `action.yml` | The GitHub Action. `.github/workflows/test-action.yml` runs it on the datasets in `tests/fixtures/`. |
 | `.pre-commit-hooks.yaml` | The hooks for pre-commit. |

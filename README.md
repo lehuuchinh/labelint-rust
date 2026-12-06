@@ -110,10 +110,12 @@ Or install from [crates.io](https://crates.io/crates/labelint) with
 cargo install labelint
 ```
 
-To try it on the demo dataset shown above (needs only Python 3):
+To try it on the demo dataset shown above, which a script in this repository
+generates (needs only Python 3):
 
 ```sh
-python docs/demo/make_dataset.py site-cam
+git clone https://github.com/lehuuchinh/labelint-rust
+python labelint-rust/docs/demo/make_dataset.py site-cam
 labelint lint site-cam --deep
 ```
 
@@ -123,7 +125,7 @@ labelint lint site-cam --deep
 labelint lint path/to/dataset            # directory, data.yaml or COCO .json
 labelint lint data.yaml --deep           # also decode images: corrupt files, duplicates, leakage
 labelint lint coco/ --output json        # machine-readable
-labelint lint data.yaml --deep -o html > report.html   # review in a browser
+labelint lint data.yaml --deep -o html --output-file report.html   # review in a browser
 labelint stats path/to/dataset           # class balance, box sizes, image sizes
 labelint convert coco/ --to yolo --out yolo/ --copy-images
 labelint split path/to/dataset --ratios 0.8,0.1,0.1 --seed 42
@@ -136,8 +138,11 @@ cannot be read.
 
 ### Review in a browser
 
-`labelint lint data.yaml --deep -o html > report.html` writes a single HTML
-file. Open it in any browser, or keep it as a CI artifact. Each issue shows its
+`labelint lint data.yaml --deep -o html --output-file report.html` writes a
+single HTML file.
+
+`--output-file` writes any report as UTF-8. Prefer it to `>` in Windows
+PowerShell 5, which writes UTF-16. Open it in any browser, or keep it as a CI artifact. Each issue shows its
 image with the boxes drawn and the problem box marked. A leaked or duplicate
 image appears next to the image it matches. Click a picture to enlarge it, and
 filter by rule, split or file name. The thumbnails are embedded in the file:
@@ -171,7 +176,7 @@ yolo predict model=best.pt source=datasets/my-data/images/val save_txt=True save
 labelint lint datasets/my-data/data.yaml --predictions runs/detect/predict/labels
 
 # A COCO results file (Ultralytics `yolo val save_json=True`, Detectron2, MMDetection)
-labelint lint coco/ --predictions predictions.json -o html > review.html
+labelint lint coco/ --predictions predictions.json -o html --output-file review.html
 ```
 
 Predictions are matched to images by file name; images without predictions are
@@ -320,14 +325,15 @@ images next to a near-copy in train. The grouped split puts none there, for
 ## Performance
 
 labelint loads, parses and checks in parallel. On a laptop (AMD Ryzen 7 6800H,
-8 cores, Windows 11, warm file cache), with 5,120 JPEG images (640x480) and
-37,160 boxes:
+8 cores, Windows 11, warm file cache), with 5,120 JPEG images (coco128 copied
+40 times, mostly 640 px wide) and 37,160 boxes, wall time of the whole process,
+best of 3:
 
 | Command | Time |
 | --- | --- |
-| `labelint lint --no-probe` (labels only) | 0.12 s |
-| `labelint lint` (labels + image headers) | 0.6 to 0.7 s |
-| `labelint lint --deep` (decode and hash every image) | 1.5 s |
+| `labelint lint --no-probe` (labels only) | 0.15 s |
+| `labelint lint` (labels + image headers) | 0.22 s |
+| `labelint lint --deep` (decode and hash every image) | 1.8 s |
 
 ## As a library
 

@@ -25,6 +25,9 @@ All notable changes to this project are documented here. The format follows
   confident first. It reads a directory of Ultralytics `save_txt` +
   `save_conf` files or a COCO results JSON file. `--pred-conf` sets the
   confidence threshold (default 0.5). The HTML report draws the model's box.
+- `lint --output-file FILE` and `stats --output-file FILE` write the report to
+  a file, always as UTF-8. Windows PowerShell 5 writes UTF-16 with `>`, which
+  doubled the size of an HTML report and broke JSON readers.
 
 ### Changed
 
@@ -48,6 +51,11 @@ All notable changes to this project are documented here. The format follows
 - A YOLO line with 4 + 3k values in a dataset without `kpt_shape` suggests
   `kpt_shape: [k, 3]`, which is the usual cause when a pose dataset comes
   without its data.yaml.
+- `duplicate-box` and `conflicting-labels` report each box once, against the
+  first earlier box it matches. They reported every pair, so a label file with
+  4,000 copies of one box gave 8 million warnings and a 1.9 GB JSON report.
+- `lint -o json | head` no longer ends with "error: The pipe is being closed"
+  and status 2: a closed output pipe ends the run quietly.
 - A text report without `--deep` and without errors ends with a hint that
   `--deep` also finds corrupt images, duplicates and train/val leakage. "No
   problems found" hid that the leakage check had not run.
