@@ -11,7 +11,7 @@ use std::path::{Component, Path, PathBuf};
 use serde::Serialize;
 
 use crate::error::{Error, Result};
-use crate::model::{Dataset, Format, Item};
+use crate::model::{Dataset, Format, Item, Shape};
 
 /// The format to write.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,8 +48,24 @@ pub struct ConvertReport {
     pub skipped_annotations: usize,
     /// Boxes that were clipped to the image border.
     pub clipped: usize,
+    /// Polygons written as their bounding box (segmentation is not converted).
+    pub polygons_reduced: usize,
+    /// Objects whose keypoints were dropped (keypoints are not converted).
+    pub keypoints_dropped: usize,
     /// Files created.
     pub files_written: usize,
+}
+
+impl ConvertReport {
+    /// Counts one written box, and what was lost if it was more than a box.
+    fn wrote(&mut self, shape: Shape) {
+        self.annotations += 1;
+        match shape {
+            Shape::Box => {}
+            Shape::Polygon => self.polygons_reduced += 1,
+            Shape::Keypoints => self.keypoints_dropped += 1,
+        }
+    }
 }
 
 /// Converts `ds` as described by `opts`.
@@ -164,7 +180,7 @@ fn to_yolo(ds: &Dataset, opts: &ConvertOptions) -> Result<ConvertReport> {
                 n.width(),
                 n.height()
             ));
-            report.annotations += 1;
+            report.wrote(ann.shape);
         }
         let mut label = out
             .join("labels")
@@ -335,7 +351,7 @@ fn to_coco(ds: &Dataset, opts: &ConvertOptions) -> Result<ConvertReport> {
                     iscrowd: u8::from(ann.crowd),
                     segmentation: [],
                 });
-                report.annotations += 1;
+                report.wrote(ann.shape);
             }
             if opts.copy_images && item.image_exists {
                 copy_image(item, out, &mut report)?;

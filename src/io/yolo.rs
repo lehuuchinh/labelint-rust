@@ -15,7 +15,9 @@ use yaml_rust2::{Yaml, YamlLoader};
 use super::{LoadOptions, extension, parent_dir, read_class_names};
 use crate::error::{Error, Result};
 use crate::fsutil::walk_files;
-use crate::model::{Annotation, BBox, Class, Dataset, Format, Item, Space, display_path, is_image};
+use crate::model::{
+    Annotation, BBox, Class, Dataset, Format, Item, Shape, Space, display_path, is_image,
+};
 use crate::rules::{Issue, Rule};
 
 /// Split keys read from `data.yaml`, in order.
@@ -446,6 +448,7 @@ fn parse_label_bytes(
                     bbox: parsed.bbox,
                     space: Space::Normalized,
                     crowd: false,
+                    shape: parsed.shape,
                     line: Some(line_no),
                     source_id: None,
                 });
@@ -465,6 +468,8 @@ pub struct ParsedLine {
     pub class_id: i64,
     /// The box (normalized corners); for polygons, their bounding box.
     pub bbox: BBox,
+    /// Whether the line is a box, a polygon or a pose line.
+    pub shape: Shape,
     /// Set when a coordinate lies outside the range Ultralytics accepts, so
     /// that it skips the whole image (see [`MIN_COORD`]).
     pub not_normalized: Option<String>,
@@ -542,7 +547,7 @@ pub fn parse_line(
 
     let n = values.len();
     // What lies outside the accepted range, checked the way Ultralytics does.
-    let (bbox, outside) = match kpt_shape {
+    let (bbox, shape, outside) = match kpt_shape {
         Some((k, d)) => {
             let expected = 4 + k * d;
             if n != expected {
@@ -552,11 +557,13 @@ pub fn parse_line(
             }
             (
                 BBox::from_cxcywh(values[0], values[1], values[2], values[3]),
+                Shape::Keypoints,
                 pose_out_of_range(&values, d),
             )
         }
         None if n == 4 => (
             BBox::from_cxcywh(values[0], values[1], values[2], values[3]),
+            Shape::Box,
             box_out_of_range(values[0], values[1], values[2], values[3])
                 .map(|(name, v)| format!("{name} {v}")),
         ),
@@ -574,7 +581,7 @@ pub fn parse_line(
             let (cx, cy) = ((bbox.x0 + bbox.x1) / 2.0, (bbox.y0 + bbox.y1) / 2.0);
             let outside = box_out_of_range(cx, cy, bbox.width(), bbox.height())
                 .map(|(name, v)| format!("the box around this polygon has {name} {v}, which"));
-            (bbox, outside)
+            (bbox, Shape::Polygon, outside)
         }
         None => {
             return Err(format!(
@@ -591,6 +598,7 @@ pub fn parse_line(
     Ok(ParsedLine {
         class_id,
         bbox,
+        shape,
         not_normalized,
     })
 }

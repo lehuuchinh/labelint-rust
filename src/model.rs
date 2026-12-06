@@ -148,10 +148,26 @@ pub struct Annotation {
     pub space: Space,
     /// COCO `iscrowd` flag.
     pub crowd: bool,
+    /// What the object was drawn as. Only its box is kept.
+    pub shape: Shape,
     /// 1-based line in the label file (YOLO).
     pub line: Option<usize>,
     /// Annotation id (COCO) or object index (VOC).
     pub source_id: Option<i64>,
+}
+
+/// What an annotation was drawn as in its source file. labelint keeps only the
+/// box ([`Annotation::bbox`]); for a polygon, that is its bounding box.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Shape {
+    /// A box.
+    #[default]
+    Box,
+    /// A segmentation polygon (YOLO segment line, COCO `segmentation`).
+    Polygon,
+    /// A box with keypoints (YOLO pose line, COCO `keypoints`).
+    Keypoints,
 }
 
 impl Annotation {

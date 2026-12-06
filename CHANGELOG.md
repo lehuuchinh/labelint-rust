@@ -17,6 +17,14 @@ All notable changes to this project are documented here. The format follows
   - pose keypoints are checked, which was missed before.
 
   On Ultralytics' `dota8` sample, this removes all 17 false errors.
+- `convert` warns when it writes polygons as boxes or drops keypoints. It
+  used to lose them silently when converting segmentation or pose datasets
+  (#20).
+
+### Changed
+
+- Library: `Annotation` has a new `shape` field (`Box`, `Polygon` or
+  `Keypoints`) that records what the object was drawn as.
 
 ## [0.1.2] - 2026-12-06
 

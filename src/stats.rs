@@ -221,6 +221,7 @@ mod tests {
             bbox: BBox::from_xywh(0.0, 0.0, w, w),
             space: Space::Pixel,
             crowd: false,
+            shape: crate::model::Shape::Box,
             line: None,
             source_id: None,
         };

@@ -470,6 +470,7 @@ mod tests {
             bbox,
             space,
             crowd: false,
+            shape: crate::model::Shape::Box,
             line: Some(line),
             source_id: None,
         }

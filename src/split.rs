@@ -234,6 +234,7 @@ mod tests {
                     bbox: BBox::from_cxcywh(0.5, 0.5, 0.1, 0.1),
                     space: Space::Normalized,
                     crowd: false,
+                    shape: crate::model::Shape::Box,
                     line: None,
                     source_id: None,
                 })

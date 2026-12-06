@@ -360,6 +360,34 @@ fn convert_yolo_to_coco_and_back() {
 }
 
 #[test]
+fn convert_says_what_it_cannot_keep() {
+    let src = TempDir::new("conv-seg");
+    clean_yolo(&src);
+    src.write(
+        "labels/train/img0.txt",
+        "0 0.1 0.1 0.4 0.1 0.25 0.4
+1 0.5 0.5 0.2 0.2
+",
+    );
+    let out = TempDir::new("conv-seg-out");
+    let (code, stdout, stderr) = labelint(&[
+        "convert",
+        s(src.path()),
+        "--to",
+        "coco",
+        "--out",
+        s(out.path()),
+        "--force",
+    ]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(
+        stdout.contains("warning: 1 polygons were written as boxes"),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("keypoints"), "{stdout}");
+}
+
+#[test]
 fn convert_refuses_non_empty_output() {
     let src = TempDir::new("conv-refuse");
     clean_yolo(&src);

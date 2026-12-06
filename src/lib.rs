@@ -35,5 +35,5 @@ pub mod stats;
 pub use error::{Error, Result};
 pub use io::{LoadOptions, detect_format, load};
 pub use lint::{LintOptions, lint};
-pub use model::{Annotation, BBox, Class, Dataset, Format, Item, Space};
+pub use model::{Annotation, BBox, Class, Dataset, Format, Item, Shape, Space};
 pub use rules::{Issue, Rule, Severity};

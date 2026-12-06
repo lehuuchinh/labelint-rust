@@ -377,6 +377,20 @@ fn convert(args: ConvertArgs) -> Result<ExitCode> {
         args.out.display(),
         group_digits(r.files_written)
     )?;
+    if r.polygons_reduced > 0 {
+        writeln!(
+            out,
+            "  warning: {} polygons were written as boxes; convert does not write segmentation yet",
+            group_digits(r.polygons_reduced)
+        )?;
+    }
+    if r.keypoints_dropped > 0 {
+        writeln!(
+            out,
+            "  warning: keypoints of {} objects were dropped; convert does not write keypoints yet",
+            group_digits(r.keypoints_dropped)
+        )?;
+    }
     if r.clipped > 0 {
         writeln!(
             out,

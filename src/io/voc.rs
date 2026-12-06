@@ -10,7 +10,7 @@ use super::{LoadOptions, extension, parent_dir, parent_of_dir, read_class_names}
 use crate::error::{Error, Result};
 use crate::fsutil::walk_files;
 use crate::model::{
-    Annotation, BBox, Class, Dataset, Format, IMAGE_EXTENSIONS, Item, Space, display_path,
+    Annotation, BBox, Class, Dataset, Format, IMAGE_EXTENSIONS, Item, Shape, Space, display_path,
 };
 use crate::rules::{Issue, Rule};
 
@@ -241,6 +241,7 @@ fn load_xml(
             bbox,
             space: Space::Pixel,
             crowd: false,
+            shape: Shape::Box,
             line: Some(line),
             source_id: Some(k as i64 + 1),
         });

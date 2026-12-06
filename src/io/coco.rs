@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use super::{LoadOptions, files_with_extension, parent_dir, parent_of_dir, read_class_names};
 use crate::error::{Error, Result};
-use crate::model::{Annotation, BBox, Class, Dataset, Format, Item, Space, display_path};
+use crate::model::{Annotation, BBox, Class, Dataset, Format, Item, Shape, Space, display_path};
 use crate::rules::{Issue, Rule};
 
 #[derive(Deserialize)]
@@ -38,6 +38,8 @@ struct CocoAnnotation {
     category_id: CocoId,
     bbox: Option<Value>,
     iscrowd: Option<Value>,
+    segmentation: Option<Value>,
+    keypoints: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -295,16 +297,56 @@ fn load_file(
             Some(Value::Number(n)) => n.as_f64().is_some_and(|v| v != 0.0),
             _ => false,
         };
+        let shape = coco_shape(&ann, &bbox, crowd);
         ds.items[idx].annotations.push(Annotation {
             class_id,
             bbox,
             space: Space::Pixel,
             crowd,
+            shape,
             line: None,
             source_id: ann.id.as_ref().and_then(CocoId::as_i64),
         });
     }
     Ok(())
+}
+
+/// What a COCO annotation was drawn as: keypoints when any keypoint is
+/// labelled, a polygon when `segmentation` holds one, otherwise a box. Some
+/// exporters write the box's four corners as the segmentation of a box
+/// dataset; that counts as a box.
+fn coco_shape(ann: &CocoAnnotation, bbox: &BBox, crowd: bool) -> Shape {
+    let labelled = |v: &Value| {
+        v.as_array().is_some_and(|k| {
+            k.chunks(3).any(|p| {
+                p.get(2)
+                    .and_then(Value::as_f64)
+                    .is_some_and(|vis| vis > 0.0)
+            })
+        })
+    };
+    if ann.keypoints.as_ref().is_some_and(labelled) {
+        return Shape::Keypoints;
+    }
+    let rings: Vec<Vec<f64>> = match ann.segmentation.as_ref().and_then(Value::as_array) {
+        Some(rings) if !crowd => rings
+            .iter()
+            .filter_map(|r| r.as_array()?.iter().map(Value::as_f64).collect())
+            .filter(|r: &Vec<f64>| r.len() >= 6)
+            .collect(),
+        _ => Vec::new(),
+    };
+    let near = |v: f64, a: f64, b: f64| (v - a).abs() <= 1.0 || (v - b).abs() <= 1.0;
+    let box_outline = |r: &Vec<f64>| {
+        r.len() <= 8
+            && r.chunks(2)
+                .all(|p| near(p[0], bbox.x0, bbox.x1) && near(p[1], bbox.y0, bbox.y1))
+    };
+    match rings.as_slice() {
+        [] => Shape::Box,
+        [only] if box_outline(only) => Shape::Box,
+        _ => Shape::Polygon,
+    }
 }
 
 fn parse_bbox(v: Option<&Value>) -> Option<BBox> {
@@ -388,5 +430,33 @@ mod tests {
     fn string_ids() {
         let id: CocoId = serde_json::from_str("\"17\"").unwrap();
         assert_eq!(id.as_i64(), Some(17));
+    }
+
+    fn shape_of(extra: &str, crowd: bool) -> Shape {
+        let json =
+            format!(r#"{{"image_id": 1, "category_id": 1, "bbox": [10, 20, 30, 40]{extra}}}"#);
+        let ann: CocoAnnotation = serde_json::from_str(&json).unwrap();
+        coco_shape(&ann, &BBox::from_xywh(10.0, 20.0, 30.0, 40.0), crowd)
+    }
+
+    #[test]
+    fn tells_polygons_and_keypoints_from_boxes() {
+        assert_eq!(shape_of("", false), Shape::Box);
+        assert_eq!(shape_of(r#", "segmentation": []"#, false), Shape::Box);
+        // The box's own corners, as some exporters write for box datasets.
+        let outline = r#", "segmentation": [[10, 20, 40, 20, 40, 60, 10, 60]]"#;
+        assert_eq!(shape_of(outline, false), Shape::Box);
+        let polygon = r#", "segmentation": [[10, 20, 40, 30, 25, 60]]"#;
+        assert_eq!(shape_of(polygon, false), Shape::Polygon);
+        // Crowd regions are RLE masks, not polygons.
+        let rle = r#", "segmentation": {"counts": [1, 2], "size": [100, 100]}"#;
+        assert_eq!(shape_of(rle, true), Shape::Box);
+        let kpts = r#", "keypoints": [15, 25, 2, 0, 0, 0]"#;
+        assert_eq!(shape_of(kpts, false), Shape::Keypoints);
+        // A person with no labelled keypoint keeps only its box.
+        assert_eq!(
+            shape_of(r#", "keypoints": [0, 0, 0, 0, 0, 0]"#, false),
+            Shape::Box
+        );
     }
 }
