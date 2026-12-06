@@ -43,6 +43,8 @@ impl fmt::Display for Severity {
 pub enum Rule {
     /// A label line or annotation record could not be parsed.
     ParseError,
+    /// A YOLO label file mixes box and polygon rows.
+    MixedLabelRows,
     /// A class id is negative or not defined in the class list.
     ClassOutOfRange,
     /// A YOLO coordinate is outside the range Ultralytics accepts (`[-0.01, 1.01]`).
@@ -87,8 +89,9 @@ pub enum Rule {
 
 impl Rule {
     /// All rules, in documentation order.
-    pub const ALL: [Rule; 21] = [
+    pub const ALL: [Rule; 22] = [
         Rule::ParseError,
+        Rule::MixedLabelRows,
         Rule::ClassOutOfRange,
         Rule::NotNormalized,
         Rule::DegenerateBox,
@@ -115,6 +118,7 @@ impl Rule {
     pub fn code(self) -> &'static str {
         match self {
             Rule::ParseError => "parse-error",
+            Rule::MixedLabelRows => "mixed-label-rows",
             Rule::ClassOutOfRange => "class-out-of-range",
             Rule::NotNormalized => "not-normalized",
             Rule::DegenerateBox => "degenerate-box",
@@ -142,6 +146,7 @@ impl Rule {
     pub fn severity(self) -> Severity {
         match self {
             Rule::ParseError
+            | Rule::MixedLabelRows
             | Rule::ClassOutOfRange
             | Rule::NotNormalized
             | Rule::DegenerateBox
@@ -168,6 +173,9 @@ impl Rule {
     pub fn summary(self) -> &'static str {
         match self {
             Rule::ParseError => "A label line or annotation record could not be parsed.",
+            Rule::MixedLabelRows => {
+                "YOLO label file mixes box and polygon rows; Ultralytics skips the image."
+            }
             Rule::ClassOutOfRange => "Class id is negative or not defined in the class list.",
             Rule::NotNormalized => {
                 "YOLO coordinate outside [-0.01, 1.01]; Ultralytics skips the whole image."

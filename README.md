@@ -147,6 +147,7 @@ The format is detected from the path. You can force it with `--format`.
 | Rule | Severity | What it means |
 | --- | --- | --- |
 | `parse-error` | error | A label line or annotation record could not be parsed. |
+| `mixed-label-rows` | error | YOLO label file mixes box and polygon rows; Ultralytics skips the image. |
 | `class-out-of-range` | error | Class id is negative or not defined in the class list. |
 | `not-normalized` | error | YOLO coordinate outside `[-0.01, 1.01]`; Ultralytics skips the whole image. |
 | `degenerate-box` | error | Box has zero or negative width or height. |

@@ -442,6 +442,10 @@ fn parse_label_bytes(
         text.as_str()
     };
     let mut objects = 0usize;
+    let mut boxes = 0usize;
+    let mut first_box_line = None;
+    let mut polygons = 0usize;
+    let mut first_poly_line = None;
     for (i, line) in body.lines().enumerate() {
         let line_no = i + 1;
         let t = line.trim();
@@ -451,6 +455,17 @@ fn parse_label_bytes(
         objects += 1;
         match parse_line(t, kpt_shape) {
             Ok(parsed) => {
+                match parsed.shape {
+                    Shape::Box => {
+                        boxes += 1;
+                        first_box_line.get_or_insert(line_no);
+                    }
+                    Shape::Polygon => {
+                        polygons += 1;
+                        first_poly_line.get_or_insert(line_no);
+                    }
+                    Shape::Keypoints => {}
+                }
                 if let Some(msg) = parsed.not_normalized {
                     issues
                         .push(Issue::new(Rule::NotNormalized, msg).at(disp.clone(), Some(line_no)));
@@ -469,6 +484,25 @@ fn parse_label_bytes(
                 issues.push(Issue::new(Rule::ParseError, msg).at(disp.clone(), Some(line_no)));
             }
         }
+    }
+    // Ultralytics drops a label file that mixes polygon and box rows. Point
+    // at the first row of the rarer kind, which is most likely the mistake.
+    if boxes > 0 && polygons > 0 {
+        let (line, kind, other, others) =
+            if boxes < polygons || (boxes == polygons && first_box_line > first_poly_line) {
+                (first_box_line, "box", "polygon", polygons)
+            } else {
+                (first_poly_line, "polygon", "box", boxes)
+            };
+        issues.push(
+            Issue::new(
+                Rule::MixedLabelRows,
+                format!(
+                    "{kind} row in a file with {others} {other} rows ({boxes} boxes and {polygons} polygons in all); Ultralytics skips an image whose labels mix boxes and polygons"
+                ),
+            )
+            .at(disp, line),
+        );
     }
     item.label_empty = objects == 0;
 }
@@ -801,6 +835,35 @@ mod tests {
         assert_eq!(issues[1].rule, Rule::NotNormalized);
         assert_eq!(issues[1].line, Some(2));
         assert_eq!(item.annotations.len(), 2);
+    }
+
+    #[test]
+    fn flags_mixed_box_and_polygon_rows() {
+        let mut item = Item::default();
+        let mut issues = Vec::new();
+        let bytes = "\
+0 0.40 0.40 0.60 0.40 0.60 0.60 0.40 0.60
+0 0.20 0.20 0.30 0.20 0.30 0.30 0.20 0.30
+1 0.3 0.6 0.1 0.1
+"
+        .into();
+        parse_label_bytes(&mut item, Path::new("mix.txt"), bytes, None, &mut issues);
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].rule, Rule::MixedLabelRows);
+        assert_eq!(issues[0].line, Some(3));
+
+        // Pose files with kpt_shape are not affected.
+        let mut pose_item = Item::default();
+        let mut pose_issues = Vec::new();
+        let pose_bytes = "0 0.5 0.5 0.2 0.2 0.1 0.1 2 0.2 0.2 1\n".into();
+        parse_label_bytes(
+            &mut pose_item,
+            Path::new("pose.txt"),
+            pose_bytes,
+            Some((2, 3)),
+            &mut pose_issues,
+        );
+        assert!(pose_issues.is_empty());
     }
 
     #[test]

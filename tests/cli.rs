@@ -529,7 +529,7 @@ fn stats_and_rules_commands() {
 
     let (code, stdout, _) = labelint(&["rules"]);
     assert_eq!(code, 0);
-    assert_eq!(stdout.lines().count(), 21);
+    assert_eq!(stdout.lines().count(), 22);
     assert!(stdout.contains("split-leakage"));
 }
 
@@ -627,4 +627,18 @@ fn images_smaller_than_ten_pixels_are_flagged() {
         issue["message"],
         "image is 8x8 px; Ultralytics skips images under 10 px"
     );
+}
+
+#[test]
+fn mixed_box_and_polygon_rows_are_flagged() {
+    let dir = TempDir::new("mixed-rows");
+    clean_yolo(&dir);
+    dir.write(
+        "labels/train/img0.txt",
+        "0 0.40 0.40 0.60 0.40 0.60 0.60 0.40 0.60\n1 0.3 0.6 0.1 0.1\n",
+    );
+    let (code, report) = json_lint(&[s(dir.path())]);
+    assert_eq!(code, 1, "{report:#}");
+    let issue = find(&report, "mixed-label-rows");
+    assert_eq!(issue["line"], 2);
 }

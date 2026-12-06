@@ -17,6 +17,8 @@ All notable changes to this project are documented here. The format follows
   leaked validation images to none.
 - `image-too-small` error rule for images narrower or shorter than 10 pixels,
   which Ultralytics skips (#17).
+- `mixed-label-rows` error rule for YOLO label files that mix box and polygon
+  rows, which Ultralytics skips (#15).
 
 ### Fixed
 
