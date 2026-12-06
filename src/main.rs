@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::io::{IsTerminal, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
 
@@ -152,6 +152,9 @@ struct LintArgs {
     /// Ignore predictions below this confidence (--predictions)
     #[arg(long, value_name = "CONF", default_value_t = 0.5)]
     pred_conf: f64,
+    /// Write the report to FILE instead of standard output
+    #[arg(long, value_name = "FILE")]
+    output_file: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -161,6 +164,9 @@ struct StatsArgs {
     /// Report style
     #[arg(long, short, value_enum, default_value = "text")]
     output: StatsOutput,
+    /// Write the report to FILE instead of standard output
+    #[arg(long, value_name = "FILE")]
+    output_file: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -237,6 +243,8 @@ fn main() -> ExitCode {
     let color = cli.color;
     match run(cli) {
         Ok(code) => code,
+        // The reader went away (`labelint ... | head`): nothing left to say.
+        Err(e) if is_broken_pipe(&e) => ExitCode::SUCCESS,
         Err(e) => {
             let red = color.palette(std::io::stderr().is_terminal()).error;
             let _ = writeln!(std::io::stderr(), "{red}error{red:#}: {e:#}");
@@ -245,11 +253,47 @@ fn main() -> ExitCode {
     }
 }
 
+fn is_broken_pipe(e: &anyhow::Error) -> bool {
+    use std::io::ErrorKind::BrokenPipe;
+    e.chain().any(|cause| {
+        cause
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|io| io.kind() == BrokenPipe)
+            || cause
+                .downcast_ref::<serde_json::Error>()
+                .and_then(serde_json::Error::io_error_kind)
+                == Some(BrokenPipe)
+    })
+}
+
+/// Where a report goes: the file given with `--output-file`, or standard
+/// output. Written as UTF-8 either way, unlike a PowerShell 5 redirection.
+fn open_output(file: Option<&Path>) -> Result<Box<dyn Write>> {
+    Ok(match file {
+        Some(path) => {
+            let f = std::fs::File::create(path)
+                .with_context(|| format!("cannot create `{}`", path.display()))?;
+            Box::new(std::io::BufWriter::new(f))
+        }
+        None => Box::new(std::io::stdout().lock()),
+    })
+}
+
 fn run(cli: Cli) -> Result<ExitCode> {
-    let p = cli.color.palette(std::io::stdout().is_terminal());
+    // A report written to a file gets colors only with `--color always`.
+    let palette = |to_file: bool| {
+        cli.color
+            .palette(!to_file && std::io::stdout().is_terminal())
+    };
     match cli.command {
-        Command::Lint(args) => lint(args, &p),
-        Command::Stats(args) => stats(args, &p),
+        Command::Lint(args) => {
+            let p = palette(args.output_file.is_some());
+            lint(args, &p)
+        }
+        Command::Stats(args) => {
+            let p = palette(args.output_file.is_some());
+            stats(args, &p)
+        }
         Command::Convert(args) => convert(args),
         Command::Split(args) => split(args),
         Command::Rules => rules(),
@@ -266,10 +310,9 @@ fn lint(args: LintArgs, p: &Palette) -> Result<ExitCode> {
     if !(0.0..=1.0).contains(&args.pred_conf) {
         bail!("--pred-conf must be between 0 and 1");
     }
-    if args.output == Output::Html && std::io::stdout().is_terminal() {
-        bail!(
-            "the HTML report goes to standard output; redirect it to a file: `-o html > report.html`"
-        );
+    if args.output == Output::Html && args.output_file.is_none() && std::io::stdout().is_terminal()
+    {
+        bail!("the HTML report is a file: add `--output-file report.html`");
     }
     let start = Instant::now();
     let mut ds = args.dataset.load()?;
@@ -294,7 +337,7 @@ fn lint(args: LintArgs, p: &Palette) -> Result<ExitCode> {
     issues.retain(|i| !allowed.contains(&i.rule));
 
     let summary = Summary::new(&ds, &issues, start.elapsed());
-    let mut out = std::io::stdout().lock();
+    let mut out = open_output(args.output_file.as_deref())?;
     match args.output {
         Output::Text => {
             report::write_text(&mut out, &issues, &summary, args.max_per_rule, p)?;
@@ -316,6 +359,7 @@ fn lint(args: LintArgs, p: &Palette) -> Result<ExitCode> {
             labelint::html::write_html(&mut out, &ds, &issues, &summary, html)?;
         }
     }
+    out.flush()?;
     let failed = summary.errors > 0 || (args.deny_warnings && summary.warnings > 0);
     Ok(if failed {
         ExitCode::from(1)
@@ -328,10 +372,11 @@ fn stats(args: StatsArgs, p: &Palette) -> Result<ExitCode> {
     let mut ds = args.dataset.load()?;
     labelint::lint::probe_sizes(&mut ds);
     let s = labelint::stats::compute(&ds);
-    let mut out = std::io::stdout().lock();
+    let mut out = open_output(args.output_file.as_deref())?;
     if args.output == StatsOutput::Json {
         serde_json::to_writer_pretty(&mut out, &s)?;
         writeln!(out)?;
+        out.flush()?;
         return Ok(ExitCode::SUCCESS);
     }
     let bold = p.bold;
@@ -420,6 +465,7 @@ fn stats(args: StatsArgs, p: &Palette) -> Result<ExitCode> {
             .collect();
         writeln!(out, "{bold}Image sizes{bold:#}: {}", sizes.join(", "))?;
     }
+    out.flush()?;
     Ok(ExitCode::SUCCESS)
 }
 

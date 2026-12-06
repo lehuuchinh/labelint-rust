@@ -1060,3 +1060,80 @@ fn predictions_from_a_coco_results_file() {
     assert_eq!(code, 2);
     assert!(stderr.contains("matches an image"), "{stderr}");
 }
+
+#[test]
+fn reports_can_go_to_a_file() {
+    let dir = TempDir::new("out-file");
+    clean_yolo(&dir);
+    dir.write("labels/train/img0.txt", "7 0.5 0.5 0.2 0.2\n");
+    let json = dir.path().join("report.json");
+    let (code, stdout, _) = labelint(&[
+        "lint",
+        s(dir.path()),
+        "-o",
+        "json",
+        "--output-file",
+        s(&json),
+    ]);
+    assert_eq!(code, 1);
+    assert!(stdout.is_empty(), "{stdout}");
+    let report: Value = serde_json::from_str(&fs::read_to_string(&json).unwrap()).unwrap();
+    assert_eq!(rules_of(&report), ["class-out-of-range"]);
+
+    // No colors in a file, even when asked for `auto`.
+    let text = dir.path().join("report.txt");
+    labelint(&["lint", s(dir.path()), "--output-file", s(&text)]);
+    let written = fs::read_to_string(&text).unwrap();
+    assert!(written.contains("error[class-out-of-range]") && !written.contains('\u{1b}'));
+
+    let html = dir.path().join("report.html");
+    let (code, stdout, _) = labelint(&[
+        "lint",
+        s(dir.path()),
+        "-o",
+        "html",
+        "--output-file",
+        s(&html),
+    ]);
+    assert_eq!(code, 1);
+    assert!(stdout.is_empty());
+    assert!(
+        fs::read_to_string(&html)
+            .unwrap()
+            .starts_with("<!DOCTYPE html>")
+    );
+
+    let stats = dir.path().join("stats.json");
+    let (code, _, _) = labelint(&[
+        "stats",
+        s(dir.path()),
+        "-o",
+        "json",
+        "--output-file",
+        s(&stats),
+    ]);
+    assert_eq!(code, 0);
+    let v: Value = serde_json::from_str(&fs::read_to_string(&stats).unwrap()).unwrap();
+    assert_eq!(v["images"], 4);
+}
+
+#[test]
+fn a_closed_pipe_is_not_an_error() {
+    use std::process::Stdio;
+    let dir = TempDir::new("pipe");
+    clean_yolo(&dir);
+    // Enough issues that the JSON report fills any pipe buffer.
+    let lines: String = (0..4000).map(|_| "9 0.5 0.5 0.1 0.1\n").collect();
+    dir.write("labels/train/img0.txt", &lines);
+    let mut child = Command::new(env!("CARGO_BIN_EXE_labelint"))
+        .args(["lint", s(dir.path()), "-o", "json"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(child.stdout.take());
+    let out = child.wait_with_output().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.is_empty(), "{stderr}");
+    assert_eq!(out.status.code(), Some(0));
+}
