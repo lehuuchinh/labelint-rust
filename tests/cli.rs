@@ -771,3 +771,22 @@ fn html_report_shows_each_issue_with_its_image() {
     assert_eq!(code, 2);
     assert!(stderr.contains("no HTML output"), "{stderr}");
 }
+
+/// The datasets the GitHub Action is tested on must keep giving the results
+/// its workflow expects.
+#[test]
+fn action_fixtures_stay_valid() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let (code, report) = json_lint(&[s(&root.join("clean")), "--deep", "-D"]);
+    assert_eq!(code, 0, "{report:#}");
+    assert!(rules_of(&report).is_empty(), "{report:#}");
+    let (code, report) = json_lint(&[s(&root.join("broken"))]);
+    assert_eq!(code, 1);
+    let mut rules = rules_of(&report);
+    rules.sort();
+    assert_eq!(
+        rules,
+        ["class-out-of-range", "missing-image", "not-normalized"],
+        "{report:#}"
+    );
+}
