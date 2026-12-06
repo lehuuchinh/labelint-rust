@@ -37,6 +37,8 @@ minimum supported Rust version.
 | `src/stats.rs`, `src/convert.rs`, `src/split.rs` | The other subcommands. |
 | `src/report.rs` | Text, JSON and GitHub Actions output. |
 | `tests/cli.rs` | End-to-end tests that build small datasets and run the binary. |
+| `action.yml` | The GitHub Action. `.github/workflows/test-action.yml` runs it on the datasets in `tests/fixtures/`. |
+| `.pre-commit-hooks.yaml` | The hooks for pre-commit. |
 
 ### Adding a rule
 

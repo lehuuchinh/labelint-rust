@@ -189,8 +189,10 @@ with `--iou`, `--min-box`, `--max-aspect`, `--bounds-tolerance` and
 
 ### In CI
 
-Lint the dataset on every pull request that changes it. With `--output github`
-the problems show up as annotations on the changed files:
+Lint the dataset on every pull request that changes it. The labelint action
+downloads the release binary for the runner and runs `labelint lint` with
+`--output github`, so the problems show up as annotations on the changed
+files. The job fails when there are errors:
 
 ```yaml
 # .github/workflows/dataset.yml
@@ -202,10 +204,60 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
-      - run: cargo install --locked --git https://github.com/lehuuchinh/labelint-rust
-      - run: labelint lint datasets/my-data/data.yaml --deep --output github
+      - uses: lehuuchinh/labelint-rust@v0
+        with:
+          path: datasets/my-data/data.yaml
+          args: --deep
 ```
+
+| Input | Default | Meaning |
+| --- | --- | --- |
+| `path` | `.` | Dataset directory, `data.yaml` or COCO `.json`, relative to the repository root. |
+| `args` | | More flags for `labelint lint`, separated by spaces: `--deep -D --allow missing-label`. |
+| `version` | `latest` | The labelint release to use, such as `0.3.0`. |
+
+The action works on Linux (x86_64 and ARM64), macOS (Apple silicon) and
+Windows (x86_64) runners. GitHub shows at most 10 errors and 10 warnings of a
+step as annotations; the log lists all of them, and the job summary has the
+counts. labelint stays on the `PATH` for later steps, so a failed run can keep
+the [HTML report](#review-in-a-browser):
+
+```yaml
+      - if: failure()
+        run: labelint lint datasets/my-data/data.yaml --deep -o html > labelint.html
+      - if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          path: labelint.html
+          archive: false
+```
+
+On other CI systems, download a binary as shown in [Install](#install) and run
+`labelint lint`. It exits with status 1 when it finds errors.
+
+### pre-commit
+
+To lint the dataset before each commit that changes it, add a hook for
+[pre-commit](https://pre-commit.com):
+
+```yaml
+# .pre-commit-config.yaml
+repos:
+  - repo: https://github.com/lehuuchinh/labelint-rust
+    rev: v0.4.0
+    hooks:
+      - id: labelint
+        args: [datasets/my-data/data.yaml]
+        files: ^datasets/my-data/
+```
+
+The hook runs when a commit changes a label, image or config file that
+matches `files`, and lints the whole dataset once. `args` takes the dataset
+path and any flags, as on the command line. The `labelint` hook builds labelint
+with Cargo the first time, which takes a few minutes; pre-commit uses your Rust
+toolchain (1.88 or newer) or installs one. If labelint is already installed,
+use the `labelint-system` hook instead, which runs the `labelint` on your
+`PATH`.
 
 ### Stratified splits without leakage
 
