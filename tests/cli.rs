@@ -442,6 +442,73 @@ fn split_writes_ultralytics_lists() {
 }
 
 #[test]
+fn split_keeps_related_images_together() {
+    // Six scenes, each saved twice under different names.
+    let dir = TempDir::new("split-dups");
+    for i in 0..12u32 {
+        let name = format!("scene{}_{}", i / 2, i % 2);
+        dir.png(&format!("images/{name}.png"), 64, 48, i / 2 + 1);
+        dir.write(&format!("labels/{name}.txt"), "0 0.5 0.5 0.5 0.5\n");
+    }
+    dir.write("classes.txt", "a\n");
+    let (code, stdout, stderr) =
+        labelint(&["split", s(dir.path()), "--ratios", "0.5,0.5", "--seed", "3"]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(
+        stdout.contains("Kept 12 images together in 6 groups (largest: 2 images)"),
+        "{stdout}"
+    );
+    let val = fs::read_to_string(dir.path().join("val.txt")).unwrap();
+    assert_eq!(val.lines().count(), 6, "{val}");
+    for scene in 0..6 {
+        let copies = val
+            .lines()
+            .filter(|l| l.contains(&format!("scene{scene}_")))
+            .count();
+        assert!(copies == 0 || copies == 2, "scene {scene} was split: {val}");
+    }
+
+    // Four clips of three different-looking frames, grouped by name.
+    let dir = TempDir::new("split-names");
+    for i in 0..12u32 {
+        let name = format!("clip{}_{}", i / 3, i % 3);
+        dir.png(&format!("images/{name}.png"), 64, 48, i + 1);
+        dir.write(&format!("labels/{name}.txt"), "0 0.5 0.5 0.5 0.5\n");
+    }
+    dir.png("images/extra.png", 64, 48, 50);
+    dir.write("labels/extra.txt", "0 0.5 0.5 0.5 0.5\n");
+    dir.write("classes.txt", "a\n");
+    let (code, stdout, stderr) = labelint(&[
+        "split",
+        s(dir.path()),
+        "--group",
+        "none",
+        "--group-by",
+        r"^(clip\d+)_",
+    ]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(
+        stdout.contains("Kept 12 images together in 4 groups (largest: 3 images)"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("--group-by did not match 1 image;"),
+        "{stdout}"
+    );
+    let val = fs::read_to_string(dir.path().join("val.txt")).unwrap();
+    for clip in 0..4 {
+        let frames = val
+            .lines()
+            .filter(|l| l.contains(&format!("clip{clip}_")))
+            .count();
+        assert!(frames == 0 || frames == 3, "clip {clip} was split: {val}");
+    }
+    let (code, _, stderr) = labelint(&["split", s(dir.path()), "--group-by", "(", "--force"]);
+    assert_eq!(code, 2);
+    assert!(stderr.contains("invalid regex"), "{stderr}");
+}
+
+#[test]
 fn stats_and_rules_commands() {
     let dir = TempDir::new("stats");
     clean_yolo(&dir);

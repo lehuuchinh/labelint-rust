@@ -6,7 +6,15 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
-### Fixed
+### Added
+
+- `split` keeps related images on the same side (#21). By default it hashes
+  every image, as `lint --deep` does, and keeps near-identical images together:
+  frames of one video, re-saved copies. `--group-by REGEX` also keeps together
+  images whose paths share a capture group, such as a clip or patient id.
+  `split` says how many images it grouped, and when a split's share is more
+  than 2 points off the requested ratio. On KITTI, an 80/20 split went from 459
+  leaked validation images to none.
 
 - `not-normalized` now matches Ultralytics' loader, so it is an error exactly
   when Ultralytics skips the image (#14):
@@ -23,6 +31,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- `split` now decodes every image to group near-duplicates, which takes a few
+  seconds per 10,000 images. `--group none` restores the image-by-image split.
+- Library: `split::grouped_split`, `split::groups_from_links`,
+  `split::name_links` and `phash::near_duplicate_links` are new;
+  `stratified_split` is now `grouped_split` with one group per image.
 - Library: `Annotation` has a new `shape` field (`Box`, `Polygon` or
   `Keypoints`) that records what the object was drawn as.
 

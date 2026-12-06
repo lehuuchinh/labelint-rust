@@ -4,8 +4,14 @@
 //! rare class out of the validation set. This module uses iterative
 //! stratification (Sechidis et al., 2011): the rarest class is placed first,
 //! each of its images going to the split that still needs that class most.
+//!
+//! Related images, such as the frames of one clip or the slices of one scan,
+//! must stay on one side, or validation measures memory instead of
+//! generalization. [`grouped_split`] places whole groups the same way.
 
-use std::collections::{BTreeMap, HashSet};
+use std::cmp::Reverse;
+use std::collections::hash_map::Entry;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -69,13 +75,29 @@ pub fn parse_ratios(spec: &str) -> std::result::Result<Vec<(String, f64)>, Strin
     Ok(out)
 }
 
-/// Assigns every existing image of `ds` to a split. Returns, per split name,
-/// the indices into `ds.items`. The same file is assigned only once.
+/// Assigns every existing image of `ds` to a split, image by image. Returns,
+/// per split name, the indices into `ds.items`. The same file is assigned only
+/// once.
 pub fn stratified_split(
     ds: &Dataset,
     ratios: &[(String, f64)],
     seed: u64,
 ) -> Vec<(String, Vec<usize>)> {
+    let groups: Vec<usize> = (0..ds.items.len()).collect();
+    grouped_split(ds, ratios, seed, &groups)
+}
+
+/// Like [`stratified_split`], but never splits a group: items with the same
+/// number in `group_of` (one entry per item of `ds`) go to the same split.
+/// Large groups make the requested ratios approximate. With one group per
+/// item, the result equals [`stratified_split`]'s.
+pub fn grouped_split(
+    ds: &Dataset,
+    ratios: &[(String, f64)],
+    seed: u64,
+    group_of: &[usize],
+) -> Vec<(String, Vec<usize>)> {
+    debug_assert_eq!(group_of.len(), ds.items.len());
     let total: f64 = ratios.iter().map(|(_, r)| r).sum();
     let k = ratios.len();
     let mut rng = SplitMix64(seed);
@@ -87,40 +109,62 @@ pub fn stratified_split(
     rng.shuffle(&mut order);
     let n = order.len() as f64;
 
-    let labels: Vec<Vec<i64>> = ds
-        .items
+    // The groups, in the order their first image comes up.
+    let mut unit_of: HashMap<usize, usize> = HashMap::new();
+    let mut units: Vec<Vec<usize>> = Vec::new();
+    for &i in &order {
+        let u = *unit_of.entry(group_of[i]).or_insert_with(|| {
+            units.push(Vec::new());
+            units.len() - 1
+        });
+        units[u].push(i);
+    }
+    // Per group: how many of its images contain each class.
+    let counts: Vec<BTreeMap<i64, usize>> = units
         .iter()
-        .map(|item| {
-            let mut ids: Vec<i64> = item.annotations.iter().map(|a| a.class_id).collect();
-            ids.sort_unstable();
-            ids.dedup();
-            ids
+        .map(|members| {
+            let mut c = BTreeMap::new();
+            for &i in members {
+                let mut ids: Vec<i64> =
+                    ds.items[i].annotations.iter().map(|a| a.class_id).collect();
+                ids.sort_unstable();
+                ids.dedup();
+                for id in ids {
+                    *c.entry(id).or_insert(0) += 1;
+                }
+            }
+            c
         })
         .collect();
 
-    // Images per class, in shuffled order.
+    // Groups per class, largest first: big groups are hardest to place.
     let mut by_class: BTreeMap<i64, Vec<usize>> = BTreeMap::new();
-    for &i in &order {
-        for &c in &labels[i] {
-            by_class.entry(c).or_default().push(i);
+    for (u, c) in counts.iter().enumerate() {
+        for &class in c.keys() {
+            by_class.entry(class).or_default().push(u);
         }
     }
-    let mut remaining: BTreeMap<i64, usize> = by_class.iter().map(|(c, v)| (*c, v.len())).collect();
+    for list in by_class.values_mut() {
+        list.sort_by_key(|&u| Reverse(units[u].len()));
+    }
+    let mut remaining: BTreeMap<i64, usize> = BTreeMap::new();
+    for c in &counts {
+        for (&class, &m) in c {
+            *remaining.entry(class).or_insert(0) += m;
+        }
+    }
     let mut wanted: Vec<f64> = ratios.iter().map(|(_, r)| r / total * n).collect();
-    let mut wanted_c: BTreeMap<i64, Vec<f64>> = by_class
+    let mut wanted_c: BTreeMap<i64, Vec<f64>> = remaining
         .iter()
-        .map(|(c, v)| {
+        .map(|(c, &m)| {
             (
                 *c,
-                ratios
-                    .iter()
-                    .map(|(_, r)| r / total * v.len() as f64)
-                    .collect(),
+                ratios.iter().map(|(_, r)| r / total * m as f64).collect(),
             )
         })
         .collect();
 
-    let mut assigned: Vec<Option<usize>> = vec![None; ds.items.len()];
+    let mut assigned: Vec<Option<usize>> = vec![None; units.len()];
     let argmax = |primary: &[f64], secondary: &[f64]| {
         (0..k)
             .max_by(|&a, &b| {
@@ -137,28 +181,28 @@ pub fn stratified_split(
         .filter(|(_, n)| **n > 0)
         .min_by_key(|(c, n)| (**n, **c))
     {
-        for &i in &by_class[&class] {
-            if assigned[i].is_some() {
+        for &u in &by_class[&class] {
+            if assigned[u].is_some() {
                 continue;
             }
             let j = argmax(&wanted_c[&class], &wanted);
-            assigned[i] = Some(j);
-            wanted[j] -= 1.0;
-            for c in &labels[i] {
+            assigned[u] = Some(j);
+            wanted[j] -= units[u].len() as f64;
+            for (c, &m) in &counts[u] {
                 if let Some(w) = wanted_c.get_mut(c) {
-                    w[j] -= 1.0;
+                    w[j] -= m as f64;
                 }
                 if let Some(r) = remaining.get_mut(c) {
-                    *r -= 1;
+                    *r -= m;
                 }
             }
         }
     }
-    for &i in &order {
-        if assigned[i].is_none() {
+    for (u, members) in units.iter().enumerate() {
+        if assigned[u].is_none() {
             let j = argmax(&wanted, &wanted);
-            assigned[i] = Some(j);
-            wanted[j] -= 1.0;
+            assigned[u] = Some(j);
+            wanted[j] -= members.len() as f64;
         }
     }
 
@@ -166,15 +210,70 @@ pub fn stratified_split(
         .iter()
         .map(|(name, _)| (name.clone(), Vec::new()))
         .collect();
-    for &i in &order {
-        if let Some(j) = assigned[i] {
-            out[j].1.push(i);
+    for (u, members) in units.iter().enumerate() {
+        if let Some(j) = assigned[u] {
+            out[j].1.extend(members);
         }
     }
     for (_, list) in &mut out {
         list.sort_unstable();
     }
     out
+}
+
+/// Turns pairs of items that belong together into a group number per item.
+/// Pairs chain: when a~b and b~c, all three share a group.
+pub fn groups_from_links(n: usize, links: &[(usize, usize)]) -> Vec<usize> {
+    fn root(parent: &mut [usize], mut x: usize) -> usize {
+        while parent[x] != x {
+            parent[x] = parent[parent[x]];
+            x = parent[x];
+        }
+        x
+    }
+    let mut parent: Vec<usize> = (0..n).collect();
+    for &(a, b) in links {
+        let (ra, rb) = (root(&mut parent, a), root(&mut parent, b));
+        if ra != rb {
+            parent[ra.max(rb)] = ra.min(rb);
+        }
+    }
+    (0..n).map(|i| root(&mut parent, i)).collect()
+}
+
+/// Pairs of items whose image paths give the same match of the regex
+/// `pattern`: its first capture group if it has one, otherwise the whole
+/// match. Paths are relative to the image directory, with `/` separators
+/// (`clip_07/frame_0001.jpg`). Also returns how many images it does not match.
+pub fn name_links(ds: &Dataset, pattern: &str) -> Result<(Vec<(usize, usize)>, usize)> {
+    let re = regex::Regex::new(pattern)
+        .map_err(|e| Error::Invalid(format!("--group-by: invalid regex: {e}")))?;
+    let mut first: HashMap<String, usize> = HashMap::new();
+    let mut links = Vec::new();
+    let mut unmatched = 0;
+    for (i, item) in ds
+        .items
+        .iter()
+        .enumerate()
+        .filter(|(_, it)| it.image_exists)
+    {
+        let name = item.rel_name.replace('\\', "/");
+        let Some(caps) = re.captures(&name) else {
+            unmatched += 1;
+            continue;
+        };
+        let key = caps
+            .get(1)
+            .or_else(|| caps.get(0))
+            .map_or("", |m| m.as_str());
+        match first.entry(key.to_string()) {
+            Entry::Occupied(e) => links.push((*e.get(), i)),
+            Entry::Vacant(e) => {
+                e.insert(i);
+            }
+        }
+    }
+    Ok((links, unmatched))
 }
 
 /// Writes one Ultralytics image list per split (`<out>/<name>.txt`).
@@ -268,6 +367,67 @@ mod tests {
         assert_eq!(plan[0].1.len(), 80);
         let rare_in_val = plan[1].1.iter().filter(|&&i| i % 10 == 0).count();
         assert_eq!(rare_in_val, 2);
+    }
+
+    #[test]
+    fn groups_are_never_split() {
+        let mut ds = Dataset::new(Format::Yolo, ".");
+        for i in 0..100 {
+            ds.items.push(item(i, &[(i % 2) as i64]));
+        }
+        // Ten groups of ten consecutive images.
+        let groups: Vec<usize> = (0..100).map(|i| i / 10).collect();
+        let plan = grouped_split(&ds, &parse_ratios("0.8,0.2").unwrap(), 3, &groups);
+        assert_eq!(plan[1].1.len(), 20);
+        for (_, list) in &plan {
+            for &i in list {
+                let same_group = (0..100).filter(|&j| groups[j] == groups[i]);
+                assert!(same_group.into_iter().all(|j| list.contains(&j)));
+            }
+        }
+    }
+
+    #[test]
+    fn single_image_groups_split_as_before() {
+        let mut ds = Dataset::new(Format::Yolo, ".");
+        for i in 0..60 {
+            ds.items.push(item(i, &[(i % 4) as i64, (i % 7) as i64]));
+        }
+        let r = parse_ratios("0.7,0.2,0.1").unwrap();
+        let alone = groups_from_links(ds.items.len(), &[]);
+        assert_eq!(
+            grouped_split(&ds, &r, 5, &alone),
+            stratified_split(&ds, &r, 5)
+        );
+    }
+
+    #[test]
+    fn links_chain_into_groups() {
+        assert_eq!(
+            groups_from_links(6, &[(0, 1), (2, 1), (4, 5)]),
+            vec![0, 0, 0, 3, 4, 4]
+        );
+    }
+
+    #[test]
+    fn names_group_by_the_first_capture() {
+        let mut ds = Dataset::new(Format::Yolo, ".");
+        for (i, name) in [
+            "clipA_001.jpg",
+            "clipA_002.jpg",
+            "clipB_001.jpg",
+            "notes.png",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let mut it = item(i, &[0]);
+            it.rel_name = name.to_string();
+            ds.items.push(it);
+        }
+        let (links, unmatched) = name_links(&ds, r"^(.+)_\d+\.jpg$").unwrap();
+        assert_eq!((links, unmatched), (vec![(0, 1)], 1));
+        assert!(name_links(&ds, "(").is_err());
     }
 
     #[test]

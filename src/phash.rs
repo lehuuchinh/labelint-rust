@@ -5,6 +5,7 @@
 //! than its right neighbour. Re-encoded, resized or slightly recolored copies
 //! of an image get hashes that differ in only a few bits.
 
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
@@ -128,12 +129,9 @@ pub fn near_duplicate_pairs(hashes: &[u64], max_dist: u32) -> Vec<(usize, usize,
     out
 }
 
-/// Hashes every image of `ds` and reports duplicates and split leakage.
-///
-/// When `probed` is true, images whose header could not be read were already
-/// reported, so only decode failures of readable headers are reported here.
-pub fn find_duplicates(ds: &Dataset, max_dist: u32, probed: bool) -> Vec<Issue> {
-    // One entry per distinct image file.
+/// Decodes and fingerprints every distinct image file of `ds` in parallel.
+/// Returns each item index with its fingerprint or decode error.
+fn fingerprint_all(ds: &Dataset) -> Vec<(usize, Result<Fingerprint, String>)> {
     let mut seen = HashSet::new();
     let candidates: Vec<usize> = ds
         .items
@@ -142,15 +140,57 @@ pub fn find_duplicates(ds: &Dataset, max_dist: u32, probed: bool) -> Vec<Issue> 
         .filter(|(_, item)| item.image_exists && seen.insert(&item.image_path))
         .map(|(i, _)| i)
         .collect();
-
-    let results: Vec<(usize, Result<Fingerprint, String>)> = candidates
+    candidates
         .par_iter()
         .map(|&i| {
             let found = decode(&ds.items[i].image_path).map(|img| fingerprint_of(&img));
             (i, found.map_err(|e| e.to_string()))
         })
-        .collect();
+        .collect()
+}
 
+/// Pairs of items whose images are near-duplicates, judged exactly as
+/// [`find_duplicates`] judges them: within `max_dist` bits, confirmed on the
+/// fine hash for flat images. Items that share an image file are paired too.
+/// Unreadable images are left out.
+///
+/// Joining these pairs transitively groups the frames of one clip, which is
+/// what a split needs: no frame of the clip may end up on the other side.
+pub fn near_duplicate_links(ds: &Dataset, max_dist: u32) -> Vec<(usize, usize)> {
+    let mut links = Vec::new();
+    let mut first: HashMap<&std::path::PathBuf, usize> = HashMap::new();
+    for (i, item) in ds
+        .items
+        .iter()
+        .enumerate()
+        .filter(|(_, it)| it.image_exists)
+    {
+        match first.entry(&item.image_path) {
+            Entry::Occupied(e) => links.push((*e.get(), i)),
+            Entry::Vacant(e) => {
+                e.insert(i);
+            }
+        }
+    }
+    let found: Vec<(usize, Fingerprint)> = fingerprint_all(ds)
+        .into_iter()
+        .filter_map(|(i, r)| r.ok().map(|f| (i, f)))
+        .collect();
+    let hashes: Vec<u64> = found.iter().map(|(_, f)| f.hash).collect();
+    for (a, b, _) in near_duplicate_pairs(&hashes, max_dist) {
+        if confirmed(&found[a].1, &found[b].1, max_dist) {
+            links.push((found[a].0, found[b].0));
+        }
+    }
+    links
+}
+
+/// Hashes every image of `ds` and reports duplicates and split leakage.
+///
+/// When `probed` is true, images whose header could not be read were already
+/// reported, so only decode failures of readable headers are reported here.
+pub fn find_duplicates(ds: &Dataset, max_dist: u32, probed: bool) -> Vec<Issue> {
+    let results = fingerprint_all(ds);
     let mut issues = Vec::new();
     let mut owners = Vec::new();
     let mut prints = Vec::new();

@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -193,6 +193,27 @@ struct SplitArgs {
     /// Overwrite existing list files
     #[arg(long)]
     force: bool,
+    /// Keep related images in the same split, so that val and test hold no
+    /// near-copy of a training image
+    #[arg(long, value_enum, default_value_t = Grouping::NearDuplicates)]
+    group: Grouping,
+    /// Also keep together images whose paths give the same match of this regex
+    /// (its first group, if any), such as a clip or patient id: `^(.+)_\d+\.jpg$`
+    #[arg(long, value_name = "REGEX")]
+    group_by: Option<String>,
+    /// Max Hamming distance (0-64) between image hashes counted as near-duplicates
+    #[arg(long, value_name = "BITS", default_value_t = 4)]
+    hash_distance: u32,
+}
+
+/// How `split` groups images before assigning them.
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum Grouping {
+    /// Hash every image, as `lint --deep` does, and keep near-identical ones
+    /// together (frames of one video, re-exported copies)
+    NearDuplicates,
+    /// Split image by image (faster; frames of one video can leak across splits)
+    None,
 }
 
 fn main() -> ExitCode {
@@ -423,8 +444,22 @@ fn convert(args: ConvertArgs) -> Result<ExitCode> {
 
 fn split(args: SplitArgs) -> Result<ExitCode> {
     let ratios = labelint::split::parse_ratios(&args.ratios).map_err(anyhow::Error::msg)?;
+    if args.hash_distance > 64 {
+        bail!("--hash-distance must be between 0 and 64");
+    }
     let ds = args.dataset.load()?;
-    let plan = labelint::split::stratified_split(&ds, &ratios, args.seed);
+    let mut links = Vec::new();
+    if args.group == Grouping::NearDuplicates {
+        links = labelint::phash::near_duplicate_links(&ds, args.hash_distance);
+    }
+    let mut unmatched = 0;
+    if let Some(pattern) = &args.group_by {
+        let (by_name, missed) = labelint::split::name_links(&ds, pattern)?;
+        links.extend(by_name);
+        unmatched = missed;
+    }
+    let groups = labelint::split::groups_from_links(ds.items.len(), &links);
+    let plan = labelint::split::grouped_split(&ds, &ratios, args.seed, &groups);
     let out_dir = match &args.out {
         Some(dir) => dir.clone(),
         None => ds.root.clone(),
@@ -432,6 +467,37 @@ fn split(args: SplitArgs) -> Result<ExitCode> {
     let files = labelint::split::write_lists(&ds, &plan, &out_dir, args.force)?;
 
     let mut out = std::io::stdout().lock();
+    if args.group == Grouping::NearDuplicates || args.group_by.is_some() {
+        let mut sizes: HashMap<usize, usize> = HashMap::new();
+        for &i in plan.iter().flat_map(|(_, items)| items) {
+            *sizes.entry(groups[i]).or_insert(0) += 1;
+        }
+        let multi: Vec<usize> = sizes.into_values().filter(|&n| n > 1).collect();
+        if multi.is_empty() {
+            writeln!(
+                out,
+                "No related images found: each image was placed on its own"
+            )?;
+        } else {
+            let groups = multi.len();
+            writeln!(
+                out,
+                "Kept {} images together in {} group{} (largest: {} images)",
+                group_digits(multi.iter().sum()),
+                group_digits(groups),
+                if groups == 1 { "" } else { "s" },
+                group_digits(multi.iter().copied().max().unwrap_or(0))
+            )?;
+        }
+        if unmatched > 0 {
+            writeln!(
+                out,
+                "  --group-by did not match {} image{}; each was placed on its own",
+                group_digits(unmatched),
+                if unmatched == 1 { "" } else { "s" }
+            )?;
+        }
+    }
     for ((name, items), file) in plan.iter().zip(&files) {
         let boxes: usize = items.iter().map(|&i| ds.items[i].annotations.len()).sum();
         let mut classes: Vec<i64> = items
@@ -448,6 +514,19 @@ fn split(args: SplitArgs) -> Result<ExitCode> {
             classes.len(),
             file.display()
         )?;
+    }
+    let placed: usize = plan.iter().map(|(_, items)| items.len()).sum();
+    let total: f64 = ratios.iter().map(|(_, r)| r).sum();
+    for ((name, items), (_, r)) in plan.iter().zip(&ratios) {
+        let (got, want) = (items.len() as f64 / placed.max(1) as f64, r / total);
+        if (got - want).abs() > 0.02 {
+            writeln!(
+                out,
+                "  note: `{name}` has {:.1}% of the images, not {:.1}%: some groups are large",
+                got * 100.0,
+                want * 100.0
+            )?;
+        }
     }
     writeln!(out, "\nAdd to your data.yaml:")?;
     for (name, _) in &plan {
