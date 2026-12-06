@@ -415,34 +415,48 @@ fn check_item(ctx: &Ctx<'_>, item: &Item) -> Vec<Issue> {
         }
     }
 
+    // Each box is reported once per rule, against the first earlier box it
+    // matches: ten copies of one box are nine issues, not 45 pairs.
     for j in 1..valid.len() {
-        for i in 0..j {
-            let (_, a, a_at) = &valid[i];
-            let (bk, b, b_at) = &valid[j];
+        let (bk, b, b_at) = &valid[j];
+        let mut duplicate = None;
+        let mut conflict = None;
+        for (a, a_at) in valid[..j].iter().map(|(_, a, at)| (a, at)) {
+            if duplicate.is_some() && conflict.is_some() {
+                break;
+            }
             let iou = a.bbox.iou(&b.bbox);
             if iou < opts.iou_threshold {
                 continue;
             }
-            let (rule, msg) = if a.class_id == b.class_id {
-                (
-                    Rule::DuplicateBox,
-                    format!("box duplicates {} (same class, IoU {iou:.2})", a_at.name),
-                )
+            if a.class_id == b.class_id {
+                duplicate.get_or_insert((a_at, iou));
             } else {
-                (
-                    Rule::ConflictingLabels,
-                    format!(
-                        "box of class {} overlaps {} of class {} (IoU {iou:.2})",
-                        ctx.class_label(b.class_id),
-                        a_at.name,
-                        ctx.class_label(a.class_id)
-                    ),
-                )
-            };
+                conflict.get_or_insert((a, a_at, iou));
+            }
+        }
+        let mut report = |rule, msg: String| {
             out.push(
                 Issue::new(rule, format!("{}{msg}", b_at.prefix))
                     .at(b_at.file.clone(), b_at.line)
                     .annotation(*bk),
+            );
+        };
+        if let Some((a_at, iou)) = duplicate {
+            report(
+                Rule::DuplicateBox,
+                format!("box duplicates {} (same class, IoU {iou:.2})", a_at.name),
+            );
+        }
+        if let Some((a, a_at, iou)) = conflict {
+            report(
+                Rule::ConflictingLabels,
+                format!(
+                    "box of class {} overlaps {} of class {} (IoU {iou:.2})",
+                    ctx.class_label(b.class_id),
+                    a_at.name,
+                    ctx.class_label(a.class_id)
+                ),
             );
         }
     }
@@ -618,6 +632,32 @@ mod tests {
             probe_images: false,
             ..LintOptions::default()
         }
+    }
+
+    #[test]
+    fn copies_of_a_box_are_reported_once_each() {
+        let b = BBox::from_cxcywh(0.5, 0.5, 0.2, 0.2);
+        let mut annotations: Vec<Annotation> = (1..=10)
+            .map(|line| ann(0, b, Space::Normalized, line))
+            .collect();
+        annotations.push(ann(1, b, Space::Normalized, 11));
+        let item = Item {
+            image_exists: true,
+            annotations,
+            ..Item::default()
+        };
+        let mut ds = dataset(Format::Yolo, vec![item]);
+        let issues = lint(&mut ds, &opts());
+        let count = |rule| issues.iter().filter(|i| i.rule == rule).count();
+        // Lines 2-10 each duplicate line 1; line 11 conflicts with line 1.
+        assert_eq!(count(Rule::DuplicateBox), 9);
+        assert_eq!(count(Rule::ConflictingLabels), 1);
+        assert!(
+            issues
+                .iter()
+                .filter(|i| i.rule == Rule::DuplicateBox)
+                .all(|i| i.message.contains("duplicates line 1"))
+        );
     }
 
     #[test]
