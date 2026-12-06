@@ -1,0 +1,264 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>labelint report</title>
+<style>
+:root {
+  --bg: #0d1117; --panel: #161b22; --line: #30363d; --fg: #e6edf3; --muted: #8b949e;
+  --error: #f85149; --warning: #d29922; --note: #58a6ff; --link: #58a6ff; --hover: #1f2630;
+  color-scheme: dark;
+}
+@media (prefers-color-scheme: light) {
+  :root {
+    --bg: #ffffff; --panel: #f6f8fa; --line: #d0d7de; --fg: #1f2328; --muted: #59636e;
+    --error: #cf222e; --warning: #9a6700; --note: #0969da; --link: #0969da; --hover: #eef1f4;
+    color-scheme: light;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+code, .mono { font-family: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace; }
+a { color: var(--link); text-decoration: none; }
+a:hover { text-decoration: underline; }
+header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 18px; padding: 14px 20px; border-bottom: 1px solid var(--line); background: var(--panel); position: sticky; top: 0; z-index: 2; }
+.brand { font: 700 18px ui-monospace, Consolas, monospace; }
+.muted { color: var(--muted); }
+.totals span { margin-right: 14px; white-space: nowrap; }
+.layout { display: grid; grid-template-columns: 290px 1fr; min-height: calc(100vh - 54px); }
+nav { border-right: 1px solid var(--line); padding: 16px; position: sticky; top: 54px; align-self: start; max-height: calc(100vh - 54px); overflow: auto; }
+nav input, nav select { width: 100%; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--fg); font: inherit; }
+.h { margin: 16px 0 6px; font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+#rules { list-style: none; margin: 0; padding: 0; }
+#rules button { display: flex; width: 100%; align-items: center; gap: 8px; padding: 5px 8px; border: 0; border-radius: 6px; background: none; color: var(--fg); font: inherit; text-align: left; cursor: pointer; }
+#rules button:hover { background: var(--hover); }
+#rules button[aria-pressed="true"] { background: var(--hover); font-weight: 600; }
+#rules .n { margin-left: auto; color: var(--muted); font-variant-numeric: tabular-nums; }
+.dot { width: 9px; height: 9px; border-radius: 50%; flex: none; }
+.sev-error { --sev: var(--error); } .sev-warning { --sev: var(--warning); } .sev-note { --sev: var(--note); }
+.dot { background: var(--sev); }
+main { padding: 16px 20px 40px; min-width: 0; }
+.banner { border: 1px solid var(--line); border-left: 4px solid var(--note); border-radius: 6px; padding: 8px 12px; margin-bottom: 14px; background: var(--panel); }
+.about { margin: 0 0 14px; }
+.card { border: 1px solid var(--line); border-left: 4px solid var(--sev); border-radius: 8px; padding: 12px 14px; margin-bottom: 12px; background: var(--panel); }
+.msg { font-weight: 500; overflow-wrap: anywhere; }
+.code { font: 600 13px ui-monospace, Consolas, monospace; color: var(--sev); margin-right: 6px; }
+.loc { color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+.pics { display: flex; flex-wrap: wrap; gap: 16px; margin-top: 10px; }
+figure { margin: 0; width: 320px; max-width: 100%; }
+.frame { position: relative; display: block; line-height: 0; cursor: zoom-in; outline: 1px solid var(--line); }
+.frame.hit { outline: 3px solid var(--error); }
+.frame img { width: 100%; height: auto; image-orientation: none; }
+.box { position: absolute; border: 1.5px solid var(--c); opacity: .75; pointer-events: auto; }
+.box.hit { border: 3px solid var(--error); opacity: 1; box-shadow: 0 0 0 1px #000; z-index: 1; }
+.tag { position: absolute; left: -3px; bottom: 100%; padding: 1px 5px; background: var(--c); color: #000; font: 600 11px/1.4 system-ui, sans-serif; white-space: nowrap; }
+.box.hit .tag { background: var(--error); color: #fff; }
+.missing { display: flex; align-items: center; justify-content: center; aspect-ratio: 4 / 3; border: 1px dashed var(--line); color: var(--muted); padding: 10px; text-align: center; line-height: 1.4; }
+figcaption { margin-top: 5px; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; line-height: 1.4; }
+figcaption b { color: var(--fg); font-weight: 600; }
+#more { display: block; margin: 16px auto; padding: 7px 16px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--fg); font: inherit; cursor: pointer; }
+.empty { color: var(--muted); padding: 30px 0; text-align: center; }
+#lightbox { position: fixed; inset: 0; z-index: 5; background: rgba(1, 4, 9, .88); display: flex; align-items: center; justify-content: center; padding: 30px; cursor: zoom-out; }
+#lightbox[hidden] { display: none; }
+#lightbox figure { width: min(1100px, 100%); }
+#lightbox .frame { cursor: zoom-out; }
+#lightbox figcaption { font-size: 14px; color: #c9d1d9; }
+footer { color: var(--muted); font-size: 12px; margin-top: 30px; }
+@media (max-width: 760px) {
+  .layout { grid-template-columns: 1fr; }
+  nav { position: static; max-height: none; border-right: 0; border-bottom: 1px solid var(--line); }
+  figure { width: 100%; }
+}
+</style>
+</head>
+<body>
+<header>
+  <span class="brand">labelint</span>
+  <span><span id="ds" class="mono"></span> <span id="fmt" class="muted"></span></span>
+  <span id="totals" class="totals muted"></span>
+</header>
+<div class="layout">
+  <nav>
+    <input id="q" type="search" placeholder="Filter by file or message" aria-label="Filter by file or message">
+    <div class="h">Split</div>
+    <select id="split" aria-label="Split"></select>
+    <div class="h">Rules</div>
+    <ul id="rules"></ul>
+  </nav>
+  <main>
+    <div id="notes"></div>
+    <p id="about" class="about muted"></p>
+    <div id="list"></div>
+    <button id="more" type="button" hidden>Show more</button>
+    <footer id="foot"></footer>
+  </main>
+</div>
+<div id="lightbox" hidden></div>
+<script id="data" type="application/json">/*LABELINT_DATA*/</script>
+<script>
+"use strict";
+const D = JSON.parse(document.getElementById("data").textContent);
+const PAGE = 100;
+const COLORS = ["#3fb950", "#58a6ff", "#d2a8ff", "#ffa657", "#56d4dd", "#ff7b72", "#e3b341", "#a5d6ff", "#7ee787", "#f778ba", "#79c0ff", "#ffdf5d"];
+const classIds = Object.keys(D.classes).map(Number).sort((a, b) => a - b);
+const state = { rule: null, split: "", q: "", shown: PAGE };
+
+function el(tag, attrs, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v === null || v === undefined || v === false) continue;
+    if (k === "class") e.className = v;
+    else if (k === "style") Object.assign(e.style, v);
+    else if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
+    else e.setAttribute(k, v === true ? "" : v);
+  }
+  for (const kid of kids.flat()) {
+    if (kid === null || kid === undefined || kid === false) continue;
+    e.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
+  }
+  return e;
+}
+const num = n => n.toLocaleString("en-US");
+const plural = (n, one, many) => `${num(n)} ${n === 1 ? one : many}`;
+function className(id) {
+  return D.classes[id] !== undefined ? `${id} ${D.classes[id]}` : `class ${id}`;
+}
+function classColor(id) {
+  const k = classIds.indexOf(id);
+  return COLORS[(k >= 0 ? k : Math.abs(id)) % COLORS.length];
+}
+const clamp = v => Math.min(1.12, Math.max(-0.12, v));
+
+function picture(index, hitBox, caption, large) {
+  const item = D.items[index];
+  if (!item) return null;
+  const imageHit = hitBox === -1;
+  let body;
+  if (item.thumb) {
+    const frame = el("div", { class: "frame" + (imageHit ? " hit" : ""), title: large ? null : "Click to enlarge" },
+      el("img", { src: item.thumb, alt: item.name, loading: "lazy" }));
+    item.boxes.forEach(([cls, x0, y0, x1, y1], k) => {
+      const hit = k === hitBox;
+      const [a, b, c, d] = [clamp(x0), clamp(y0), clamp(x1), clamp(y1)];
+      const box = el("div", {
+        class: "box" + (hit ? " hit" : ""),
+        title: className(cls),
+        style: { left: `${a * 100}%`, top: `${b * 100}%`, width: `${Math.max(0, c - a) * 100}%`, height: `${Math.max(0, d - b) * 100}%` },
+      }, hit || large ? el("span", { class: "tag" }, className(cls)) : null);
+      box.style.setProperty("--c", classColor(cls));
+      frame.append(box);
+    });
+    if (!large) frame.addEventListener("click", () => openLightbox(index, hitBox, caption));
+    body = frame;
+  } else {
+    body = el("div", { class: "missing" }, item.error || "no image");
+  }
+  const size = item.size ? ` · ${item.size[0]}x${item.size[1]}` : "";
+  return el("figure", {}, body,
+    el("figcaption", {}, caption ? el("b", {}, caption + " ") : null,
+      item.split ? `${item.split} · ` : "", el("a", { href: item.href, target: "_blank", rel: "noopener" }, item.name), size));
+}
+
+function openLightbox(index, hitBox, caption) {
+  const lb = document.getElementById("lightbox");
+  lb.replaceChildren(picture(index, hitBox, caption, true));
+  lb.hidden = false;
+}
+document.getElementById("lightbox").addEventListener("click", e => {
+  if (e.target.tagName !== "A") e.currentTarget.hidden = true;
+});
+document.addEventListener("keydown", e => {
+  if (e.key === "Escape") document.getElementById("lightbox").hidden = true;
+});
+
+function card(issue) {
+  const loc = issue.file ? issue.file + (issue.line ? `:${issue.line}` : "") : "dataset";
+  const pics = [];
+  if (issue.item !== undefined) {
+    const hit = issue.annotation !== undefined ? issue.annotation : -1;
+    pics.push(picture(issue.item, hit, issue.other !== undefined ? "This image:" : null));
+  }
+  if (issue.other !== undefined) pics.push(picture(issue.other, null, "Matches:"));
+  const shown = pics.filter(Boolean);
+  return el("article", { class: `card sev-${issue.severity}` },
+    el("div", { class: "msg" }, el("span", { class: "code" }, `${issue.severity}[${issue.rule}]`), issue.message),
+    el("div", { class: "loc mono" }, loc, issue.split ? ` · ${issue.split}` : ""),
+    shown.length ? el("div", { class: "pics" }, shown) : null);
+}
+
+function matches(issue) {
+  if (state.rule && issue.rule !== state.rule) return false;
+  if (state.split && issue.split !== state.split) return false;
+  if (state.q) {
+    const hay = `${issue.file || ""} ${issue.message} ${issue.rule}`.toLowerCase();
+    if (!hay.includes(state.q)) return false;
+  }
+  return true;
+}
+
+function render() {
+  const hits = D.issues.filter(matches);
+  const list = document.getElementById("list");
+  list.replaceChildren(...hits.slice(0, state.shown).map(card));
+  if (!hits.length) {
+    list.append(el("div", { class: "empty" }, D.issues.length ? "No issue matches the filters." : "No problems found."));
+  }
+  const more = document.getElementById("more");
+  const left = hits.length - Math.min(state.shown, hits.length);
+  more.hidden = left <= 0;
+  more.textContent = `Show ${num(Math.min(PAGE, left))} more (${num(left)} left)`;
+  const rule = D.rules.find(r => r.rule === state.rule);
+  document.getElementById("about").textContent = rule ? `${rule.rule}: ${rule.about}` : "";
+  for (const b of document.querySelectorAll("#rules button")) {
+    b.setAttribute("aria-pressed", String((b.dataset.rule || null) === state.rule));
+  }
+}
+
+function setup() {
+  const s = D.summary;
+  document.title = `labelint report: ${D.dataset}`;
+  document.getElementById("ds").textContent = D.dataset;
+  document.getElementById("fmt").textContent = `(${D.format})`;
+  document.getElementById("totals").append(
+    el("span", {}, plural(s.images, "image", "images")),
+    el("span", {}, plural(s.annotations, "box", "boxes")),
+    el("span", { class: "sev-error", style: { color: s.errors ? "var(--error)" : null } }, plural(s.errors, "error", "errors")),
+    el("span", { style: { color: s.warnings ? "var(--warning)" : null } }, plural(s.warnings, "warning", "warnings")),
+    el("span", {}, plural(s.notes, "note", "notes")),
+    el("span", {}, `${(s.elapsed_ms / 1000).toFixed(2)} s`));
+
+  const notes = document.getElementById("notes");
+  if (!D.deep) {
+    notes.append(el("div", { class: "banner" }, "Run with ", el("code", {}, "--deep"), " to also find corrupt images, duplicate images and train/val leakage."));
+  }
+  if (D.max_per_rule > 0 && D.rules.some(r => r.count > D.max_per_rule)) {
+    notes.append(el("div", { class: "banner" }, `Images are embedded for the first ${num(D.max_per_rule)} issues of each rule. Use `, el("code", {}, "--max-per-rule 0"), " to embed them for every issue."));
+  }
+
+  const rules = document.getElementById("rules");
+  const pick = rule => () => { state.rule = rule; state.shown = PAGE; render(); };
+  rules.append(el("li", {}, el("button", { type: "button", onclick: pick(null) }, "All issues", el("span", { class: "n" }, num(D.issues.length)))));
+  for (const r of D.rules) {
+    const b = el("button", { type: "button", class: `sev-${r.severity}`, title: r.about, onclick: pick(r.rule) },
+      el("span", { class: "dot" }), el("span", { class: "mono" }, r.rule), el("span", { class: "n" }, num(r.count)));
+    b.dataset.rule = r.rule;
+    rules.append(el("li", {}, b));
+  }
+
+  const splits = [...new Set(D.issues.map(i => i.split).filter(Boolean))].sort();
+  const sel = document.getElementById("split");
+  sel.append(el("option", { value: "" }, "All splits"), ...splits.map(s => el("option", { value: s }, s)));
+  sel.addEventListener("change", () => { state.split = sel.value; state.shown = PAGE; render(); });
+  const q = document.getElementById("q");
+  q.addEventListener("input", () => { state.q = q.value.trim().toLowerCase(); state.shown = PAGE; render(); });
+  document.getElementById("more").addEventListener("click", () => { state.shown += PAGE; render(); });
+
+  document.getElementById("foot").append("Generated by ",
+    el("a", { href: "https://github.com/lehuuchinh/labelint-rust" }, `labelint ${D.labelint}`), ".");
+  render();
+}
+setup();
+</script>
+</body>
+</html>

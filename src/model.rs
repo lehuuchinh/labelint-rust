@@ -298,6 +298,9 @@ pub fn display_path(path: &Path) -> String {
     while let Some(rest) = s.strip_prefix("./") {
         s = rest.to_string();
     }
+    while let Some(rest) = s.strip_suffix("/.").filter(|r| !r.is_empty()) {
+        s = rest.to_string();
+    }
     s
 }
 
@@ -315,6 +318,8 @@ mod display_path_tests {
         );
         assert_eq!(display_path(Path::new("ds\\.\\x.png")), "ds/x.png");
         assert_eq!(display_path(Path::new("../a/b")), "../a/b");
+        assert_eq!(display_path(Path::new("ds/.")), "ds");
+        assert_eq!(display_path(Path::new(".")), ".");
     }
 }
 

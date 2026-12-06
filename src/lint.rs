@@ -60,7 +60,8 @@ pub fn lint(ds: &mut Dataset, opts: &LintOptions) -> Vec<Issue> {
     let per_item: Vec<Issue> = ds
         .items
         .par_iter()
-        .flat_map_iter(|item| check_item(&ctx, item))
+        .enumerate()
+        .flat_map_iter(|(i, item)| check_item(&ctx, item).into_iter().map(move |x| x.on(i)))
         .collect();
     issues.extend(per_item);
     issues.extend(check_classes(ds));
@@ -81,40 +82,43 @@ pub fn lint(ds: &mut Dataset, opts: &LintOptions) -> Vec<Issue> {
 pub fn probe_sizes(ds: &mut Dataset) -> Vec<Issue> {
     ds.items
         .par_iter_mut()
-        .filter_map(|item| {
-            if !item.image_exists || item.actual_size.is_some() {
-                return None;
-            }
-            match imagesize::size(&item.image_path) {
-                Ok(s) if s.width > 0 && s.height > 0 => {
-                    let w = u32::try_from(s.width).unwrap_or(u32::MAX);
-                    let h = u32::try_from(s.height).unwrap_or(u32::MAX);
-                    item.actual_size = Some((w, h));
-                    if is_truncated_jpeg(&item.image_path) {
-                        Some(
-                            Issue::new(
-                                Rule::CorruptImage,
-                                "JPEG is truncated: no end-of-image marker",
-                            )
-                            .file(item.image_display()),
-                        )
-                    } else {
-                        None
-                    }
-                }
-                // Formats imagesize does not know (e.g. PFM) are not reported.
-                _ if !header_is_checkable(item) => None,
-                Ok(_) => Some(
-                    Issue::new(Rule::CorruptImage, "image header reports a zero size")
-                        .file(item.image_display()),
-                ),
-                Err(e) => Some(
-                    Issue::new(Rule::CorruptImage, format!("cannot read image header: {e}"))
-                        .file(item.image_display()),
-                ),
-            }
-        })
+        .enumerate()
+        .filter_map(|(i, item)| probe_one(item).map(|x| x.on(i)))
         .collect()
+}
+
+fn probe_one(item: &mut Item) -> Option<Issue> {
+    if !item.image_exists || item.actual_size.is_some() {
+        return None;
+    }
+    match imagesize::size(&item.image_path) {
+        Ok(s) if s.width > 0 && s.height > 0 => {
+            let w = u32::try_from(s.width).unwrap_or(u32::MAX);
+            let h = u32::try_from(s.height).unwrap_or(u32::MAX);
+            item.actual_size = Some((w, h));
+            if is_truncated_jpeg(&item.image_path) {
+                Some(
+                    Issue::new(
+                        Rule::CorruptImage,
+                        "JPEG is truncated: no end-of-image marker",
+                    )
+                    .file(item.image_display()),
+                )
+            } else {
+                None
+            }
+        }
+        // Formats imagesize does not know (e.g. PFM) are not reported.
+        _ if !header_is_checkable(item) => None,
+        Ok(_) => Some(
+            Issue::new(Rule::CorruptImage, "image header reports a zero size")
+                .file(item.image_display()),
+        ),
+        Err(e) => Some(
+            Issue::new(Rule::CorruptImage, format!("cannot read image header: {e}"))
+                .file(item.image_display()),
+        ),
+    }
 }
 
 fn is_truncated_jpeg(path: &Path) -> bool {
@@ -330,10 +334,12 @@ fn check_item(ctx: &Ctx<'_>, item: &Item) -> Vec<Issue> {
 
     let size = item.size();
     let mut valid = Vec::with_capacity(item.annotations.len());
-    for ann in &item.annotations {
+    for (k, ann) in item.annotations.iter().enumerate() {
         let at = locate(ctx.ds.format, item, ann);
         let issue = |rule: Rule, msg: String| {
-            Issue::new(rule, format!("{}{msg}", at.prefix)).at(at.file.clone(), at.line)
+            Issue::new(rule, format!("{}{msg}", at.prefix))
+                .at(at.file.clone(), at.line)
+                .annotation(k)
         };
 
         let undefined = ctx.ds.classes_known && !ctx.index.contains_key(&ann.class_id);
@@ -388,14 +394,14 @@ fn check_item(ctx: &Ctx<'_>, item: &Item) -> Vec<Issue> {
             }
         }
         if !ann.crowd {
-            valid.push((ann, at));
+            valid.push((k, ann, at));
         }
     }
 
     for j in 1..valid.len() {
         for i in 0..j {
-            let (a, a_at) = &valid[i];
-            let (b, b_at) = &valid[j];
+            let (_, a, a_at) = &valid[i];
+            let (bk, b, b_at) = &valid[j];
             let iou = a.bbox.iou(&b.bbox);
             if iou < opts.iou_threshold {
                 continue;
@@ -417,7 +423,9 @@ fn check_item(ctx: &Ctx<'_>, item: &Item) -> Vec<Issue> {
                 )
             };
             out.push(
-                Issue::new(rule, format!("{}{msg}", b_at.prefix)).at(b_at.file.clone(), b_at.line),
+                Issue::new(rule, format!("{}{msg}", b_at.prefix))
+                    .at(b_at.file.clone(), b_at.line)
+                    .annotation(*bk),
             );
         }
     }
@@ -491,22 +499,26 @@ fn check_classes(ds: &Dataset) -> Vec<Issue> {
 
 /// The same image file listed in more than one split.
 fn check_repeated_images(ds: &Dataset) -> Vec<Issue> {
-    let mut splits: HashMap<&PathBuf, Vec<&str>> = HashMap::new();
-    for item in ds.items.iter().filter(|i| i.image_exists) {
+    // For each file: its splits, each with the first item that lists it.
+    let mut splits: HashMap<&PathBuf, Vec<(&str, usize)>> = HashMap::new();
+    for (i, item) in ds.items.iter().enumerate().filter(|(_, i)| i.image_exists) {
         let list = splits.entry(&item.image_path).or_default();
-        if !list.contains(&item.split.as_str()) {
-            list.push(&item.split);
+        if !list.iter().any(|(s, _)| *s == item.split) {
+            list.push((&item.split, i));
         }
     }
     let mut out: Vec<Issue> = splits
         .into_iter()
         .filter(|(_, s)| s.len() > 1)
         .map(|(path, s)| {
+            let names: Vec<&str> = s.iter().map(|(name, _)| *name).collect();
             Issue::new(
                 Rule::SplitLeakage,
-                format!("image is listed in splits `{}`", s.join("`, `")),
+                format!("image is listed in splits `{}`", names.join("`, `")),
             )
             .file(crate::model::display_path(path))
+            .on(s[1].1)
+            .other(s[0].1)
         })
         .collect();
     out.sort_by(|a, b| a.file.cmp(&b.file));

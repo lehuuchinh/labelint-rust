@@ -103,6 +103,8 @@ enum Output {
     Json,
     /// GitHub Actions annotations
     Github,
+    /// A self-contained HTML page with thumbnails, for review in a browser
+    Html,
 }
 
 #[derive(Args)]
@@ -121,7 +123,8 @@ struct LintArgs {
     /// Exit with status 1 on warnings too, not only on errors
     #[arg(long, short = 'D')]
     deny_warnings: bool,
-    /// Text output: show at most N issues per rule (0 = all)
+    /// Text output: show at most N issues per rule. HTML output: embed images
+    /// for at most N issues per rule (0 = all)
     #[arg(long, value_name = "N", default_value_t = 20)]
     max_per_rule: usize,
     /// Do not read image headers (faster; disables pixel-based checks for YOLO)
@@ -247,6 +250,11 @@ fn lint(args: LintArgs, p: &Palette) -> Result<ExitCode> {
     if args.hash_distance > 64 {
         bail!("--hash-distance must be between 0 and 64");
     }
+    if args.output == Output::Html && std::io::stdout().is_terminal() {
+        bail!(
+            "the HTML report goes to standard output; redirect it to a file: `-o html > report.html`"
+        );
+    }
     let start = Instant::now();
     let mut ds = args.dataset.load()?;
     let opts = LintOptions {
@@ -268,6 +276,13 @@ fn lint(args: LintArgs, p: &Palette) -> Result<ExitCode> {
         Output::Text => report::write_text(&mut out, &issues, &summary, args.max_per_rule, p)?,
         Output::Json => report::write_json(&mut out, &issues, &summary)?,
         Output::Github => report::write_github(&mut out, &issues, &summary)?,
+        Output::Html => {
+            let html = labelint::html::HtmlOptions {
+                max_per_rule: args.max_per_rule,
+                deep: args.deep,
+            };
+            labelint::html::write_html(&mut out, &ds, &issues, &summary, html)?;
+        }
     }
     let failed = summary.errors > 0 || (args.deny_warnings && summary.warnings > 0);
     Ok(if failed {
@@ -278,6 +293,9 @@ fn lint(args: LintArgs, p: &Palette) -> Result<ExitCode> {
 }
 
 fn stats(args: StatsArgs, p: &Palette) -> Result<ExitCode> {
+    if args.output == Output::Html {
+        bail!("`stats` has no HTML output; use `-o text` or `-o json`");
+    }
     let mut ds = args.dataset.load()?;
     labelint::lint::probe_sizes(&mut ds);
     let s = labelint::stats::compute(&ds);

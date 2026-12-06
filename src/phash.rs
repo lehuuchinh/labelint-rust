@@ -19,7 +19,8 @@ pub fn dhash(path: &Path) -> Result<u64, image::ImageError> {
     Ok(fingerprint_of(&decode(path)?).hash)
 }
 
-fn decode(path: &Path) -> Result<image::DynamicImage, image::ImageError> {
+/// Decodes the image at `path`, guessing the format from its content.
+pub(crate) fn decode(path: &Path) -> Result<image::DynamicImage, image::ImageError> {
     image::ImageReader::open(path)?
         .with_guessed_format()?
         .decode()
@@ -205,7 +206,8 @@ pub fn find_duplicates(ds: &Dataset, max_dist: u32, probed: bool) -> Vec<Issue> 
                 if !probed || item.actual_size.is_some() {
                     issues.push(
                         Issue::new(Rule::CorruptImage, format!("cannot decode image: {e}"))
-                            .file(item.image_display()),
+                            .file(item.image_display())
+                            .on(i),
                     );
                 }
             }
@@ -247,7 +249,12 @@ pub fn find_duplicates(ds: &Dataset, max_dist: u32, probed: bool) -> Vec<Issue> 
                 ),
             )
         };
-        issues.push(issue.file(item.image_display()));
+        issues.push(
+            issue
+                .file(item.image_display())
+                .on(owners[k])
+                .other(owners[m.other]),
+        );
     }
     issues
 }

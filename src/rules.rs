@@ -239,6 +239,17 @@ pub struct Issue {
     /// 1-based line number inside `file`, when meaningful.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub line: Option<usize>,
+    /// Index in [`Dataset::items`](crate::Dataset::items) of the image the
+    /// issue is about, when the check knows it.
+    #[serde(skip)]
+    pub item: Option<usize>,
+    /// Index in that image's annotations of the object the issue is about.
+    #[serde(skip)]
+    pub annotation: Option<usize>,
+    /// Another image the issue involves: the earlier copy of a duplicate or
+    /// leaked image.
+    #[serde(skip)]
+    pub other: Option<usize>,
 }
 
 impl Issue {
@@ -250,7 +261,28 @@ impl Issue {
             message: message.into(),
             file: None,
             line: None,
+            item: None,
+            annotation: None,
+            other: None,
         }
+    }
+
+    /// Sets the image the issue is about (an index into the dataset's items).
+    pub fn on(mut self, item: usize) -> Self {
+        self.item = Some(item);
+        self
+    }
+
+    /// Sets the object the issue is about (an index into the image's annotations).
+    pub fn annotation(mut self, index: usize) -> Self {
+        self.annotation = Some(index);
+        self
+    }
+
+    /// Sets the other image the issue involves.
+    pub fn other(mut self, item: usize) -> Self {
+        self.other = Some(item);
+        self
     }
 
     /// Sets the file the issue points at.
