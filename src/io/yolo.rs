@@ -429,8 +429,20 @@ fn parse_label_bytes(
         issues.push(Issue::new(Rule::ParseError, "file is not valid UTF-8 text").file(disp));
         return;
     };
+    let body = if let Some(rest) = text.strip_prefix('\u{feff}') {
+        issues.push(
+            Issue::new(
+                Rule::ParseError,
+                "file starts with a UTF-8 byte order mark; Ultralytics cannot read the first value and skips the image",
+            )
+            .at(disp.clone(), Some(1)),
+        );
+        rest.trim_start_matches('\u{feff}')
+    } else {
+        text.as_str()
+    };
     let mut objects = 0usize;
-    for (i, line) in text.trim_start_matches('\u{feff}').lines().enumerate() {
+    for (i, line) in body.lines().enumerate() {
         let line_no = i + 1;
         let t = line.trim();
         if t.is_empty() {
@@ -774,6 +786,21 @@ mod tests {
         let ok = "0 0.5 0.5 0.2 0.2 0.1 0.1 2 0.2 0.2 1";
         assert!(parse_line(ok, Some((2, 3))).is_ok());
         assert!(parse_line("0 0.5 0.5 0.2 0.2", Some((2, 3))).is_err());
+    }
+
+    #[test]
+    fn flags_utf8_bom_and_keeps_parsing() {
+        let mut item = Item::default();
+        let mut issues = Vec::new();
+        let bytes = "\u{feff}0 0.5 0.5 0.2 0.2\n0 2.0 0.5 0.2 0.2\n".into();
+        parse_label_bytes(&mut item, Path::new("a.txt"), bytes, None, &mut issues);
+        assert_eq!(issues.len(), 2);
+        assert_eq!(issues[0].rule, Rule::ParseError);
+        assert_eq!(issues[0].line, Some(1));
+        assert!(issues[0].message.contains("UTF-8 byte order mark"));
+        assert_eq!(issues[1].rule, Rule::NotNormalized);
+        assert_eq!(issues[1].line, Some(2));
+        assert_eq!(item.annotations.len(), 2);
     }
 
     #[test]

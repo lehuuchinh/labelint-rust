@@ -565,3 +565,25 @@ fn values_ultralytics_accepts_are_warnings_not_errors() {
         "{rules:?}"
     );
 }
+
+#[test]
+fn utf8_bom_in_yolo_label_is_a_parse_error() {
+    let dir = TempDir::new("bom");
+    clean_yolo(&dir);
+    dir.write(
+        "labels/train/img0.txt",
+        "\u{feff}0 0.25 0.25 0.2 0.2\n0 2.0 0.5 0.2 0.2\n",
+    );
+    let (code, report) = json_lint(&[s(dir.path())]);
+    assert_eq!(code, 1, "{report:#}");
+    let bom = find(&report, "parse-error");
+    assert_eq!(bom["line"], 1);
+    assert!(
+        bom["message"]
+            .as_str()
+            .unwrap()
+            .contains("UTF-8 byte order mark")
+    );
+    let norm = find(&report, "not-normalized");
+    assert_eq!(norm["line"], 2);
+}
