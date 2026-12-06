@@ -1,0 +1,63 @@
+name: Action
+
+# Runs the GitHub Action in action.yml on the fixture datasets. The action
+# downloads a released binary, so this tests the action, not the code in the
+# pull request.
+on:
+  push:
+    branches: [main]
+    paths: [action.yml, .github/workflows/test-action.yml, tests/fixtures/**]
+  pull_request:
+    paths: [action.yml, .github/workflows/test-action.yml, tests/fixtures/**]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  action:
+    name: action (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: A clean dataset passes
+        id: clean
+        uses: ./
+        with:
+          path: tests/fixtures/clean
+          args: --deep --deny-warnings
+
+      # The same version again, with a `v`: restored from the cache this time
+      - name: A broken dataset fails
+        id: broken
+        continue-on-error: true
+        uses: ./
+        with:
+          path: tests/fixtures/broken/data.yaml
+          version: v${{ steps.clean.outputs.version }}
+
+      - name: Check the results
+        shell: bash
+        env:
+          OUTCOME: ${{ steps.broken.outcome }}
+          VERSION: ${{ steps.clean.outputs.version }}
+        run: |
+          test "$OUTCOME" = failure
+          # labelint is on the PATH for later steps
+          labelint --version | grep -Fx "labelint $VERSION"
+          # annotations name the file relative to the repository, and the line
+          status=0
+          labelint lint tests/fixtures/broken --output github > out.txt || status=$?
+          test "$status" = 1
+          # -q: a printed `::error` line would become another annotation
+          grep -qF '::error file=tests/fixtures/broken/labels/train/a.txt,line=2,' out.txt
+
+      - name: labelint is on the PATH in PowerShell too
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: labelint --version
