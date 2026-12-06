@@ -204,7 +204,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - uses: lehuuchinh/labelint-rust@v0
+      - uses: lehuuchinh/labelint-rust@v0.4.0
         with:
           path: datasets/my-data/data.yaml
           args: --deep
@@ -214,7 +214,7 @@ jobs:
 | --- | --- | --- |
 | `path` | `.` | Dataset directory, `data.yaml` or COCO `.json`, relative to the repository root. |
 | `args` | | More flags for `labelint lint`, separated by spaces: `--deep -D --allow missing-label`. |
-| `version` | `latest` | The labelint release to use, such as `0.3.0`. |
+| `version` | `latest` | The labelint release to run, such as `0.4.0`. Set it to keep the binary fixed when a new release comes out. |
 
 The action works on Linux (x86_64 and ARM64), macOS (Apple silicon) and
 Windows (x86_64) runners. GitHub shows at most 10 errors and 10 warnings of a
