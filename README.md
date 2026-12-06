@@ -52,8 +52,11 @@ Checked 128 images and 929 boxes (yolo) in 0.07s: 2 errors, 5 warnings, 1 note
 ```
 
 That is real output on Ultralytics' own `coco128` sample. Two of its label
-files have no image, and two images have no labels. The two files have the same
-count (128 each), so a quick `ls | wc -l` does not show it.
+files have no image, and two images have no labels. Ultralytics keeps them on
+purpose to test its loader, but both folders hold 128 files, so a quick
+`ls | wc -l` does not show it: two users reported them as a bug after finding
+them by hand ([#5342](https://github.com/ultralytics/ultralytics/issues/5342),
+[#21615](https://github.com/ultralytics/ultralytics/issues/21615)).
 
 ## Why
 
