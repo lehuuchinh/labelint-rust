@@ -6,6 +6,19 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- `--deep` judges near-duplicates pair by pair. It used to join chains of
+  similar images (consecutive video frames, neighbouring scan slices) into one
+  group and report every member against the first, at distances far above
+  `--hash-distance`.
+- `--deep` no longer reports different images with large flat areas as
+  duplicates. On a brain-MRI dataset, scans of different patients shared a
+  64-bit hash because their black backgrounds agree; such pairs must now also
+  match on a 256-bit hash. On Ultralytics' `brain-tumor` dataset this removes
+  all 105 false `split-leakage` errors; the leaks found in `african-wildlife`,
+  `signature` and `medical-pills` are unchanged.
+
 ## [0.1.1] - 2026-12-05
 
 ### Fixed
