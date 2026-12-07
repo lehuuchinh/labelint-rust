@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 use serde::Serialize;
 
 use crate::model::{Dataset, Format};
+use crate::rules::Rule;
 
 /// Summary statistics of a dataset.
 #[derive(Debug, Clone, Serialize)]
@@ -19,6 +20,8 @@ pub struct Stats {
     pub background_images: usize,
     /// Images whose file is missing.
     pub missing_images: usize,
+    /// YOLO label files that have no corresponding image.
+    pub labels_without_image: usize,
     /// Per-split counts.
     pub splits: Vec<SplitStats>,
     /// Per-class counts; ids used but not defined come last.
@@ -183,6 +186,11 @@ pub fn compute(ds: &Dataset) -> Stats {
         annotations: per_image.iter().sum(),
         background_images: per_image.iter().filter(|&&n| n == 0).count(),
         missing_images: ds.items.iter().filter(|i| !i.image_exists).count(),
+        labels_without_image: ds
+            .issues
+            .iter()
+            .filter(|issue| issue.rule == Rule::MissingImage && issue.item.is_none())
+            .count(),
         splits,
         classes,
         boxes_per_image: distribution(&mut per_image),

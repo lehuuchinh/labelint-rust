@@ -913,6 +913,28 @@ fn stats_and_rules_commands() {
         "{stdout}"
     );
 
+    assert_eq!(v["labels_without_image"], 0);
+    assert!(!stdout.contains("label files without images"));
+
+    dir.write("labels/train/stray.txt", "0 0.5 0.5 0.2 0.2\n");
+    let (code, stdout, _) = labelint(&["stats", s(dir.path())]);
+    assert_eq!(code, 0);
+    assert!(
+        stdout
+            .lines()
+            .any(|line| line == "label files without images: 1")
+    );
+
+    let (code, stdout, _) = labelint(&["stats", s(dir.path()), "--output", "json"]);
+    assert_eq!(code, 0);
+    let v: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(v["schema"], 1);
+    assert_eq!(v["labelint"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(v["labels_without_image"], 1);
+    assert_eq!(v["missing_images"], 0);
+    assert_eq!(v["images"], 4);
+    assert_eq!(v["annotations"], 8);
+
     let (code, stdout, _) = labelint(&["rules"]);
     assert_eq!(code, 0);
     assert_eq!(stdout.lines().count(), 26);

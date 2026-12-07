@@ -624,7 +624,21 @@ fn stats(args: StatsArgs, p: &Palette) -> Result<ExitCode> {
     let s = labelint::stats::compute(&ds);
     let mut out = open_output(args.output_file.as_deref())?;
     if args.output == StatsOutput::Json {
-        serde_json::to_writer_pretty(&mut out, &s)?;
+        #[derive(serde::Serialize)]
+        struct StatsReport<'a> {
+            schema: u32,
+            labelint: &'static str,
+            #[serde(flatten)]
+            stats: &'a labelint::stats::Stats,
+        }
+        serde_json::to_writer_pretty(
+            &mut out,
+            &StatsReport {
+                schema: labelint::report::JSON_SCHEMA,
+                labelint: env!("CARGO_PKG_VERSION"),
+                stats: &s,
+            },
+        )?;
         writeln!(out)?;
         out.flush()?;
         return Ok(ExitCode::SUCCESS);
@@ -643,6 +657,13 @@ fn stats(args: StatsArgs, p: &Palette) -> Result<ExitCode> {
             out,
             "missing image files: {}",
             group_digits(s.missing_images)
+        )?;
+    }
+    if s.labels_without_image > 0 {
+        writeln!(
+            out,
+            "label files without images: {}",
+            group_digits(s.labels_without_image)
         )?;
     }
     writeln!(out, "\n{bold}Splits{bold:#}")?;

@@ -81,6 +81,15 @@ raises `schema` and is listed in the changelog. Rule codes never change.
 Paths are written as given on the command line, with forward slashes. Optional
 fields are left out, not set to `null`, when they do not apply.
 
+## `labelint stats --output json`
+
+The stats report includes `schema` (currently 1) and `labelint` (the CLI version).
+The statistics remain top-level fields. `missing_images` counts dataset items
+whose image files are missing. `labels_without_image` counts orphan YOLO label
+files, which do not create dataset items. It is 0 on clean datasets and formats
+that do not report orphan labels. The text report shows this separate count
+only when it is greater than 0.
+
 ## `labelint fix --output json`
 
 `fix` writes the changes it plans, or made with `--write`, in the same way:
