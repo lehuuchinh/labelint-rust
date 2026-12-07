@@ -712,6 +712,26 @@ fn baseline_hides_known_issues_and_fails_on_new_ones() {
     );
     let (_, report) = json_lint(&[s(dir.path())]);
     assert_eq!(rules_of(&report), ["duplicate-box"]);
+    // The JSON summary says which settings and baseline were used.
+    assert_eq!(report["schema"], 1);
+    let summary = &report["summary"];
+    assert!(
+        summary["settings"]
+            .as_str()
+            .unwrap()
+            .ends_with("labelint.toml"),
+        "{summary:#}"
+    );
+    assert_eq!(summary["baseline"]["hidden"], 2);
+    assert_eq!(summary["baseline"]["gone"], 1);
+    // And each issue names its image.
+    assert!(
+        report["issues"][0]["image"]
+            .as_str()
+            .unwrap()
+            .ends_with("images/train/img2.png"),
+        "{report:#}"
+    );
 }
 
 #[test]

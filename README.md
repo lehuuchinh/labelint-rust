@@ -144,7 +144,8 @@ labelint rules                           # every rule with its severity
 
 `lint` exits with status **0** when there are no errors, **1** when there are
 errors (or warnings, with `-D`/`--deny-warnings`), and **2** when the dataset
-cannot be read.
+cannot be read. The JSON report has a stable, versioned format, described in
+[docs/json-report.md](docs/json-report.md).
 
 `convert` writes YOLO or COCO from any of the three formats. Boxes,
 segmentation polygons and keypoints carry over, clipped to the image. A YOLO

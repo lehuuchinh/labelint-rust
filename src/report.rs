@@ -27,6 +27,23 @@ pub struct Summary {
     pub notes: usize,
     /// Wall time in milliseconds.
     pub elapsed_ms: u128,
+    /// The settings file used, if any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub settings: Option<String>,
+    /// What the baseline hid, if one was used.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub baseline: Option<BaselineSummary>,
+}
+
+/// What a baseline did to a report.
+#[derive(Debug, Clone, Serialize)]
+pub struct BaselineSummary {
+    /// The baseline file.
+    pub file: String,
+    /// Known issues that were hidden.
+    pub hidden: usize,
+    /// Baseline entries that were not found again.
+    pub gone: usize,
 }
 
 impl Summary {
@@ -41,6 +58,8 @@ impl Summary {
             warnings: count(Severity::Warning),
             notes: count(Severity::Note),
             elapsed_ms: elapsed.as_millis(),
+            settings: None,
+            baseline: None,
         }
     }
 }
@@ -252,17 +271,58 @@ pub fn write_text(
 
 #[derive(Serialize)]
 struct JsonReport<'a> {
+    schema: u32,
     labelint: &'static str,
     summary: &'a Summary,
-    issues: &'a [Issue],
+    issues: Vec<JsonIssue<'a>>,
 }
 
-/// Machine-readable report.
-pub fn write_json(w: &mut dyn Write, issues: &[Issue], summary: &Summary) -> io::Result<()> {
+/// An issue as written in the JSON report: its own fields, plus the image it
+/// is about when the check knows it.
+#[derive(Serialize)]
+struct JsonIssue<'a> {
+    #[serde(flatten)]
+    issue: &'a Issue,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    split: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    image: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    annotation: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    other_image: Option<String>,
+}
+
+/// The version of the JSON report format. Within a version, fields are only
+/// added; see `docs/json-report.md`.
+pub const JSON_SCHEMA: u32 = 1;
+
+/// Machine-readable report. `ds` is the dataset the issues are about; it
+/// gives the image of each issue.
+pub fn write_json(
+    w: &mut dyn Write,
+    ds: &Dataset,
+    issues: &[Issue],
+    summary: &Summary,
+) -> io::Result<()> {
+    let item = |i: Option<usize>| i.and_then(|i| ds.items.get(i));
     let report = JsonReport {
+        schema: JSON_SCHEMA,
         labelint: env!("CARGO_PKG_VERSION"),
         summary,
-        issues,
+        issues: issues
+            .iter()
+            .map(|issue| {
+                let it = item(issue.item);
+                JsonIssue {
+                    issue,
+                    split: it.map(|i| i.split.as_str()).filter(|s| !s.is_empty()),
+                    image: it.map(|i| i.image_display()),
+                    annotation: issue.annotation,
+                    other_image: item(issue.other).map(|i| i.image_display()),
+                }
+            })
+            .collect(),
     };
     serde_json::to_writer_pretty(&mut *w, &report)?;
     writeln!(w)
@@ -328,6 +388,8 @@ mod tests {
             warnings: 2,
             notes: 0,
             elapsed_ms: 5,
+            settings: None,
+            baseline: None,
         }
     }
 
@@ -365,12 +427,26 @@ mod tests {
 
     #[test]
     fn json_report_has_rule_codes() {
-        let issues = vec![Issue::new(Rule::MissingLabel, "m").file("x.jpg")];
+        let mut ds = Dataset::new(Format::Yolo, ".");
+        ds.items.push(crate::model::Item {
+            split: "val".into(),
+            image_path: "images/val/x.jpg".into(),
+            ..Default::default()
+        });
+        let issues = vec![
+            Issue::new(Rule::MissingLabel, "m").file("x.jpg").on(0),
+            Issue::new(Rule::UnusedClass, "u"),
+        ];
         let mut out = Vec::new();
-        write_json(&mut out, &issues, &summary()).unwrap();
+        write_json(&mut out, &ds, &issues, &summary()).unwrap();
         let v: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(v["schema"], 1);
         assert_eq!(v["issues"][0]["rule"], "missing-label");
         assert_eq!(v["issues"][0]["severity"], "warning");
+        assert_eq!(v["issues"][0]["split"], "val");
+        assert_eq!(v["issues"][0]["image"], "images/val/x.jpg");
+        assert!(v["issues"][1].get("image").is_none());
         assert_eq!(v["summary"]["images"], 1200);
+        assert!(v["summary"].get("baseline").is_none());
     }
 }

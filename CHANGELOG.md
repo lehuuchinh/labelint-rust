@@ -13,6 +13,12 @@ All notable changes to this project are documented here. The format follows
   `lint` (`[lint]`), per-rule severity or `off` (`[severity]`), and issues to
   drop by file glob (`[[ignore]]`). Flags still win. `--config FILE` reads
   another file and `--no-config` none; the text report names the file used.
+- The JSON report has a version, `"schema": 1`, and a documented format
+  ([docs/json-report.md](docs/json-report.md)): within a version, fields are
+  only added. Each issue now also gives its `split`, `image`, `annotation`
+  (the object's index in the image) and, for duplicates and leaks,
+  `other_image`. The summary names the `settings` file and what the
+  `baseline` hid.
 - Baselines: `lint --write-baseline FILE` records the issues found, and
   `lint --baseline FILE` (or `baseline` in `[lint]`) hides them, so CI fails
   on new problems only. Issues match on rule, file and message, not line, and
@@ -33,6 +39,11 @@ All notable changes to this project are documented here. The format follows
   signature, medical-pills; Hugging Face cppe-5) and where it was reported.
 - `LoadOptions::geometry` keeps polygon and keypoint coordinates in
   `Annotation::geometry`. It is off by default, so `lint` uses no more memory.
+
+### Changed
+
+- Library: `report::write_json` takes the dataset, to name each issue's image,
+  and `Summary` has `settings` and `baseline`.
 
 ### Fixed
 

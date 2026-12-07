@@ -420,7 +420,13 @@ fn lint(args: LintArgs, p: &Palette) -> Result<ExitCode> {
         None => None,
     };
 
-    let summary = Summary::new(&ds, &issues, start.elapsed());
+    let mut summary = Summary::new(&ds, &issues, start.elapsed());
+    summary.settings = config.as_ref().map(|c| shown(&c.path));
+    summary.baseline = filtered.as_ref().map(|(path, f)| report::BaselineSummary {
+        file: shown(path),
+        hidden: f.hidden,
+        gone: f.gone,
+    });
     let mut out = open_output(args.output_file.as_deref())?;
     match args.output {
         Output::Text => {
@@ -454,7 +460,7 @@ fn lint(args: LintArgs, p: &Palette) -> Result<ExitCode> {
                 )?;
             }
         }
-        Output::Json => report::write_json(&mut out, &issues, &summary)?,
+        Output::Json => report::write_json(&mut out, &ds, &issues, &summary)?,
         Output::Github => report::write_github(&mut out, &issues, &summary)?,
         Output::Html => {
             let html = labelint::html::HtmlOptions { max_per_rule, deep };
