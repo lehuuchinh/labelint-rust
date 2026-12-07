@@ -6,6 +6,28 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `convert` keeps segmentation polygons and keypoints (#20). YOLO segment and
+  pose lines become COCO `segmentation` (with the polygon's area) and
+  `keypoints`/`num_keypoints`, with keypoint names on the category, and back.
+  Polygons are clipped to the image edge, not just their box. Since a YOLO
+  dataset holds one kind of line, the YOLO output is a pose dataset when any
+  object has keypoints (with `kpt_shape`, and `flip_idx` when COCO keypoint
+  names have `left` and `right` in them) and a segmentation dataset when any
+  object has a polygon. There, boxes become rectangles and COCO polygons in
+  several parts are joined into one along zero-width seams. On carparts-seg,
+  YOLO to COCO and back changes no coordinate by more than 1e-5.
+- `LoadOptions::geometry` keeps polygon and keypoint coordinates in
+  `Annotation::geometry`. It is off by default, so `lint` uses no more memory.
+
+### Fixed
+
+- COCO boxes written by `convert` could end 0.01 px past the image edge,
+  because the corner and the size were rounded separately.
+- A COCO polygon with an odd number of values could crash labelint when its
+  first points were the corners of the box.
+
 ## [0.4.0] - 2026-12-07
 
 ### Added

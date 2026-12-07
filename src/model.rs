@@ -148,16 +148,33 @@ pub struct Annotation {
     pub space: Space,
     /// COCO `iscrowd` flag.
     pub crowd: bool,
-    /// What the object was drawn as. Only its box is kept.
+    /// What the object was drawn as.
     pub shape: Shape,
+    /// The polygon or keypoints, in the space of `bbox`. Loaded only when
+    /// [`LoadOptions::geometry`](crate::LoadOptions::geometry) is set, since
+    /// the checks need only the box.
+    #[serde(skip)]
+    pub geometry: Option<Box<Geometry>>,
     /// 1-based line in the label file (YOLO).
     pub line: Option<usize>,
     /// Annotation id (COCO) or object index (VOC).
     pub source_id: Option<i64>,
 }
 
-/// What an annotation was drawn as in its source file. labelint keeps only the
-/// box ([`Annotation::bbox`]); for a polygon, that is its bounding box.
+/// The points of a polygon or pose annotation, in the space of its box.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Geometry {
+    /// Polygon rings, each a flat `x y x y ...` list. A YOLO segment line
+    /// gives one ring; a COCO `segmentation` can give several.
+    pub polygons: Vec<Vec<f64>>,
+    /// Keypoints as `[x, y, visibility]`. Visibility is 0 for a point that is
+    /// not labelled, 1 for a labelled but hidden one and 2 for a visible one.
+    /// A YOLO pose file with two values per point gives 2, or 0 for `0 0`.
+    pub keypoints: Vec<[f64; 3]>,
+}
+
+/// What an annotation was drawn as in its source file. Checks use its box
+/// ([`Annotation::bbox`]); for a polygon, that is its bounding box.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Shape {
@@ -243,6 +260,10 @@ pub struct Dataset {
     pub classes_known: bool,
     /// YOLO pose datasets: keypoints per object and values per keypoint.
     pub kpt_shape: Option<(usize, usize)>,
+    /// Keypoint names, from the COCO category that has them.
+    pub kpt_names: Vec<String>,
+    /// Keypoint connections as 1-based index pairs (COCO `skeleton`).
+    pub kpt_skeleton: Vec<[i64; 2]>,
     /// All images.
     pub items: Vec<Item>,
     /// Problems found while loading.
@@ -258,6 +279,8 @@ impl Dataset {
             classes: Vec::new(),
             classes_known: false,
             kpt_shape: None,
+            kpt_names: Vec::new(),
+            kpt_skeleton: Vec::new(),
             items: Vec::new(),
             issues: Vec::new(),
         }

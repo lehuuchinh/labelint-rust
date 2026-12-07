@@ -140,6 +140,15 @@ labelint rules                           # every rule with its severity
 errors (or warnings, with `-D`/`--deny-warnings`), and **2** when the dataset
 cannot be read.
 
+`convert` writes YOLO or COCO from any of the three formats. Boxes,
+segmentation polygons and keypoints carry over, clipped to the image. A YOLO
+dataset holds one kind of line, so the output is a pose dataset when any object
+has keypoints and a segmentation dataset when any object has a polygon. In a
+segmentation dataset, boxes become rectangles and a polygon in several parts is
+joined into one. From COCO keypoint names with `left` and `right` in them,
+`convert` also writes the `flip_idx` Ultralytics needs to flip pose images.
+The summary says what was changed.
+
 ### Review in a browser
 
 `labelint lint data.yaml --deep -o html --output-file report.html` writes a

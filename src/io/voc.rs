@@ -265,6 +265,7 @@ fn load_xml(
             space: Space::Pixel,
             crowd: false,
             shape: Shape::Box,
+            geometry: None,
             line: Some(line),
             source_id: Some(k as i64 + 1),
         });

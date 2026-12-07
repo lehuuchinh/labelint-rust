@@ -10,7 +10,9 @@ use serde_json::Value;
 
 use super::{LoadOptions, files_with_extension, parent_dir, parent_of_dir, read_class_names};
 use crate::error::{Error, Result};
-use crate::model::{Annotation, BBox, Class, Dataset, Format, Item, Shape, Space, display_path};
+use crate::model::{
+    Annotation, BBox, Class, Dataset, Format, Geometry, Item, Shape, Space, display_path,
+};
 use crate::rules::{Issue, Rule};
 
 #[derive(Deserialize)]
@@ -46,6 +48,8 @@ struct CocoAnnotation {
 struct CocoCategory {
     id: i64,
     name: String,
+    keypoints: Option<Value>,
+    skeleton: Option<Value>,
 }
 
 /// COCO ids are integers, but some exporters write strings.
@@ -186,6 +190,31 @@ fn load_file(
     let split = split_name(file);
 
     for c in coco.categories {
+        if ds.kpt_names.is_empty()
+            && let Some(names) = c.keypoints.as_ref().and_then(Value::as_array)
+        {
+            ds.kpt_names = names
+                .iter()
+                .map(|n| match n {
+                    Value::String(s) => s.clone(),
+                    other => other.to_string(),
+                })
+                .collect();
+            ds.kpt_skeleton = c
+                .skeleton
+                .as_ref()
+                .and_then(Value::as_array)
+                .map(|pairs| {
+                    pairs
+                        .iter()
+                        .filter_map(|p| match p.as_array()?.as_slice() {
+                            [a, b] => Some([a.as_i64()?, b.as_i64()?]),
+                            _ => None,
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+        }
         categories.entry(c.id).or_insert(c.name);
     }
 
@@ -298,12 +327,18 @@ fn load_file(
             _ => false,
         };
         let shape = coco_shape(&ann, &bbox, crowd);
+        let geometry = if opts.geometry {
+            coco_geometry(&ann, shape, crowd).map(Box::new)
+        } else {
+            None
+        };
         ds.items[idx].annotations.push(Annotation {
             class_id,
             bbox,
             space: Space::Pixel,
             crowd,
             shape,
+            geometry,
             line: None,
             source_id: ann.id.as_ref().and_then(CocoId::as_i64),
         });
@@ -316,26 +351,10 @@ fn load_file(
 /// exporters write the box's four corners as the segmentation of a box
 /// dataset; that counts as a box.
 fn coco_shape(ann: &CocoAnnotation, bbox: &BBox, crowd: bool) -> Shape {
-    let labelled = |v: &Value| {
-        v.as_array().is_some_and(|k| {
-            k.chunks(3).any(|p| {
-                p.get(2)
-                    .and_then(Value::as_f64)
-                    .is_some_and(|vis| vis > 0.0)
-            })
-        })
-    };
-    if ann.keypoints.as_ref().is_some_and(labelled) {
+    if keypoint_triples(ann).is_some_and(|k| k.iter().any(|p| p[2] > 0.0)) {
         return Shape::Keypoints;
     }
-    let rings: Vec<Vec<f64>> = match ann.segmentation.as_ref().and_then(Value::as_array) {
-        Some(rings) if !crowd => rings
-            .iter()
-            .filter_map(|r| r.as_array()?.iter().map(Value::as_f64).collect())
-            .filter(|r: &Vec<f64>| r.len() >= 6)
-            .collect(),
-        _ => Vec::new(),
-    };
+    let rings = polygon_rings(ann, crowd);
     let near = |v: f64, a: f64, b: f64| (v - a).abs() <= 1.0 || (v - b).abs() <= 1.0;
     let box_outline = |r: &Vec<f64>| {
         r.len() <= 8
@@ -347,6 +366,51 @@ fn coco_shape(ann: &CocoAnnotation, bbox: &BBox, crowd: bool) -> Shape {
         [only] if box_outline(only) => Shape::Box,
         _ => Shape::Polygon,
     }
+}
+
+/// The polygon rings of a `segmentation` with at least three points each.
+/// Crowd regions are RLE masks, and an RLE `segmentation` has no rings.
+fn polygon_rings(ann: &CocoAnnotation, crowd: bool) -> Vec<Vec<f64>> {
+    match ann.segmentation.as_ref().and_then(Value::as_array) {
+        Some(rings) if !crowd => rings
+            .iter()
+            .filter_map(|r| r.as_array()?.iter().map(Value::as_f64).collect())
+            .filter(|r: &Vec<f64>| r.len() >= 6 && r.len().is_multiple_of(2))
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// `keypoints` as `[x, y, visibility]` triples, when it is a list of numbers
+/// whose length is a multiple of 3.
+fn keypoint_triples(ann: &CocoAnnotation) -> Option<Vec<[f64; 3]>> {
+    let values: Vec<f64> = ann
+        .keypoints
+        .as_ref()?
+        .as_array()?
+        .iter()
+        .map(Value::as_f64)
+        .collect::<Option<_>>()?;
+    if values.is_empty() || !values.len().is_multiple_of(3) {
+        return None;
+    }
+    Some(values.chunks(3).map(|p| [p[0], p[1], p[2]]).collect())
+}
+
+/// The polygon and keypoints of an annotation, if it has any. A person whose
+/// keypoints are all unlabelled keeps them, so that a pose dataset converts
+/// with every object.
+fn coco_geometry(ann: &CocoAnnotation, shape: Shape, crowd: bool) -> Option<Geometry> {
+    let polygons = if shape == Shape::Box {
+        Vec::new()
+    } else {
+        polygon_rings(ann, crowd)
+    };
+    let keypoints = keypoint_triples(ann).unwrap_or_default();
+    (!polygons.is_empty() || !keypoints.is_empty()).then_some(Geometry {
+        polygons,
+        keypoints,
+    })
 }
 
 fn parse_bbox(v: Option<&Value>) -> Option<BBox> {
@@ -458,5 +522,37 @@ mod tests {
             shape_of(r#", "keypoints": [0, 0, 0, 0, 0, 0]"#, false),
             Shape::Box
         );
+        // A ring with an odd number of values is not a polygon (and used to
+        // panic when its first points were the box corners).
+        let odd = r#", "segmentation": [[10, 20, 40, 20, 40, 60, 10]]"#;
+        assert_eq!(shape_of(odd, false), Shape::Box);
+    }
+
+    fn geometry_of(extra: &str) -> Option<Geometry> {
+        let json =
+            format!(r#"{{"image_id": 1, "category_id": 1, "bbox": [10, 20, 30, 40]{extra}}}"#);
+        let ann: CocoAnnotation = serde_json::from_str(&json).unwrap();
+        let shape = coco_shape(&ann, &BBox::from_xywh(10.0, 20.0, 30.0, 40.0), false);
+        coco_geometry(&ann, shape, false)
+    }
+
+    #[test]
+    fn keeps_every_ring_and_keypoint() {
+        let two = r#", "segmentation": [[10, 20, 20, 20, 15, 30], [30, 40, 40, 40, 35, 60]]"#;
+        let g = geometry_of(two).unwrap();
+        assert_eq!(g.polygons.len(), 2);
+        assert_eq!(g.polygons[1], vec![30.0, 40.0, 40.0, 40.0, 35.0, 60.0]);
+        assert!(g.keypoints.is_empty());
+
+        let pose =
+            r#", "keypoints": [15, 25, 2, 0, 0, 0], "segmentation": [[10, 20, 40, 30, 25, 60]]"#;
+        let g = geometry_of(pose).unwrap();
+        assert_eq!(g.keypoints, vec![[15.0, 25.0, 2.0], [0.0, 0.0, 0.0]]);
+        assert_eq!(g.polygons.len(), 1);
+
+        // A box, and the box's own outline, have no geometry.
+        assert_eq!(geometry_of(""), None);
+        let outline = r#", "segmentation": [[10, 20, 40, 20, 40, 60, 10, 60]]"#;
+        assert_eq!(geometry_of(outline), None);
     }
 }

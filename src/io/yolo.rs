@@ -16,7 +16,7 @@ use super::{LoadOptions, extension, parent_dir, read_class_names};
 use crate::error::{Error, Result};
 use crate::fsutil::walk_files;
 use crate::model::{
-    Annotation, BBox, Class, Dataset, Format, Item, Shape, Space, display_path, is_image,
+    Annotation, BBox, Class, Dataset, Format, Geometry, Item, Shape, Space, display_path, is_image,
 };
 use crate::rules::{Issue, Rule};
 
@@ -128,7 +128,7 @@ fn load_yaml(yaml_path: &Path, opts: &LoadOptions) -> Result<Dataset> {
                 continue;
             }
             let before = ds.items.len();
-            add_source(&mut ds, key, &source, Some(&yaml_disp))?;
+            add_source(&mut ds, opts.geometry, key, &source, Some(&yaml_disp))?;
             seen.insert(id, (key, ds.items.len() - before));
         }
     }
@@ -161,18 +161,18 @@ fn load_dir(dir: &Path, opts: &LoadOptions) -> Result<Dataset> {
         }
         subdirs.sort();
         if subdirs.is_empty() || direct_images {
-            add_source(&mut ds, "", &images_dir, None)?;
+            add_source(&mut ds, opts.geometry, "", &images_dir, None)?;
         } else {
             for sub in subdirs {
                 let name = sub
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default();
-                add_source(&mut ds, &name, &sub, None)?;
+                add_source(&mut ds, opts.geometry, &name, &sub, None)?;
             }
         }
     } else {
-        add_source(&mut ds, "", dir, None)?;
+        add_source(&mut ds, opts.geometry, "", dir, None)?;
     }
 
     let class_file = opts.classes_file.clone().or_else(|| {
@@ -301,18 +301,27 @@ fn resolve_split_path(root: &Path, entry: &str) -> PathBuf {
 }
 
 /// Adds all images of one split source (a directory or a `.txt` list).
-fn add_source(ds: &mut Dataset, split: &str, source: &Path, yaml: Option<&str>) -> Result<()> {
+fn add_source(
+    ds: &mut Dataset,
+    geometry: bool,
+    split: &str,
+    source: &Path,
+    yaml: Option<&str>,
+) -> Result<()> {
+    let fmt = LineFormat {
+        kpt_shape: ds.kpt_shape,
+        geometry,
+    };
     if source.is_dir() {
         let images: Vec<PathBuf> = walk_files(source)
             .into_iter()
             .filter(|p| is_image(p))
             .collect();
-        let kpt = ds.kpt_shape;
         let loaded: Vec<(Item, Vec<Issue>)> = images
             .into_par_iter()
             .map(|image| {
                 let rel = image.strip_prefix(source).unwrap_or(&image).to_path_buf();
-                load_item(split, &rel, image, true, kpt)
+                load_item(split, &rel, image, true, fmt)
             })
             .collect();
         let mut labels = HashSet::new();
@@ -332,7 +341,7 @@ fn add_source(ds: &mut Dataset, split: &str, source: &Path, yaml: Option<&str>) 
             .map(str::trim)
             .filter(|l| !l.is_empty())
             .collect();
-        let (root, kpt) = (&ds.root, ds.kpt_shape);
+        let root = &ds.root;
         let loaded: Vec<(Item, Vec<Issue>)> = lines
             .into_par_iter()
             .map(|line| {
@@ -342,7 +351,7 @@ fn add_source(ds: &mut Dataset, split: &str, source: &Path, yaml: Option<&str>) 
                     .map(Path::to_path_buf)
                     .unwrap_or_else(|_| PathBuf::from(image.file_name().unwrap_or_default()));
                 let exists = image.is_file();
-                load_item(split, &rel, image, exists, kpt)
+                load_item(split, &rel, image, exists, fmt)
             })
             .collect();
         for (item, issues) in loaded {
@@ -381,13 +390,22 @@ fn resolve_list_entry(root: &Path, list_dir: &Path, line: &str) -> PathBuf {
     }
 }
 
+/// How to read the lines of a label file.
+#[derive(Debug, Clone, Copy, Default)]
+struct LineFormat {
+    /// `kpt_shape` from data.yaml: pose lines are expected.
+    kpt_shape: Option<(usize, usize)>,
+    /// Keep polygon and keypoint coordinates.
+    geometry: bool,
+}
+
 /// Builds the item of one image and parses its label file, if any.
 fn load_item(
     split: &str,
     rel: &Path,
     image: PathBuf,
     image_exists: bool,
-    kpt_shape: Option<(usize, usize)>,
+    fmt: LineFormat,
 ) -> (Item, Vec<Issue>) {
     let label = img2label(&image);
     let mut item = Item {
@@ -400,7 +418,7 @@ fn load_item(
     let mut issues = Vec::new();
     match fs::read(&label) {
         Ok(bytes) => {
-            parse_label_bytes(&mut item, &label, bytes, kpt_shape, &mut issues);
+            parse_label_bytes(&mut item, &label, bytes, fmt, &mut issues);
             item.label_path = Some(label);
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => item.label_missing = true,
@@ -442,7 +460,7 @@ fn parse_label_bytes(
     item: &mut Item,
     label: &Path,
     bytes: Vec<u8>,
-    kpt_shape: Option<(usize, usize)>,
+    fmt: LineFormat,
     issues: &mut Vec<Issue>,
 ) {
     let disp = display_path(label);
@@ -474,7 +492,7 @@ fn parse_label_bytes(
             continue;
         }
         objects += 1;
-        match parse_line(t, kpt_shape) {
+        match parse_line(t, fmt.kpt_shape) {
             Ok(parsed) => {
                 match parsed.shape {
                     Shape::Box => {
@@ -497,6 +515,7 @@ fn parse_label_bytes(
                     space: Space::Normalized,
                     crowd: false,
                     shape: parsed.shape,
+                    geometry: parsed.geometry.filter(|_| fmt.geometry).map(Box::new),
                     line: Some(line_no),
                     source_id: None,
                 });
@@ -545,6 +564,8 @@ pub struct ParsedLine {
     pub bbox: BBox,
     /// Whether the line is a box, a polygon or a pose line.
     pub shape: Shape,
+    /// The polygon or keypoints (normalized), for polygon and pose lines.
+    pub geometry: Option<Geometry>,
     /// Set when a coordinate lies outside the range Ultralytics accepts, so
     /// that it skips the whole image (see [`MIN_COORD`]).
     pub not_normalized: Option<String>,
@@ -621,6 +642,7 @@ pub fn parse_line(
     }
 
     let n = values.len();
+    let mut geometry = None;
     // What lies outside the accepted range, checked the way Ultralytics does.
     let (bbox, shape, outside) = match kpt_shape {
         Some((k, d)) => {
@@ -630,10 +652,26 @@ pub fn parse_line(
                     "expected {expected} values after the class id (box + {k}x{d} keypoints), found {n}"
                 ));
             }
+            let outside = pose_out_of_range(&values, d);
+            let keypoints = values[4..]
+                .chunks(d)
+                .map(|p| {
+                    let visibility = match p.get(2) {
+                        Some(&v) => v,
+                        None if p[0] == 0.0 && p[1] == 0.0 => 0.0,
+                        None => 2.0,
+                    };
+                    [p[0], p[1], visibility]
+                })
+                .collect();
+            geometry = Some(Geometry {
+                polygons: Vec::new(),
+                keypoints,
+            });
             (
                 BBox::from_cxcywh(values[0], values[1], values[2], values[3]),
                 Shape::Keypoints,
-                pose_out_of_range(&values, d),
+                outside,
             )
         }
         None if n == 4 => (
@@ -656,6 +694,10 @@ pub fn parse_line(
             let (cx, cy) = ((bbox.x0 + bbox.x1) / 2.0, (bbox.y0 + bbox.y1) / 2.0);
             let outside = box_out_of_range(cx, cy, bbox.width(), bbox.height())
                 .map(|(name, v)| format!("the box around this polygon has {name} {v}, which"));
+            geometry = Some(Geometry {
+                polygons: vec![std::mem::take(&mut values)],
+                keypoints: Vec::new(),
+            });
             (bbox, Shape::Polygon, outside)
         }
         None => {
@@ -684,6 +726,7 @@ pub fn parse_line(
         class_id,
         bbox,
         shape,
+        geometry,
         not_normalized,
     })
 }
@@ -866,7 +909,13 @@ mod tests {
         let mut item = Item::default();
         let mut issues = Vec::new();
         let bytes = "\u{feff}0 0.5 0.5 0.2 0.2\n0 2.0 0.5 0.2 0.2\n".into();
-        parse_label_bytes(&mut item, Path::new("a.txt"), bytes, None, &mut issues);
+        parse_label_bytes(
+            &mut item,
+            Path::new("a.txt"),
+            bytes,
+            LineFormat::default(),
+            &mut issues,
+        );
         assert_eq!(issues.len(), 2);
         assert_eq!(issues[0].rule, Rule::ParseError);
         assert_eq!(issues[0].line, Some(1));
@@ -886,7 +935,13 @@ mod tests {
 1 0.3 0.6 0.1 0.1
 "
         .into();
-        parse_label_bytes(&mut item, Path::new("mix.txt"), bytes, None, &mut issues);
+        parse_label_bytes(
+            &mut item,
+            Path::new("mix.txt"),
+            bytes,
+            LineFormat::default(),
+            &mut issues,
+        );
         assert_eq!(issues.len(), 1);
         assert_eq!(issues[0].rule, Rule::MixedLabelRows);
         assert!(
@@ -906,7 +961,10 @@ mod tests {
             &mut pose_item,
             Path::new("pose.txt"),
             pose_bytes,
-            Some((2, 3)),
+            LineFormat {
+                kpt_shape: Some((2, 3)),
+                geometry: false,
+            },
             &mut pose_issues,
         );
         assert!(pose_issues.is_empty());

@@ -1,9 +1,15 @@
 //! Writing datasets in another format.
 //!
-//! Only bounding boxes are converted; polygons and keypoints are dropped.
-//! Boxes are clipped to the image, and boxes that become empty are skipped.
+//! Boxes, segmentation polygons and keypoints are converted. Everything is
+//! clipped to the image, and objects that become empty are skipped.
+//!
+//! YOLO allows one kind of line per dataset, so the YOLO output is a pose
+//! dataset when any object has keypoints, a segmentation dataset when any
+//! object has a polygon, and a box dataset otherwise. A pose line has no room
+//! for a polygon, and a segmentation dataset writes boxes as rectangles; the
+//! [`ConvertReport`] counts both.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::{BufWriter, Write};
 use std::path::{Component, Path, PathBuf};
@@ -11,7 +17,7 @@ use std::path::{Component, Path, PathBuf};
 use serde::Serialize;
 
 use crate::error::{Error, Result};
-use crate::model::{Dataset, Format, Item, Shape};
+use crate::model::{Annotation, Dataset, Format, Geometry, Item, Shape, Space};
 
 /// The format to write.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,35 +46,34 @@ pub struct ConvertOptions {
 pub struct ConvertReport {
     /// Images written.
     pub images: usize,
-    /// Boxes written.
+    /// Objects written.
     pub annotations: usize,
     /// Images skipped because their file or size is unknown.
     pub skipped_images: usize,
-    /// Boxes skipped (crowd, undefined class, or empty after clipping).
+    /// Objects skipped (crowd for YOLO, undefined class, or empty after clipping).
     pub skipped_annotations: usize,
-    /// Boxes that were clipped to the image border.
+    /// Objects that were clipped to the image border.
     pub clipped: usize,
-    /// Polygons written as their bounding box (segmentation is not converted).
+    /// Polygons written as their bounding box, because the YOLO output is a
+    /// pose dataset, whose lines hold a box and keypoints only.
     pub polygons_reduced: usize,
-    /// Objects whose keypoints were dropped (keypoints are not converted).
-    pub keypoints_dropped: usize,
+    /// Boxes written as four-point polygons, because every line of a YOLO
+    /// segmentation dataset must be a polygon.
+    pub boxes_as_polygons: usize,
+    /// Polygons with several parts joined into one, because a YOLO line holds
+    /// one polygon.
+    pub polygons_joined: usize,
+    /// Labelled keypoints outside the image, written as not labelled.
+    pub keypoints_cleared: usize,
     /// Files created.
     pub files_written: usize,
 }
 
-impl ConvertReport {
-    /// Counts one written box, and what was lost if it was more than a box.
-    fn wrote(&mut self, shape: Shape) {
-        self.annotations += 1;
-        match shape {
-            Shape::Box => {}
-            Shape::Polygon => self.polygons_reduced += 1,
-            Shape::Keypoints => self.keypoints_dropped += 1,
-        }
-    }
-}
-
 /// Converts `ds` as described by `opts`.
+///
+/// Polygons and keypoints are written only if `ds` was loaded with
+/// [`LoadOptions::geometry`](crate::LoadOptions::geometry); otherwise every
+/// object is written as its box.
 pub fn convert(ds: &Dataset, opts: &ConvertOptions) -> Result<ConvertReport> {
     let out = &opts.out_dir;
     if out.exists() {
@@ -143,10 +148,224 @@ fn yolo_class_map(ds: &Dataset) -> HashMap<i64, i64> {
         .collect()
 }
 
+/// The polygon rings and keypoints of an annotation in pixels.
+fn pixel_geometry(ann: &Annotation, w: f64, h: f64) -> Option<Geometry> {
+    let g = ann.geometry.as_deref()?;
+    let (sx, sy) = match ann.space {
+        Space::Pixel => (1.0, 1.0),
+        Space::Normalized => (w, h),
+    };
+    Some(Geometry {
+        polygons: g
+            .polygons
+            .iter()
+            .map(|r| r.chunks(2).flat_map(|p| [p[0] * sx, p[1] * sy]).collect())
+            .collect(),
+        keypoints: g
+            .keypoints
+            .iter()
+            .map(|p| [p[0] * sx, p[1] * sy, p[2]])
+            .collect(),
+    })
+}
+
+/// Clips a polygon ring (`x y x y ...`) to `[0, w] x [0, h]`, one image edge
+/// at a time (Sutherland-Hodgman).
+fn clip_ring(ring: &[f64], w: f64, h: f64) -> Vec<f64> {
+    let inside = |p: &[f64]| (0.0..=w).contains(&p[0]) && (0.0..=h).contains(&p[1]);
+    if ring.chunks(2).all(inside) {
+        // Untouched, including a closing point that repeats the first one.
+        return ring.to_vec();
+    }
+    let mut pts: Vec<(f64, f64)> = ring.chunks(2).map(|p| (p[0], p[1])).collect();
+    for edge in 0..4 {
+        if pts.is_empty() {
+            break;
+        }
+        let inside = |p: (f64, f64)| match edge {
+            0 => p.0 >= 0.0,
+            1 => p.0 <= w,
+            2 => p.1 >= 0.0,
+            _ => p.1 <= h,
+        };
+        // Where the segment a-b crosses the edge; a and b are on either side.
+        let cross = |a: (f64, f64), b: (f64, f64)| {
+            if edge < 2 {
+                let x = if edge == 0 { 0.0 } else { w };
+                (x, a.1 + (x - a.0) / (b.0 - a.0) * (b.1 - a.1))
+            } else {
+                let y = if edge == 2 { 0.0 } else { h };
+                (a.0 + (y - a.1) / (b.1 - a.1) * (b.0 - a.0), y)
+            }
+        };
+        let mut out = Vec::with_capacity(pts.len() + 4);
+        for i in 0..pts.len() {
+            let cur = pts[i];
+            let prev = pts[(i + pts.len() - 1) % pts.len()];
+            match (inside(prev), inside(cur)) {
+                (true, true) => out.push(cur),
+                (true, false) => out.push(cross(prev, cur)),
+                (false, true) => {
+                    out.push(cross(prev, cur));
+                    out.push(cur);
+                }
+                (false, false) => {}
+            }
+        }
+        pts = out;
+    }
+    pts.dedup();
+    if pts.len() > 1 && pts.first() == pts.last() {
+        pts.pop();
+    }
+    pts.into_iter().flat_map(|(x, y)| [x, y]).collect()
+}
+
+/// Area of a polygon ring (shoelace formula).
+fn ring_area(ring: &[f64]) -> f64 {
+    let n = ring.len() / 2;
+    let mut twice = 0.0;
+    for i in 0..n {
+        let j = (i + 1) % n;
+        twice += ring[2 * i] * ring[2 * j + 1] - ring[2 * j] * ring[2 * i + 1];
+    }
+    twice.abs() / 2.0
+}
+
+/// Clips every ring to the image and keeps those that still have an area.
+/// Returns the rings and whether clipping changed any of them.
+fn clip_rings(rings: &[Vec<f64>], w: f64, h: f64) -> (Vec<Vec<f64>>, bool) {
+    let mut changed = false;
+    let mut kept = Vec::with_capacity(rings.len());
+    for ring in rings {
+        let clipped = clip_ring(ring, w, h);
+        if clipped != *ring {
+            changed = true;
+        }
+        if clipped.len() >= 6 && ring_area(&clipped) > 1e-9 {
+            kept.push(clipped);
+        }
+    }
+    (kept, changed)
+}
+
+/// Joins the parts of a polygon into one ring, since a YOLO line holds one
+/// polygon. The path goes from each part to the next through their closest
+/// vertices and comes back the same way, so the joins add no area.
+fn join_rings(rings: &[Vec<f64>]) -> Vec<f64> {
+    if rings.len() == 1 {
+        return rings[0].clone();
+    }
+    let parts: Vec<Vec<(f64, f64)>> = rings
+        .iter()
+        .map(|r| r.chunks(2).map(|p| (p[0], p[1])).collect())
+        .collect();
+    let n = parts.len();
+    // entry[i]: vertex of part i where the path arrives; exit[i]: where it
+    // leaves for part i + 1.
+    let mut entry = vec![0usize; n];
+    let mut exit = vec![0usize; n];
+    for i in 0..n - 1 {
+        let (a, b) = closest_vertices(&parts[i], &parts[i + 1]);
+        exit[i] = a;
+        entry[i + 1] = b;
+    }
+    entry[0] = exit[0];
+    exit[n - 1] = entry[n - 1];
+
+    let mut path: Vec<(f64, f64)> = Vec::new();
+    for (i, part) in parts.iter().enumerate() {
+        let m = part.len();
+        path.extend((0..=m).map(|j| part[(entry[i] + j) % m]));
+        if exit[i] != entry[i] {
+            path.push(part[exit[i]]);
+        }
+    }
+    for i in (0..n - 1).rev() {
+        path.push(parts[i][exit[i]]);
+        if exit[i] != entry[i] {
+            path.push(parts[i][entry[i]]);
+        }
+    }
+    path.dedup();
+    if path.len() > 1 && path.first() == path.last() {
+        path.pop();
+    }
+    path.into_iter().flat_map(|(x, y)| [x, y]).collect()
+}
+
+/// Indices of the closest pair of vertices of `a` and `b`.
+fn closest_vertices(a: &[(f64, f64)], b: &[(f64, f64)]) -> (usize, usize) {
+    let mut best = (0, 0, f64::INFINITY);
+    for (i, p) in a.iter().enumerate() {
+        for (j, q) in b.iter().enumerate() {
+            let d = (p.0 - q.0).powi(2) + (p.1 - q.1).powi(2);
+            if d < best.2 {
+                best = (i, j, d);
+            }
+        }
+    }
+    (best.0, best.1)
+}
+
+/// Keypoints in pixels, padded to `k` with unlabelled points. A labelled
+/// point outside the image becomes unlabelled, and is counted.
+fn keypoints_in_image(
+    geometry: Option<&Geometry>,
+    k: usize,
+    w: f64,
+    h: f64,
+    report: &mut ConvertReport,
+) -> Vec<[f64; 3]> {
+    let mut points: Vec<[f64; 3]> = geometry.map(|g| g.keypoints.clone()).unwrap_or_default();
+    points.resize(k.max(points.len()), [0.0; 3]);
+    for p in &mut points {
+        if p[2] <= 0.0 {
+            *p = [0.0; 3];
+        } else if !(0.0..=w).contains(&p[0]) || !(0.0..=h).contains(&p[1]) {
+            report.keypoints_cleared += 1;
+            *p = [0.0; 3];
+        }
+    }
+    points
+}
+
+/// The kind of line a YOLO dataset is written with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum YoloKind {
+    Boxes,
+    Segments,
+    /// Keypoints per object and values per keypoint.
+    Pose(usize, usize),
+}
+
+fn yolo_kind(ds: &Dataset) -> YoloKind {
+    let geometries = || {
+        ds.items
+            .iter()
+            .flat_map(|i| &i.annotations)
+            .filter_map(|a| a.geometry.as_deref())
+    };
+    let k = geometries().map(|g| g.keypoints.len()).max().unwrap_or(0);
+    if k > 0 {
+        let dims = match (ds.format, ds.kpt_shape) {
+            (Format::Yolo, Some((_, d))) => d,
+            _ => 3,
+        };
+        return YoloKind::Pose(k, dims);
+    }
+    if geometries().any(|g| !g.polygons.is_empty()) {
+        YoloKind::Segments
+    } else {
+        YoloKind::Boxes
+    }
+}
+
 fn to_yolo(ds: &Dataset, opts: &ConvertOptions) -> Result<ConvertReport> {
     let out = &opts.out_dir;
     let mut report = ConvertReport::default();
     let map = yolo_class_map(ds);
+    let kind = yolo_kind(ds);
 
     for item in &ds.items {
         let Some((w, h)) = item.size() else {
@@ -165,22 +384,72 @@ fn to_yolo(ds: &Dataset, opts: &ConvertOptions) -> Result<ConvertReport> {
                 continue;
             };
             let clipped = pb.clip(fw, fh);
-            if clipped != pb {
-                report.clipped += 1;
-            }
             if clipped.width() <= 0.0 || clipped.height() <= 0.0 {
                 report.skipped_annotations += 1;
                 continue;
             }
-            let n = clipped.scale(1.0 / fw, 1.0 / fh);
-            lines.push_str(&format!(
-                "{class} {:.6} {:.6} {:.6} {:.6}\n",
-                (n.x0 + n.x1) / 2.0,
-                (n.y0 + n.y1) / 2.0,
-                n.width(),
-                n.height()
-            ));
-            report.wrote(ann.shape);
+            let geometry = pixel_geometry(ann, fw, fh);
+            let mut was_clipped = clipped != pb;
+            let mut line = class.to_string();
+            match kind {
+                YoloKind::Segments => {
+                    let rings = geometry.as_ref().map(|g| g.polygons.as_slice());
+                    let ring = match rings {
+                        Some(rings) if !rings.is_empty() => {
+                            let (kept, changed) = clip_rings(rings, fw, fh);
+                            was_clipped |= changed;
+                            if kept.is_empty() {
+                                report.skipped_annotations += 1;
+                                continue;
+                            }
+                            if kept.len() > 1 {
+                                report.polygons_joined += 1;
+                            }
+                            join_rings(&kept)
+                        }
+                        _ => {
+                            report.boxes_as_polygons += 1;
+                            let b = clipped;
+                            vec![b.x0, b.y0, b.x1, b.y0, b.x1, b.y1, b.x0, b.y1]
+                        }
+                    };
+                    for p in ring.chunks(2) {
+                        line.push_str(&format!(" {:.6} {:.6}", p[0] / fw, p[1] / fh));
+                    }
+                }
+                YoloKind::Boxes | YoloKind::Pose(..) => {
+                    let n = clipped.scale(1.0 / fw, 1.0 / fh);
+                    line.push_str(&format!(
+                        " {:.6} {:.6} {:.6} {:.6}",
+                        (n.x0 + n.x1) / 2.0,
+                        (n.y0 + n.y1) / 2.0,
+                        n.width(),
+                        n.height()
+                    ));
+                    if geometry.as_ref().is_some_and(|g| !g.polygons.is_empty())
+                        || (geometry.is_none() && ann.shape == Shape::Polygon)
+                    {
+                        report.polygons_reduced += 1;
+                    }
+                    if let YoloKind::Pose(k, dims) = kind {
+                        for p in keypoints_in_image(geometry.as_ref(), k, fw, fh, &mut report)
+                            .iter()
+                            .take(k)
+                        {
+                            line.push_str(&format!(" {:.6} {:.6}", p[0] / fw, p[1] / fh));
+                            if dims == 3 {
+                                line.push_str(&format!(" {}", p[2]));
+                            }
+                        }
+                    }
+                }
+            }
+            if was_clipped {
+                report.clipped += 1;
+            }
+            lines.push_str(&line);
+            lines.push('\n');
+            report.annotations += 1;
         }
         let mut label = out
             .join("labels")
@@ -197,12 +466,40 @@ fn to_yolo(ds: &Dataset, opts: &ConvertOptions) -> Result<ConvertReport> {
     }
 
     let yaml = out.join("data.yaml");
-    fs::write(&yaml, data_yaml(ds, &map, out)).map_err(|e| Error::io(&yaml, e))?;
+    fs::write(&yaml, data_yaml(ds, &map, out, kind)).map_err(|e| Error::io(&yaml, e))?;
     report.files_written += 1;
     Ok(report)
 }
 
-fn data_yaml(ds: &Dataset, map: &HashMap<i64, i64>, out: &Path) -> String {
+/// `flip_idx` for Ultralytics, from keypoint names with `left` and `right`
+/// in them (COCO's `left_eye`, `right_eye`, ...). Ultralytics turns off
+/// horizontal flips for a pose dataset without one.
+fn flip_idx(names: &[String]) -> Option<Vec<usize>> {
+    let index: HashMap<&str, usize> = names
+        .iter()
+        .enumerate()
+        .map(|(i, n)| (n.as_str(), i))
+        .collect();
+    let mut swapped = false;
+    let idx = names
+        .iter()
+        .enumerate()
+        .map(|(i, n)| {
+            let mirror = if n.contains("left") {
+                n.replace("left", "right")
+            } else if n.contains("right") {
+                n.replace("right", "left")
+            } else {
+                return Some(i);
+            };
+            swapped = true;
+            index.get(mirror.as_str()).copied()
+        })
+        .collect::<Option<Vec<usize>>>()?;
+    swapped.then_some(idx)
+}
+
+fn data_yaml(ds: &Dataset, map: &HashMap<i64, i64>, out: &Path, kind: YoloKind) -> String {
     let splits: Vec<String> = ds
         .splits()
         .iter()
@@ -233,6 +530,15 @@ fn data_yaml(ds: &Dataset, map: &HashMap<i64, i64>, out: &Path) -> String {
     y.push_str(&format!("train: images/{train}\nval: images/{val}\n"));
     if let Some(t) = test {
         y.push_str(&format!("test: images/{t}\n"));
+    }
+    if let YoloKind::Pose(k, dims) = kind {
+        y.push_str(&format!("kpt_shape: [{k}, {dims}]\n"));
+        if ds.kpt_names.len() == k
+            && let Some(idx) = flip_idx(&ds.kpt_names)
+        {
+            let list: Vec<String> = idx.iter().map(usize::to_string).collect();
+            y.push_str(&format!("flip_idx: [{}]\n", list.join(", ")));
+        }
     }
     y.push_str("names:\n");
     let names: BTreeMap<i64, &str> = ds
@@ -274,7 +580,11 @@ struct CocoAnnotationOut {
     bbox: [f64; 4],
     area: f64,
     iscrowd: u8,
-    segmentation: [u8; 0],
+    segmentation: Vec<Vec<f64>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    keypoints: Option<Vec<f64>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    num_keypoints: Option<usize>,
 }
 
 #[derive(Serialize)]
@@ -282,6 +592,10 @@ struct CocoCategoryOut<'a> {
     id: i64,
     name: &'a str,
     supercategory: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    keypoints: Option<&'a [String]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    skeleton: Option<&'a [[i64; 2]]>,
 }
 
 fn round2(v: f64) -> f64 {
@@ -292,15 +606,32 @@ fn to_coco(ds: &Dataset, opts: &ConvertOptions) -> Result<ConvertReport> {
     let out = &opts.out_dir;
     let mut report = ConvertReport::default();
     let defined: HashMap<i64, usize> = ds.class_index();
-    let categories: Vec<CocoCategoryOut> = ds
-        .classes
+
+    // Keypoint names for the categories whose objects have keypoints.
+    let k = ds
+        .items
         .iter()
-        .map(|c| CocoCategoryOut {
-            id: c.id,
-            name: &c.name,
-            supercategory: "",
+        .flat_map(|i| &i.annotations)
+        .filter_map(|a| a.geometry.as_deref())
+        .map(|g| g.keypoints.len())
+        .max()
+        .unwrap_or(0);
+    let with_keypoints: HashSet<i64> = ds
+        .items
+        .iter()
+        .flat_map(|i| &i.annotations)
+        .filter(|a| {
+            a.geometry
+                .as_deref()
+                .is_some_and(|g| !g.keypoints.is_empty())
         })
+        .map(|a| a.class_id)
         .collect();
+    let kpt_names: Vec<String> = if ds.kpt_names.len() == k {
+        ds.kpt_names.clone()
+    } else {
+        (0..k).map(|i| i.to_string()).collect()
+    };
 
     for split in ds.splits() {
         let mut coco = CocoOut {
@@ -313,6 +644,7 @@ fn to_coco(ds: &Dataset, opts: &ConvertOptions) -> Result<ConvertReport> {
                 report.skipped_images += 1;
                 continue;
             };
+            let (fw, fh) = (f64::from(w), f64::from(h));
             let image_id = coco.images.len() + 1;
             coco.images.push(CocoImageOut {
                 id: image_id,
@@ -328,42 +660,81 @@ fn to_coco(ds: &Dataset, opts: &ConvertOptions) -> Result<ConvertReport> {
                         continue;
                     }
                 };
-                let clipped = pb.clip(f64::from(w), f64::from(h));
-                if clipped != pb {
-                    report.clipped += 1;
-                }
+                let clipped = pb.clip(fw, fh);
                 if clipped.width() <= 0.0 || clipped.height() <= 0.0 {
                     report.skipped_annotations += 1;
                     continue;
                 }
-                let bbox = [
-                    round2(clipped.x0),
-                    round2(clipped.y0),
-                    round2(clipped.width()),
-                    round2(clipped.height()),
-                ];
+                let geometry = pixel_geometry(ann, fw, fh);
+                let mut was_clipped = clipped != pb;
+                // Round the edges, not the size, so that x + width stays
+                // inside the image.
+                let (x0, y0) = (round2(clipped.x0), round2(clipped.y0));
+                let (x1, y1) = (round2(clipped.x1), round2(clipped.y1));
+                let bbox = [x0, y0, round2(x1 - x0), round2(y1 - y0)];
+                let mut area = round2(bbox[2] * bbox[3]);
+                let mut segmentation = Vec::new();
+                if let Some(rings) = geometry.as_ref().map(|g| &g.polygons)
+                    && !rings.is_empty()
+                {
+                    let (kept, changed) = clip_rings(rings, fw, fh);
+                    was_clipped |= changed;
+                    if kept.is_empty() {
+                        report.skipped_annotations += 1;
+                        continue;
+                    }
+                    area = round2(kept.iter().map(|r| ring_area(r)).sum());
+                    segmentation = kept
+                        .into_iter()
+                        .map(|r| r.into_iter().map(round2).collect())
+                        .collect();
+                }
+                let (keypoints, num_keypoints) =
+                    match geometry.as_ref().filter(|g| !g.keypoints.is_empty()) {
+                        Some(g) => {
+                            let points = keypoints_in_image(Some(g), k, fw, fh, &mut report);
+                            let labelled = points.iter().filter(|p| p[2] > 0.0).count();
+                            let flat = points
+                                .iter()
+                                .flat_map(|p| [round2(p[0]), round2(p[1]), p[2]])
+                                .collect();
+                            (Some(flat), Some(labelled))
+                        }
+                        None => (None, None),
+                    };
+                if was_clipped {
+                    report.clipped += 1;
+                }
                 coco.annotations.push(CocoAnnotationOut {
                     id: coco.annotations.len() + 1,
                     image_id,
                     category_id: ann.class_id,
                     bbox,
-                    area: round2(bbox[2] * bbox[3]),
+                    area,
                     iscrowd: u8::from(ann.crowd),
-                    segmentation: [],
+                    segmentation,
+                    keypoints,
+                    num_keypoints,
                 });
-                report.wrote(ann.shape);
+                report.annotations += 1;
             }
             if opts.copy_images && item.image_exists {
                 copy_image(item, out, &mut report)?;
             }
             report.images += 1;
         }
-        coco.categories = categories
+        coco.categories = ds
+            .classes
             .iter()
-            .map(|c| CocoCategoryOut {
-                id: c.id,
-                name: c.name,
-                supercategory: c.supercategory,
+            .map(|c| {
+                let pose = with_keypoints.contains(&c.id);
+                CocoCategoryOut {
+                    id: c.id,
+                    name: &c.name,
+                    supercategory: "",
+                    keypoints: pose.then_some(kpt_names.as_slice()),
+                    skeleton: pose.then_some(ds.kpt_skeleton.as_slice()),
+                }
             })
             .collect();
         let path = out
@@ -396,5 +767,55 @@ mod tests {
     fn yaml_strings_are_quoted() {
         assert_eq!(yaml_string("traffic light"), "\"traffic light\"");
         assert_eq!(yaml_string("a\"b"), "\"a\\\"b\"");
+    }
+
+    #[test]
+    fn rings_are_clipped_to_the_image() {
+        // A square inside the image is unchanged, even when its last point
+        // repeats the first, as in Roboflow exports.
+        let inside = vec![1.0, 1.0, 5.0, 1.0, 5.0, 5.0, 1.0, 5.0, 1.0, 1.0];
+        assert_eq!(clip_ring(&inside, 10.0, 10.0), inside);
+        assert!(!clip_rings(std::slice::from_ref(&inside), 10.0, 10.0).1);
+        // A square across the right edge loses the part outside.
+        let across = vec![6.0, 2.0, 14.0, 2.0, 14.0, 6.0, 6.0, 6.0];
+        let clipped = clip_ring(&across, 10.0, 10.0);
+        assert_eq!(clipped, vec![6.0, 2.0, 10.0, 2.0, 10.0, 6.0, 6.0, 6.0]);
+        assert_eq!(ring_area(&clipped), 16.0);
+        // A triangle whose long side passes through the image corner (10, 10)
+        // keeps the 2 x 2 square inside the image.
+        let corner = vec![8.0, 8.0, 12.0, 8.0, 8.0, 12.0];
+        let c = clip_ring(&corner, 10.0, 10.0);
+        assert!((ring_area(&c) - 4.0).abs() < 1e-9, "{c:?}");
+        assert!(c.chunks(2).any(|p| p == [10.0, 10.0]), "{c:?}");
+        // A ring outside the image disappears.
+        let (kept, changed) = clip_rings(&[vec![20.0, 20.0, 30.0, 20.0, 25.0, 30.0]], 10.0, 10.0);
+        assert!(kept.is_empty() && changed);
+    }
+
+    #[test]
+    fn parts_are_joined_without_adding_area() {
+        let a = vec![0.0, 0.0, 2.0, 0.0, 2.0, 2.0, 0.0, 2.0];
+        let b = vec![5.0, 0.0, 7.0, 0.0, 7.0, 2.0, 5.0, 2.0];
+        let c = vec![10.0, 0.0, 12.0, 0.0, 12.0, 2.0, 10.0, 2.0];
+        let joined = join_rings(&[a.clone(), b.clone(), c.clone()]);
+        assert!((ring_area(&joined) - 12.0).abs() < 1e-9, "{joined:?}");
+        // Every vertex of every part is on the path.
+        for part in [&a, &b, &c] {
+            for p in part.chunks(2) {
+                assert!(joined.chunks(2).any(|q| q == p), "{p:?} missing");
+            }
+        }
+        assert_eq!(join_rings(std::slice::from_ref(&a)), a);
+    }
+
+    #[test]
+    fn flip_idx_swaps_left_and_right() {
+        let names: Vec<String> = ["nose", "left_eye", "right_eye", "left_ear", "right_ear"]
+            .map(String::from)
+            .to_vec();
+        assert_eq!(flip_idx(&names), Some(vec![0, 2, 1, 4, 3]));
+        assert_eq!(flip_idx(&["a".to_string(), "b".to_string()]), None);
+        // A left point without a right one gives no flip_idx.
+        assert_eq!(flip_idx(&["left_hand".to_string()]), None);
     }
 }

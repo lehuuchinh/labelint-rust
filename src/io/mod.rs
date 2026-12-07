@@ -22,6 +22,11 @@ pub struct LoadOptions {
     pub images_dir: Option<PathBuf>,
     /// File with one class name per line.
     pub classes_file: Option<PathBuf>,
+    /// Keep polygon and keypoint coordinates in [`Annotation::geometry`]
+    /// (`convert` needs them; the checks do not).
+    ///
+    /// [`Annotation::geometry`]: crate::model::Annotation::geometry
+    pub geometry: bool,
 }
 
 /// Loads the dataset at `path` (a directory, a YOLO `data.yaml` or a COCO `.json`).

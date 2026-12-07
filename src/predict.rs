@@ -705,6 +705,7 @@ mod tests {
             space: Space::Pixel,
             crowd: false,
             shape: crate::model::Shape::Box,
+            geometry: None,
             line: Some(line),
             source_id: None,
         }

@@ -70,10 +70,16 @@ struct DatasetArgs {
 
 impl DatasetArgs {
     fn load(&self) -> Result<Dataset> {
+        self.load_with(false)
+    }
+
+    /// Loads the dataset, keeping polygons and keypoints when `geometry` is set.
+    fn load_with(&self, geometry: bool) -> Result<Dataset> {
         let opts = LoadOptions {
             format: self.format.map(Format::from),
             images_dir: self.images.clone(),
             classes_file: self.classes.clone(),
+            geometry,
         };
         labelint::load(&self.path, &opts)
             .with_context(|| format!("cannot load dataset `{}`", self.path.display()))
@@ -470,7 +476,7 @@ fn stats(args: StatsArgs, p: &Palette) -> Result<ExitCode> {
 }
 
 fn convert(args: ConvertArgs) -> Result<ExitCode> {
-    let mut ds = args.dataset.load()?;
+    let mut ds = args.dataset.load_with(true)?;
     labelint::lint::probe_sizes(&mut ds);
     let opts = ConvertOptions {
         target: match args.to {
@@ -485,7 +491,7 @@ fn convert(args: ConvertArgs) -> Result<ExitCode> {
     let mut out = std::io::stdout().lock();
     writeln!(
         out,
-        "Wrote {} images and {} boxes to `{}` ({} files)",
+        "Wrote {} images and {} objects to `{}` ({} files)",
         group_digits(r.images),
         group_digits(r.annotations),
         args.out.display(),
@@ -494,28 +500,42 @@ fn convert(args: ConvertArgs) -> Result<ExitCode> {
     if r.polygons_reduced > 0 {
         writeln!(
             out,
-            "  warning: {} polygons were written as boxes; convert does not write segmentation yet",
+            "  warning: {} polygons were written as boxes, because a YOLO pose line holds a box and keypoints only",
             group_digits(r.polygons_reduced)
         )?;
     }
-    if r.keypoints_dropped > 0 {
+    if r.boxes_as_polygons > 0 {
         writeln!(
             out,
-            "  warning: keypoints of {} objects were dropped; convert does not write keypoints yet",
-            group_digits(r.keypoints_dropped)
+            "  {} boxes were written as rectangles, because every line of a YOLO segmentation dataset must be a polygon",
+            group_digits(r.boxes_as_polygons)
+        )?;
+    }
+    if r.polygons_joined > 0 {
+        writeln!(
+            out,
+            "  {} polygons with several parts were joined into one, because a YOLO line holds one polygon",
+            group_digits(r.polygons_joined)
+        )?;
+    }
+    if r.keypoints_cleared > 0 {
+        writeln!(
+            out,
+            "  {} labelled keypoints outside the image were written as not labelled",
+            group_digits(r.keypoints_cleared)
         )?;
     }
     if r.clipped > 0 {
         writeln!(
             out,
-            "  clipped to the image border: {} boxes",
+            "  clipped to the image border: {} objects",
             group_digits(r.clipped)
         )?;
     }
     if r.skipped_annotations > 0 {
         writeln!(
             out,
-            "  skipped: {} boxes (crowd, undefined class, or empty after clipping)",
+            "  skipped: {} objects (crowd regions in YOLO, undefined class, or empty after clipping)",
             group_digits(r.skipped_annotations)
         )?;
     }

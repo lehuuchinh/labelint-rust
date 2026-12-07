@@ -335,7 +335,7 @@ fn convert_yolo_to_coco_and_back() {
         "--copy-images",
     ]);
     assert_eq!(code, 0, "{stdout}{stderr}");
-    assert!(stdout.contains("Wrote 4 images and 8 boxes"), "{stdout}");
+    assert!(stdout.contains("Wrote 4 images and 8 objects"), "{stdout}");
     let train: Value = serde_json::from_str(
         &fs::read_to_string(coco.path().join("annotations/instances_train.json")).unwrap(),
     )
@@ -372,21 +372,209 @@ fn convert_yolo_to_coco_and_back() {
 }
 
 #[test]
-fn convert_says_what_it_cannot_keep() {
+fn convert_keeps_polygons_both_ways() {
     let src = TempDir::new("conv-seg");
     clean_yolo(&src);
-    src.write(
-        "labels/train/img0.txt",
-        "0 0.1 0.1 0.4 0.1 0.25 0.4
-1 0.5 0.5 0.2 0.2
-",
-    );
-    let out = TempDir::new("conv-seg-out");
+    // A triangle, and one that crosses the right edge of the 64 x 48 image.
+    src.write("labels/train/img0.txt", "0 0.1 0.1 0.5 0.1 0.25 0.5\n");
+    src.write("labels/train/img1.txt", "1 0.75 0.5 1.25 0.5 0.75 0.75\n");
+    let coco = TempDir::new("conv-seg-coco");
     let (code, stdout, stderr) = labelint(&[
         "convert",
         s(src.path()),
         "--to",
         "coco",
+        "--out",
+        s(coco.path()),
+        "--force",
+        "--copy-images",
+    ]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(stdout.contains("Wrote 4 images and 6 objects"), "{stdout}");
+    assert!(
+        stdout.contains("clipped to the image border: 1 objects"),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("warning"), "{stdout}");
+    let train: Value = serde_json::from_str(
+        &fs::read_to_string(coco.path().join("annotations/instances_train.json")).unwrap(),
+    )
+    .unwrap();
+    let anns = train["annotations"].as_array().unwrap();
+    assert_eq!(
+        anns[0]["segmentation"],
+        serde_json::json!([[6.4, 4.8, 32.0, 4.8, 16.0, 24.0]])
+    );
+    assert_eq!(anns[0]["area"], serde_json::json!(245.76));
+    // Clipped at x = 64, where the long side is at y = 30.
+    assert_eq!(
+        anns[1]["segmentation"],
+        serde_json::json!([[48.0, 24.0, 64.0, 24.0, 64.0, 30.0, 48.0, 36.0]])
+    );
+    assert_eq!(anns[1]["area"], serde_json::json!(144.0));
+    assert_eq!(anns[2]["segmentation"], serde_json::json!([]));
+
+    let back = TempDir::new("conv-seg-back");
+    let (code, stdout, stderr) = labelint(&[
+        "convert",
+        s(coco.path()),
+        "--to",
+        "yolo",
+        "--out",
+        s(back.path()),
+        "--force",
+        "--copy-images",
+    ]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(
+        stdout.contains("4 boxes were written as rectangles"),
+        "{stdout}"
+    );
+    let label = |name: &str| fs::read_to_string(back.path().join(name)).unwrap();
+    assert_eq!(
+        label("labels/train/img0.txt"),
+        "0 0.100000 0.100000 0.500000 0.100000 0.250000 0.500000\n"
+    );
+    assert_eq!(
+        label("labels/train/img1.txt"),
+        "1 0.750000 0.500000 1.000000 0.500000 1.000000 0.625000 0.750000 0.750000\n"
+    );
+    assert!(
+        label("labels/train/img2.txt").starts_with(
+            "0 0.150000 0.150000 0.350000 0.150000 0.350000 0.350000 0.150000 0.350000\n"
+        ),
+        "{}",
+        label("labels/train/img2.txt")
+    );
+    // Every line is a polygon, so Ultralytics reads every image.
+    let (code, stdout, _) = labelint(&["lint", s(back.path())]);
+    assert_eq!(code, 0, "{stdout}");
+    assert!(!stdout.contains("mixed-label-rows"), "{stdout}");
+}
+
+#[test]
+fn convert_keeps_keypoints_both_ways() {
+    let src = TempDir::new("conv-pose");
+    src.write(
+        "data.yaml",
+        "path: .\ntrain: images/train\nval: images/val\nkpt_shape: [2, 3]\nnames:\n  0: person\n",
+    );
+    for split in ["train", "val"] {
+        src.png(&format!("images/{split}/a.png"), 64, 48, 1);
+        src.write(
+            &format!("labels/{split}/a.txt"),
+            "0 0.5 0.5 0.4 0.4 0.4 0.4 2 0.6 0.6 1\n",
+        );
+    }
+    let coco = TempDir::new("conv-pose-coco");
+    let (code, stdout, stderr) = labelint(&[
+        "convert",
+        s(src.path()),
+        "--to",
+        "coco",
+        "--out",
+        s(coco.path()),
+        "--force",
+        "--copy-images",
+    ]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(!stdout.contains("warning"), "{stdout}");
+    let train: Value = serde_json::from_str(
+        &fs::read_to_string(coco.path().join("annotations/instances_train.json")).unwrap(),
+    )
+    .unwrap();
+    let ann = &train["annotations"][0];
+    assert_eq!(
+        ann["keypoints"],
+        serde_json::json!([25.6, 19.2, 2.0, 38.4, 28.8, 1.0])
+    );
+    assert_eq!(ann["num_keypoints"], 2);
+    assert_eq!(
+        train["categories"][0]["keypoints"],
+        serde_json::json!(["0", "1"])
+    );
+
+    let back = TempDir::new("conv-pose-back");
+    let (code, stdout, stderr) = labelint(&[
+        "convert",
+        s(coco.path()),
+        "--to",
+        "yolo",
+        "--out",
+        s(back.path()),
+        "--force",
+    ]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    let yaml = fs::read_to_string(back.path().join("data.yaml")).unwrap();
+    assert!(yaml.contains("kpt_shape: [2, 3]\n"), "{yaml}");
+    assert_eq!(
+        fs::read_to_string(back.path().join("labels/train/a.txt")).unwrap(),
+        "0 0.500000 0.500000 0.400000 0.400000 0.400000 0.400000 2 0.600000 0.600000 1\n"
+    );
+}
+
+const COCO_PARTS: &str = r#"{
+  "images": [{"id": 1, "file_name": "a.png", "width": 100, "height": 50}],
+  "categories": [{"id": 1, "name": "person"KEYPOINT_NAMES}],
+  "annotations": [{
+    "id": 1, "image_id": 1, "category_id": 1, "bbox": [10, 10, 60, 20],
+    "segmentation": [[10, 10, 20, 10, 20, 20], [60, 10, 70, 10, 70, 30]]KEYPOINTS
+  }]
+}"#;
+
+#[test]
+fn coco_polygon_parts_join_into_one_yolo_line() {
+    let src = TempDir::new("conv-parts");
+    src.write(
+        "annotations/instances_train.json",
+        &COCO_PARTS
+            .replace("KEYPOINT_NAMES", "")
+            .replace("KEYPOINTS", ""),
+    );
+    let out = TempDir::new("conv-parts-out");
+    let (code, stdout, stderr) = labelint(&[
+        "convert",
+        s(src.path()),
+        "--to",
+        "yolo",
+        "--out",
+        s(out.path()),
+        "--force",
+    ]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(
+        stdout.contains("1 polygons with several parts were joined into one"),
+        "{stdout}"
+    );
+    // Both triangles, joined at their closest corners (20, 10) and (60, 10).
+    assert_eq!(
+        fs::read_to_string(out.path().join("labels/train/a.txt")).unwrap(),
+        "0 0.200000 0.200000 0.200000 0.400000 0.100000 0.200000 0.200000 0.200000 \
+         0.600000 0.200000 0.700000 0.200000 0.700000 0.600000 0.600000 0.200000\n"
+    );
+}
+
+#[test]
+fn coco_keypoints_convert_to_yolo_pose_with_flip_idx() {
+    let src = TempDir::new("conv-kpt-names");
+    src.write(
+        "annotations/instances_train.json",
+        &COCO_PARTS
+            .replace(
+                "KEYPOINT_NAMES",
+                r#", "keypoints": ["nose", "left_eye", "right_eye"], "skeleton": [[2, 3]]"#,
+            )
+            .replace(
+                "KEYPOINTS",
+                r#", "keypoints": [15, 15, 2, 0, 0, 0, 65, 12, 1], "num_keypoints": 2"#,
+            ),
+    );
+    let out = TempDir::new("conv-kpt-names-out");
+    let (code, stdout, stderr) = labelint(&[
+        "convert",
+        s(src.path()),
+        "--to",
+        "yolo",
         "--out",
         s(out.path()),
         "--force",
@@ -396,7 +584,16 @@ fn convert_says_what_it_cannot_keep() {
         stdout.contains("warning: 1 polygons were written as boxes"),
         "{stdout}"
     );
-    assert!(!stdout.contains("keypoints"), "{stdout}");
+    let yaml = fs::read_to_string(out.path().join("data.yaml")).unwrap();
+    assert!(
+        yaml.contains("kpt_shape: [3, 3]\nflip_idx: [0, 2, 1]\n"),
+        "{yaml}"
+    );
+    assert_eq!(
+        fs::read_to_string(out.path().join("labels/train/a.txt")).unwrap(),
+        "0 0.400000 0.400000 0.600000 0.400000 0.150000 0.300000 2 0.000000 0.000000 0 \
+         0.650000 0.240000 1\n"
+    );
 }
 
 #[test]
