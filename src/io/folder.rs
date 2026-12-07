@@ -14,6 +14,7 @@ use super::LoadOptions;
 use crate::error::{Error, Result};
 use crate::fsutil::walk_files;
 use crate::model::{Class, Dataset, Format, Item, display_path, is_image};
+use crate::rules::{Issue, Rule};
 
 /// Folder names read as splits, in the order splits are listed.
 pub(crate) const SPLIT_NAMES: [&str; 5] = ["train", "val", "valid", "validation", "test"];
@@ -47,10 +48,15 @@ pub(crate) fn load(root: &Path, opts: &LoadOptions) -> Result<Dataset> {
     }
     let splits = split_dirs(root);
     let mut names = BTreeSet::new();
-    for (_, dir) in &splits {
+    let mut per_split: Vec<(String, PathBuf, BTreeSet<String>)> = Vec::new();
+    for (split, dir) in &splits {
+        let mut set = BTreeSet::new();
         for class_dir in subdirs(dir) {
-            names.insert(dir_name(&class_dir));
+            let name = dir_name(&class_dir);
+            names.insert(name.clone());
+            set.insert(name);
         }
+        per_split.push((split.clone(), dir.clone(), set));
     }
     let mut ds = Dataset::new(Format::ImageFolder, root.to_path_buf());
     ds.classes = names
@@ -63,6 +69,71 @@ pub(crate) fn load(root: &Path, opts: &LoadOptions) -> Result<Dataset> {
         .collect();
     ds.classes_known = true;
     let id_of = |name: &str| names.iter().position(|n| n == name).map(|i| i as i64);
+
+    // torchvision numbers the classes of each split on its own, from the
+    // sorted folder names, so a split whose class folders differ from the
+    // training split gets shifted ids. Without a train split, the first
+    // split is the reference.
+    if let Some((reference, _, reference_names)) = per_split
+        .iter()
+        .find(|(split, _, _)| split.eq_ignore_ascii_case("train"))
+        .or(per_split.first())
+    {
+        let reference = reference.clone();
+        let reference_names = reference_names.clone();
+        for (split, dir, set) in &per_split {
+            if split.eq_ignore_ascii_case(&reference) {
+                continue;
+            }
+            for missing in reference_names.difference(set) {
+                // The first class after the missing one that both splits
+                // have is the one whose id shifts.
+                let shifted = reference_names
+                    .iter()
+                    .skip_while(|name| name.as_str() <= missing.as_str())
+                    .find(|name| set.contains(*name));
+                let message = match shifted {
+                    Some(next) => format!(
+                        "split `{split}` has no folder for class `{missing}`, so torchvision numbers `{next}` {} there and {} in `{reference}`",
+                        set.iter()
+                            .position(|n| n.as_str() == next.as_str())
+                            .unwrap(),
+                        reference_names
+                            .iter()
+                            .position(|n| n.as_str() == next.as_str())
+                            .unwrap()
+                    ),
+                    None => format!("split `{split}` has no folder for class `{missing}`"),
+                };
+                ds.issues
+                    .push(Issue::new(Rule::ClassFoldersDiffer, message).file(display_path(dir)));
+            }
+            for extra in set.difference(&reference_names) {
+                let mut message = format!(
+                    "split `{split}` has a class `{extra}` that `{reference}` does not have"
+                );
+                if let Some(similar) = reference_names
+                    .iter()
+                    .find(|name| name.trim().eq_ignore_ascii_case(extra.trim()))
+                {
+                    let how = if similar.eq_ignore_ascii_case(extra) {
+                        "only by case"
+                    } else if similar.trim() == extra.trim() {
+                        "only by surrounding spaces"
+                    } else {
+                        "only by case and surrounding spaces"
+                    };
+                    message.push_str(&format!(
+                        "; `{extra}` differs from `{similar}` {how}, but torchvision treats them as two classes"
+                    ));
+                }
+                ds.issues.push(
+                    Issue::new(Rule::ClassFoldersDiffer, message)
+                        .file(display_path(&dir.join(extra))),
+                );
+            }
+        }
+    }
 
     for (split, dir) in &splits {
         for path in direct_files(dir).filter(|p| is_image(p)) {
@@ -363,5 +434,63 @@ mod tests {
         t.touch("train/cat/readme.md");
         t.touch("train/a.jpg");
         assert!(load(&t.0, &LoadOptions::default()).is_err());
+    }
+
+    #[test]
+    fn class_folders_differ_between_splits() {
+        // val lacks dog, so fox shifts from 2 in train to 1 in val.
+        let t = Tmp::new("differ-missing");
+        t.touch("train/cat/a.jpg");
+        t.touch("train/dog/b.jpg");
+        t.touch("train/fox/c.jpg");
+        t.touch("val/cat/d.jpg");
+        t.touch("val/fox/e.jpg");
+        let ds = load(&t.0, &LoadOptions::default()).unwrap();
+        let found: Vec<&str> = ds
+            .issues
+            .iter()
+            .filter(|i| i.rule == Rule::ClassFoldersDiffer)
+            .map(|i| i.message.as_str())
+            .collect();
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(
+            found[0].contains("split `val` has no folder for class `dog`"),
+            "{found:?}"
+        );
+        assert!(
+            found[0].contains("numbers `fox` 1 there and 2 in `train`"),
+            "{found:?}"
+        );
+
+        // An extra folder that differs only by case is named as such.
+        let t = Tmp::new("differ-extra");
+        t.touch("train/cat/a.jpg");
+        t.touch("train/fox/b.jpg");
+        t.touch("val/cat/c.jpg");
+        t.touch("val/fox/d.jpg");
+        t.touch("val/Fox/e.jpg");
+        let ds = load(&t.0, &LoadOptions::default()).unwrap();
+        let found: Vec<&str> = ds
+            .issues
+            .iter()
+            .filter(|i| i.rule == Rule::ClassFoldersDiffer)
+            .map(|i| i.message.as_str())
+            .collect();
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(
+            found[0].contains("split `val` has a class `Fox` that `train` does not have"),
+            "{found:?}"
+        );
+        assert!(
+            found[0].contains("differs from `fox` only by case"),
+            "{found:?}"
+        );
+
+        // Without splits there is nothing to compare.
+        let t = Tmp::new("differ-flat");
+        t.touch("cat/a.jpg");
+        t.touch("dog/b.jpg");
+        let ds = load(&t.0, &LoadOptions::default()).unwrap();
+        assert!(ds.issues.iter().all(|i| i.rule != Rule::ClassFoldersDiffer));
     }
 }

@@ -304,6 +304,7 @@ The format is detected from the path. You can force it with `--format`.
 | `image-too-small` | error | Image is smaller than 10 pixels; Ultralytics skips it. |
 | `size-mismatch` | error | Image size in the annotation differs from the real image. |
 | `invalid-reference` | error | COCO file has duplicate ids or dangling references. |
+| `class-folders-differ` | error | Class folders differ between splits, so torchvision numbers the classes differently in each split. |
 | `split-leakage` | error | The same image (or, with `--deep`, a near-identical one) is in two splits. |
 | `box-out-of-bounds` | warning | Box extends beyond the image border. |
 | `missing-label` | warning | Image has no label file (trainers treat it as background). |
