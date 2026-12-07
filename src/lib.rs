@@ -1,7 +1,8 @@
 //! # labelint
 //!
 //! A fast linter for computer-vision datasets. It loads YOLO, COCO and Pascal
-//! VOC detection datasets into one model and finds the problems that silently
+//! VOC detection datasets, and classification datasets with one folder per
+//! class, into one model and finds the problems that silently
 //! hurt training: labels a trainer will discard, boxes outside the image,
 //! duplicate or conflicting boxes, missing files, and the same image in both
 //! the training and the validation split.

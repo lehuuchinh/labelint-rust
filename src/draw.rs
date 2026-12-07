@@ -362,18 +362,34 @@ fn legend(
     region: Option<[f64; 4]>,
 ) -> String {
     let names = ds.class_index();
+    let contents = if ds.format.is_classification() {
+        let classes: Vec<String> = item
+            .labels
+            .iter()
+            .map(|id| match names.get(id) {
+                Some(&i) => format!("`{}` ({id})", ds.classes[i].name),
+                None => format!("{id} (not in the class list)"),
+            })
+            .collect();
+        match classes.len() {
+            0 => String::from("no class"),
+            1 => format!("class {}", classes[0]),
+            _ => format!("classes {}", classes.join(", ")),
+        }
+    } else {
+        match item.annotations.len() {
+            1 => String::from("1 object"),
+            n => format!("{n} objects"),
+        }
+    };
     let mut out = format!(
-        "{} ({w}x{h} px{}): {}",
+        "{} ({w}x{h} px{}): {contents}",
         item.image_display(),
         if item.split.is_empty() {
             String::new()
         } else {
             format!(", split `{}`", item.split)
         },
-        match item.annotations.len() {
-            1 => String::from("1 object"),
-            n => format!("{n} objects"),
-        }
     );
     if let Some(r) = region {
         out.push_str(&format!(

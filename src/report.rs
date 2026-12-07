@@ -19,6 +19,8 @@ pub struct Summary {
     pub images: usize,
     /// Annotations checked.
     pub annotations: usize,
+    /// Classes defined (or seen, when the dataset has no class list).
+    pub classes: usize,
     /// Number of errors.
     pub errors: usize,
     /// Number of warnings.
@@ -54,6 +56,7 @@ impl Summary {
             format: ds.format,
             images: ds.items.len(),
             annotations: ds.annotation_count(),
+            classes: ds.classes.len(),
             errors: count(Severity::Error),
             warnings: count(Severity::Warning),
             notes: count(Severity::Note),
@@ -244,10 +247,14 @@ pub fn write_text(
     } else {
         format!("{:.2}s", summary.elapsed_ms as f64 / 1000.0)
     };
+    let contents = if summary.format.is_classification() {
+        format!("in {}", plural(summary.classes, "class", "classes"))
+    } else {
+        format!("and {}", plural(summary.annotations, "box", "boxes"))
+    };
     let checked = format!(
-        "{} and {} ({}) in {elapsed}",
+        "{} {contents} ({}) in {elapsed}",
         plural(summary.images, "image", "images"),
-        plural(summary.annotations, "box", "boxes"),
         summary.format,
     );
     if issues.is_empty() {
@@ -384,6 +391,7 @@ mod tests {
             format: Format::Yolo,
             images: 1200,
             annotations: 1,
+            classes: 2,
             errors: 1,
             warnings: 2,
             notes: 0,

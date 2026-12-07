@@ -58,8 +58,11 @@ pub struct ClassStats {
     pub defined: bool,
     /// Number of boxes.
     pub annotations: usize,
-    /// Number of images with at least one box of the class.
+    /// Number of images with at least one box of the class (classification:
+    /// images of the class).
     pub images: usize,
+    /// Those images per split, by split name.
+    pub images_per_split: BTreeMap<String, usize>,
 }
 
 /// A small summary of a distribution.
@@ -111,6 +114,7 @@ pub fn compute(ds: &Dataset) -> Stats {
                     defined: ds.classes_known,
                     annotations: 0,
                     images: 0,
+                    images_per_split: BTreeMap::new(),
                 },
             )
         })
@@ -131,29 +135,42 @@ pub fn compute(ds: &Dataset) -> Stats {
 
     for item in &ds.items {
         let n = item.annotations.len();
+        // A classified image is not a background image.
+        let background = n == 0 && item.labels.is_empty();
         per_image.push(n);
         if let Some(split) = splits.iter_mut().find(|s| s.name == item.split) {
             split.images += 1;
             split.annotations += n;
-            split.background_images += usize::from(n == 0);
+            split.background_images += usize::from(background);
         }
         if let Some(size) = item.size() {
             *image_sizes.entry(size).or_default() += 1;
         }
         let mut seen = Vec::new();
-        for ann in &item.annotations {
-            let entry = classes.entry(ann.class_id).or_insert_with(|| ClassStats {
-                id: ann.class_id,
+        // Objects count boxes and images; image labels (classification) count images.
+        let objects = item.annotations.iter().map(|a| (a.class_id, Some(a)));
+        let labels = item.labels.iter().map(|&id| (id, None));
+        for (id, ann) in objects.chain(labels) {
+            let entry = classes.entry(id).or_insert_with(|| ClassStats {
+                id,
                 name: String::from("(undefined)"),
                 defined: false,
                 annotations: 0,
                 images: 0,
+                images_per_split: BTreeMap::new(),
             });
-            entry.annotations += 1;
-            if !seen.contains(&ann.class_id) {
-                seen.push(ann.class_id);
+            if !seen.contains(&id) {
+                seen.push(id);
                 entry.images += 1;
+                *entry
+                    .images_per_split
+                    .entry(item.split.clone())
+                    .or_default() += 1;
             }
+            let Some(ann) = ann else {
+                continue;
+            };
+            entry.annotations += 1;
             match ann.pixel_bbox(item.size()) {
                 Some(b) if b.area() < 32.0 * 32.0 => sizes.small += 1,
                 Some(b) if b.area() < 96.0 * 96.0 => sizes.medium += 1,
@@ -184,7 +201,11 @@ pub fn compute(ds: &Dataset) -> Stats {
         format: ds.format,
         images: ds.items.len(),
         annotations: per_image.iter().sum(),
-        background_images: per_image.iter().filter(|&&n| n == 0).count(),
+        background_images: ds
+            .items
+            .iter()
+            .filter(|i| i.annotations.is_empty() && i.labels.is_empty())
+            .count(),
         missing_images: ds.items.iter().filter(|i| !i.image_exists).count(),
         labels_without_image: ds
             .issues

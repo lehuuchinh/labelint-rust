@@ -1,7 +1,9 @@
-//! A format-independent view of a detection dataset.
+//! A format-independent view of a dataset.
 //!
-//! Every loader (YOLO, COCO, Pascal VOC) produces a [`Dataset`]; every check,
-//! statistic and converter works on this model only.
+//! Every loader (YOLO, COCO, Pascal VOC, class folders) produces a
+//! [`Dataset`]; every check, statistic and converter works on this model only.
+//! Detection datasets have objects ([`Item::annotations`]); classification
+//! datasets have classes for the whole image ([`Item::labels`]).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -20,6 +22,11 @@ pub enum Format {
     Coco,
     /// Pascal VOC `.xml` files, one per image.
     Voc,
+    /// Image classification with one folder per class
+    /// (`train/<class>/x.jpg`), as read by torchvision's `ImageFolder` and
+    /// Ultralytics' classify task.
+    #[serde(rename = "imagefolder")]
+    ImageFolder,
 }
 
 impl Format {
@@ -29,7 +36,14 @@ impl Format {
             Format::Yolo => "yolo",
             Format::Coco => "coco",
             Format::Voc => "voc",
+            Format::ImageFolder => "imagefolder",
         }
+    }
+
+    /// Whether the format labels whole images (classification) rather than
+    /// objects in them.
+    pub fn is_classification(self) -> bool {
+        matches!(self, Format::ImageFolder)
     }
 }
 
@@ -225,6 +239,10 @@ pub struct Item {
     pub actual_size: Option<(u32, u32)>,
     /// The objects in the image.
     pub annotations: Vec<Annotation>,
+    /// Classification: the classes of the whole image (one for single-label
+    /// datasets). Empty for detection datasets.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub labels: Vec<i64>,
 }
 
 impl Item {
