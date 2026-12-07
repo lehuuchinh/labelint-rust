@@ -1965,3 +1965,26 @@ fn mcp_server_lints_shows_and_fixes() {
     drop(stdin);
     assert!(child.wait().unwrap().success());
 }
+
+#[test]
+fn fix_does_not_clip_a_box_onto_another_object() {
+    let dir = TempDir::new("fix-shifted");
+    dir.write("data.yaml", DATA_YAML);
+    dir.png("images/train/a.png", 64, 48, 1);
+    dir.png("images/val/b.png", 64, 48, 2);
+    // The left person's box moved right: past the border, and on top of the
+    // right person once clipped. Clipping would hide the shift.
+    let label = "0 0.81 0.54 0.53 0.48\n0 0.74 0.53 0.34 0.58\n";
+    dir.write("labels/train/a.txt", label);
+    dir.write("labels/val/b.txt", "0 0.5 0.5 0.2 0.2\n");
+    let (code, stdout, stderr) = labelint(&["fix", s(dir.path()), "--write"]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(
+        stdout.contains("skipped[box-out-of-bounds]: clipped, the box would lie on object 1 of the same class (IoU 0.65)"),
+        "{stdout}"
+    );
+    assert_eq!(
+        fs::read_to_string(dir.path().join("labels/train/a.txt")).unwrap(),
+        label
+    );
+}

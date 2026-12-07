@@ -18,6 +18,15 @@ All notable changes to this project are documented here. The format follows
   dataset; `roboflow.py` uses the source-photo names of a Roboflow export as
   the truth for leakage. Results for 0.6.0 are in the README.
 
+### Fixed
+
+- `fix` no longer clips a box that, clipped, would lie on another object of
+  its class (IoU 0.5 or more). Such a box was most likely moved from where it
+  belongs, and clipping turned it into a box that lints clean but labels the
+  wrong object. A Gemini agent using `labelint mcp` found this on a box
+  planted in Construction Site Safety; `fix` now leaves it for a person and
+  says why.
+
 ## [0.6.0] - 2026-12-07
 
 ### Added

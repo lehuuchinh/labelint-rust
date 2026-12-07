@@ -9,7 +9,8 @@
 //!   to the point, since two different shapes can have the same box;
 //! - `box-out-of-bounds`: the box is clipped to the image, and so are its
 //!   polygon and keypoints. An object with nothing left inside the image is
-//!   removed.
+//!   removed. A box that would lie on another object of its class once
+//!   clipped is left alone: it was more likely moved than drawn too large.
 //!
 //! Everything else in a label file stays as it was: other lines, line endings,
 //! the order of JSON keys, and the comments and indentation of an XML file.
@@ -209,6 +210,17 @@ pub fn plan(ds: &Dataset, issues: &[Issue], rules: &[Rule]) -> Plan {
             out.skipped.push(skip(
                 issue,
                 "the boxes match but the polygons or keypoints differ, so which one to keep is a judgement call; look at the image",
+            ));
+            continue;
+        }
+        if action_of(issue.rule) == Action::Clip
+            && let Some((other, iou)) = clip_lands_on(item, k)
+        {
+            out.skipped.push(skip(
+                issue,
+                &format!(
+                    "clipped, the box would lie on object {other} of the same class (IoU {iou:.2}), so it is more likely shifted than too large and clipping would hide that; look at the image"
+                ),
             ));
             continue;
         }
@@ -440,6 +452,24 @@ fn check_size(item: &Item, issue: &Issue) -> std::result::Result<(), String> {
         )),
         _ => Ok(()),
     }
+}
+
+/// The object of the same class that object `k` would cover once clipped,
+/// with the IoU, when it covers one by half or more. A box that sticks out of
+/// the image and lands on another object when clipped was most likely moved
+/// from where it belongs (a Gemini agent found one such box, which clipping
+/// had turned into a box that lints clean but labels the wrong object).
+fn clip_lands_on(item: &Item, k: usize) -> Option<(usize, f64)> {
+    let a = &item.annotations[k];
+    let (w, h) = bounds(item, a);
+    let clipped = clip_box(&a.bbox, w, h)?;
+    item.annotations
+        .iter()
+        .enumerate()
+        .filter(|&(j, b)| j != k && b.class_id == a.class_id && b.space == a.space)
+        .map(|(j, b)| (j, clipped.iou(&b.bbox)))
+        .filter(|&(_, iou)| iou >= 0.5)
+        .max_by(|x, y| x.1.total_cmp(&y.1))
 }
 
 /// The box clipped to `w` x `h`, or `None` when nothing is left inside.

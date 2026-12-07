@@ -193,7 +193,9 @@ order and layout, and a VOC file keeps its comments and indentation. A box is
 not clipped when the annotation gives the image another size than it has
 (`size-mismatch`): the image was probably resized after labelling, and the box
 fits the old size. On the CPPE-5 dataset, that is true of all 22 boxes outside
-their image. Fix the size first.
+their image. Fix the size first. Nor is a box clipped when, clipped, it would
+lie on another object of its class: it was more likely moved than drawn too
+large, and clipping would only hide that.
 
 Issues that `labelint.toml` allows or ignores are not fixed. `--rule` picks
 rules, and `--output json` gives the planned changes to scripts and agents.
