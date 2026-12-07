@@ -55,9 +55,10 @@ raises `schema` and is listed in the changelog. Rule codes never change.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `format` | string | `yolo`, `coco` or `voc`. |
+| `format` | string | `yolo`, `coco`, `voc` or `imagefolder` (classification, one folder per class). |
 | `images` | integer | Images checked. |
-| `annotations` | integer | Objects checked. |
+| `annotations` | integer | Objects checked (0 for classification). |
+| `classes` | integer | Classes in the class list. |
 | `errors`, `warnings`, `notes` | integer | Issues of each severity in `issues`. |
 | `elapsed_ms` | integer | Wall time. |
 | `settings` | string, optional | The settings file used (`labelint.toml` or `pyproject.toml`). |
@@ -88,7 +89,10 @@ The statistics remain top-level fields. `missing_images` counts dataset items
 whose image files are missing. `labels_without_image` counts orphan YOLO label
 files, which do not create dataset items. It is 0 on clean datasets and formats
 that do not report orphan labels. The text report shows this separate count
-only when it is greater than 0.
+only when it is greater than 0. Each entry of `classes` has `images_per_split`,
+the images with the class in each split, by split name. For a classification
+dataset, `images` is the number of images of the class and `annotations` is 0,
+and `background_images` counts the images that are not in a class folder.
 
 ## `labelint fix --output json`
 

@@ -19,7 +19,7 @@ use rmcp::{ErrorData, ServerHandler, ServiceExt, schemars, tool, tool_handler, t
 use serde::Deserialize;
 use serde_json::Value;
 
-const INSTRUCTIONS: &str = "labelint checks computer-vision datasets (YOLO, COCO, Pascal VOC) for label errors, missing files and images shared between train and val.
+const INSTRUCTIONS: &str = "labelint checks computer-vision datasets (YOLO, COCO, Pascal VOC detection datasets, and classification datasets with one folder per class) for label errors, missing files and images shared between train and val.
 
 Start with `lint` on the dataset. Each issue names its rule, file, line, `image` and `annotation` (the object's number in the image). `explain_rule` says what a rule means and how to fix its issues. `show_image` draws an image with its labels and highlights one object, so you can see whether a label is right before you change it.
 

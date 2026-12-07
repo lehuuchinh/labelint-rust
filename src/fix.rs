@@ -239,6 +239,8 @@ pub fn plan(ds: &Dataset, issues: &[Issue], rules: &[Rule]) -> Plan {
             }
             Format::Coco => coco_change(item, ann, issue),
             Format::Voc => voc_change(item, ann, issue),
+            // Classification datasets have no objects, so no box issues.
+            Format::ImageFolder => Ok(None),
         };
         match change {
             Ok(Some(change)) => files
@@ -594,6 +596,7 @@ fn rewrite_file(f: &FileFix) -> Result<(String, String, usize, Vec<Skipped>)> {
         Format::Yolo => rewrite_yolo(&text, f, &mut skipped),
         Format::Coco => rewrite_coco(&text, f, &mut skipped)?,
         Format::Voc => rewrite_voc(&text, f, &mut skipped)?,
+        Format::ImageFolder => (text.clone(), 0),
     };
     Ok((text, new, changed, skipped))
 }

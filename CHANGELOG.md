@@ -8,6 +8,14 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Image classification datasets with one folder per class, as torchvision's
+  `ImageFolder` and Ultralytics' classify task read them
+  (`<split>/<class>/<image>`, or `<class>/<image>` without splits). They are
+  detected from the layout or chosen with `--format imagefolder`. The file
+  rules, `unused-class`, `--deep` duplicates and leakage, and `show` work on
+  them; an image outside a class folder is `missing-label`. `stats` lists the
+  images of each class in each split, and its JSON has `images_per_split` for
+  every class. The lint summary has `classes`.
 - `fix --diff` prints the planned changes as a unified diff, with paths
   relative to the dataset folder, so they can be reviewed or applied with
   `git apply` or `patch -p1`. It keeps CRLF line endings and stays fast on

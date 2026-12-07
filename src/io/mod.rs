@@ -1,6 +1,7 @@
 //! Loading datasets from disk.
 
 mod coco;
+mod folder;
 mod voc;
 mod yolo;
 
@@ -30,6 +31,7 @@ pub struct LoadOptions {
 }
 
 /// Loads the dataset at `path` (a directory, a YOLO `data.yaml` or a COCO `.json`).
+/// A directory of class folders is a classification dataset.
 pub fn load(path: &Path, opts: &LoadOptions) -> Result<Dataset> {
     if !path.exists() {
         return Err(Error::Invalid(format!(
@@ -45,6 +47,7 @@ pub fn load(path: &Path, opts: &LoadOptions) -> Result<Dataset> {
         Format::Yolo => yolo::load(path, opts),
         Format::Coco => coco::load(path, opts),
         Format::Voc => voc::load(path, opts),
+        Format::ImageFolder => folder::load(path, opts),
     }
 }
 
@@ -80,11 +83,16 @@ pub fn detect_format(path: &Path) -> Result<Format> {
     if has_extension(path, "json") || coco::find_nested_json(path).is_some() {
         return Ok(Format::Coco);
     }
+    // Before the loose YOLO signs below: a `classes.txt` next to the class
+    // folders does not make them a YOLO dataset.
+    if folder::looks_like(path) {
+        return Ok(Format::ImageFolder);
+    }
     if has_extension(path, "txt") || path.join("images").is_dir() {
         return Ok(Format::Yolo);
     }
     Err(Error::Invalid(format!(
-        "cannot detect the dataset format of `{}`; use --format yolo|coco|voc",
+        "cannot detect the dataset format of `{}`; use --format yolo|coco|voc|imagefolder",
         path.display()
     )))
 }

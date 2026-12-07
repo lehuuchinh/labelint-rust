@@ -1,0 +1,367 @@
+//! Image classification datasets stored as one folder per class.
+//!
+//! This is the layout of torchvision's `ImageFolder` and of Ultralytics'
+//! classify task: `<root>/<split>/<class>/.../image.jpg`, or
+//! `<root>/<class>/.../image.jpg` without splits. Each class folder is read
+//! with all its subfolders, as `ImageFolder` does, and class ids are the
+//! positions of the folder names in sorted order.
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use super::LoadOptions;
+use crate::error::{Error, Result};
+use crate::fsutil::walk_files;
+use crate::model::{Class, Dataset, Format, Item, display_path, is_image};
+
+/// Folder names read as splits, in the order splits are listed.
+pub(crate) const SPLIT_NAMES: [&str; 5] = ["train", "val", "valid", "validation", "test"];
+
+/// Folders that mark a detection dataset (`images/` next to `labels/`).
+const DETECTION_DIRS: [&str; 2] = ["images", "labels"];
+
+/// Files that mark a detection dataset.
+const DATASET_FILES: [&str; 2] = ["data.yaml", "data.yml"];
+
+/// Inside a class folder: folders (lowercase) of a detection dataset, such as
+/// one unpacked into a wrapper folder (`coco8/labels/`, `BCCD/Annotations/`).
+/// Not `images/`: Tiny ImageNet keeps `<class>/images/`.
+const MARKER_DIRS: [&str; 3] = ["labels", "annotations", "jpegimages"];
+
+/// Entries read per folder when looking for markers, to stay fast on large
+/// class folders.
+const MARKER_SCAN: usize = 500;
+
+pub(crate) fn load(root: &Path, opts: &LoadOptions) -> Result<Dataset> {
+    if opts.classes_file.is_some() {
+        return Err(Error::Invalid(String::from(
+            "--classes is not used with class folders: the class names are the folder names",
+        )));
+    }
+    if !root.is_dir() {
+        return Err(Error::Invalid(format!(
+            "`{}` is not a directory; a classification dataset is a folder of class folders",
+            root.display()
+        )));
+    }
+    let splits = split_dirs(root);
+    let mut names = BTreeSet::new();
+    for (_, dir) in &splits {
+        for class_dir in subdirs(dir) {
+            names.insert(dir_name(&class_dir));
+        }
+    }
+    let mut ds = Dataset::new(Format::ImageFolder, root.to_path_buf());
+    ds.classes = names
+        .iter()
+        .enumerate()
+        .map(|(i, name)| Class {
+            id: i as i64,
+            name: name.clone(),
+        })
+        .collect();
+    ds.classes_known = true;
+    let id_of = |name: &str| names.iter().position(|n| n == name).map(|i| i as i64);
+
+    for (split, dir) in &splits {
+        for path in direct_files(dir).filter(|p| is_image(p)) {
+            // `ImageFolder` reads only files inside a class folder.
+            ds.items.push(Item {
+                split: split.clone(),
+                rel_name: dir_name(&path),
+                image_path: path,
+                image_exists: true,
+                label_missing: true,
+                ..Item::default()
+            });
+        }
+        for class_dir in subdirs(dir) {
+            let id = id_of(&dir_name(&class_dir));
+            for path in walk_files(&class_dir).into_iter().filter(|p| is_image(p)) {
+                let rel = path.strip_prefix(dir).unwrap_or(&path);
+                ds.items.push(Item {
+                    split: split.clone(),
+                    rel_name: display_path(rel),
+                    image_path: path.clone(),
+                    image_exists: true,
+                    labels: id.into_iter().collect(),
+                    ..Item::default()
+                });
+            }
+        }
+    }
+    if ds.items.iter().all(|i| i.labels.is_empty()) {
+        return Err(Error::Invalid(format!(
+            "no images in class folders under `{}`; expected `<class>/<image>` or `<split>/<class>/<image>`",
+            root.display()
+        )));
+    }
+    Ok(ds)
+}
+
+/// Whether `root` is laid out as class folders: some folder inside it (or
+/// inside a split folder) holds images, and nothing marks it as a detection
+/// dataset. A folder that holds a dataset of its own (`coco8/images/...`) is
+/// not a class.
+pub(crate) fn looks_like(root: &Path) -> bool {
+    let splits = split_dirs(root);
+    let marked = |dir: &Path| {
+        DETECTION_DIRS.iter().any(|d| dir.join(d).is_dir())
+            || DATASET_FILES.iter().any(|f| dir.join(f).is_file())
+    };
+    if marked(root) || splits.iter().any(|(_, dir)| marked(dir)) {
+        return false;
+    }
+    let class_dirs: Vec<PathBuf> = splits
+        .iter()
+        .flat_map(|(_, dir)| subdirs(dir))
+        .filter(|dir| has_image(dir, 3))
+        .collect();
+    // Classification needs two classes; one folder of images is more likely
+    // a wrapper around some other dataset.
+    let names: BTreeSet<String> = class_dirs.iter().map(|d| dir_name(d)).collect();
+    names.len() >= 2 && !class_dirs.iter().any(|dir| has_marker(dir, 2))
+}
+
+/// Whether `dir`, or a folder at most `depth` levels below it, holds files of
+/// a detection dataset: a [`MARKER_DIRS`] folder, a `data.yaml`, or `.xml` or
+/// `.json` annotations.
+fn has_marker(dir: &Path, depth: usize) -> bool {
+    let Ok(read) = fs::read_dir(dir) else {
+        return false;
+    };
+    let mut later = Vec::new();
+    for entry in read.flatten().take(MARKER_SCAN) {
+        let name = entry.file_name().to_string_lossy().to_lowercase();
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        if kind.is_dir() {
+            if MARKER_DIRS.contains(&name.as_str()) {
+                return true;
+            }
+            if depth > 0 && !name.starts_with('.') {
+                later.push(entry.path());
+            }
+        } else if DATASET_FILES.contains(&name.as_str())
+            || name.ends_with(".xml")
+            || name.ends_with(".json")
+        {
+            return true;
+        }
+    }
+    later.iter().any(|d| has_marker(d, depth - 1))
+}
+
+/// The folders that hold class folders, with their split names: the split
+/// folders when there are any, else the root with an empty split name.
+fn split_dirs(root: &Path) -> Vec<(String, PathBuf)> {
+    let mut found: Vec<(usize, String, PathBuf)> = subdirs(root)
+        .into_iter()
+        .filter_map(|dir| {
+            let name = dir_name(&dir);
+            let rank = SPLIT_NAMES
+                .iter()
+                .position(|s| s.eq_ignore_ascii_case(&name))?;
+            Some((rank, name, dir))
+        })
+        .collect();
+    if found.is_empty() {
+        return vec![(String::new(), root.to_path_buf())];
+    }
+    found.sort();
+    found
+        .into_iter()
+        .map(|(_, name, dir)| (name, dir))
+        .collect()
+}
+
+/// Subfolders of `dir`, sorted, without hidden ones (`.git`, `.ipynb_checkpoints`).
+fn subdirs(dir: &Path) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = entries(dir)
+        .filter(|p| p.is_dir() && !dir_name(p).starts_with('.'))
+        .collect();
+    out.sort();
+    out
+}
+
+/// Files directly in `dir`, sorted.
+fn direct_files(dir: &Path) -> impl Iterator<Item = PathBuf> {
+    let mut out: Vec<PathBuf> = entries(dir).filter(|p| p.is_file()).collect();
+    out.sort();
+    out.into_iter()
+}
+
+fn entries(dir: &Path) -> impl Iterator<Item = PathBuf> {
+    fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+}
+
+/// Whether `dir` has an image at most `depth` folders down. Stops at the first.
+fn has_image(dir: &Path, depth: usize) -> bool {
+    let mut later = Vec::new();
+    for path in entries(dir) {
+        if path.is_file() && is_image(&path) {
+            return true;
+        }
+        if depth > 0 && path.is_dir() {
+            later.push(path);
+        }
+    }
+    later.iter().any(|d| has_image(d, depth - 1))
+}
+
+fn dir_name(path: &Path) -> String {
+    path.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Tmp(PathBuf);
+
+    impl Tmp {
+        fn new(name: &str) -> Self {
+            let dir =
+                std::env::temp_dir().join(format!("labelint-folder-{name}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).unwrap();
+            Tmp(dir)
+        }
+
+        fn touch(&self, rel: &str) {
+            let p = self.0.join(rel);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, b"x").unwrap();
+        }
+    }
+
+    impl Drop for Tmp {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn reads_splits_and_class_folders() {
+        let t = Tmp::new("splits");
+        for f in [
+            "train/dog/a.jpg",
+            "train/cat/b.png",
+            "train/cat/more/c.jpg",
+            "train/cat/notes.txt",
+            "val/cat/d.jpg",
+            "val/e.jpg",
+            "train/.ipynb_checkpoints/x.jpg",
+        ] {
+            t.touch(f);
+        }
+        assert!(looks_like(&t.0));
+        let ds = load(&t.0, &LoadOptions::default()).unwrap();
+        assert_eq!(ds.format, Format::ImageFolder);
+        let names: Vec<&str> = ds.classes.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["cat", "dog"]);
+        assert_eq!(ds.splits(), ["train", "val"]);
+        let got: Vec<(String, String, Vec<i64>, bool)> = ds
+            .items
+            .iter()
+            .map(|i| {
+                (
+                    i.split.clone(),
+                    i.rel_name.clone(),
+                    i.labels.clone(),
+                    i.label_missing,
+                )
+            })
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("train".into(), "cat/b.png".into(), vec![0], false),
+                ("train".into(), "cat/more/c.jpg".into(), vec![0], false),
+                ("train".into(), "dog/a.jpg".into(), vec![1], false),
+                ("val".into(), "e.jpg".into(), vec![], true),
+                ("val".into(), "cat/d.jpg".into(), vec![0], false),
+            ]
+        );
+    }
+
+    #[test]
+    fn reads_class_folders_without_splits() {
+        let t = Tmp::new("flat");
+        t.touch("bird/1.jpg");
+        t.touch("fish/2.JPEG");
+        let ds = load(&t.0, &LoadOptions::default()).unwrap();
+        assert_eq!(ds.splits(), [""]);
+        assert_eq!(ds.items.len(), 2);
+        assert_eq!(ds.items[1].labels, [1]);
+    }
+
+    #[test]
+    fn detection_layouts_are_not_class_folders() {
+        let t = Tmp::new("yolo");
+        t.touch("images/train/a.jpg");
+        t.touch("labels/train/a.txt");
+        assert!(!looks_like(&t.0));
+
+        let t = Tmp::new("roboflow");
+        t.touch("train/images/a.jpg");
+        t.touch("train/labels/a.txt");
+        assert!(!looks_like(&t.0));
+
+        let t = Tmp::new("flat-images");
+        t.touch("a.jpg");
+        t.touch("a.txt");
+        assert!(!looks_like(&t.0));
+
+        // A YOLO dataset inside a wrapper folder, as Ultralytics' zips unpack.
+        let t = Tmp::new("wrapped");
+        t.touch("coco8/data.yaml");
+        t.touch("coco8/images/train/a.jpg");
+        assert!(!looks_like(&t.0));
+        let t = Tmp::new("wrapped-no-yaml");
+        t.touch("dota8/images/train/a.jpg");
+        t.touch("dota8/labels/train/a.txt");
+        assert!(!looks_like(&t.0));
+
+        // A folder of datasets, one of them Pascal VOC.
+        let t = Tmp::new("datasets");
+        t.touch("bccd/BCCD/Annotations/a.xml");
+        t.touch("bccd/BCCD/JPEGImages/a.jpg");
+        t.touch("bccd/example.jpg");
+        t.touch("other/x.jpg");
+        assert!(!looks_like(&t.0));
+
+        // One class folder is not enough to guess classification.
+        let t = Tmp::new("one-class");
+        t.touch("photos/a.jpg");
+        assert!(!looks_like(&t.0));
+    }
+
+    #[test]
+    fn class_folders_may_hold_image_subfolders() {
+        // Tiny ImageNet: `<class>/images/*.JPEG` next to a box list.
+        let t = Tmp::new("tiny");
+        t.touch("train/n01/images/a.JPEG");
+        t.touch("train/n01/n01_boxes.txt");
+        t.touch("train/n02/images/b.JPEG");
+        assert!(looks_like(&t.0));
+        let ds = load(&t.0, &LoadOptions::default()).unwrap();
+        assert_eq!(ds.items[0].rel_name, "n01/images/a.JPEG");
+    }
+
+    #[test]
+    fn no_images_in_class_folders_is_an_error() {
+        let t = Tmp::new("empty");
+        t.touch("train/cat/readme.md");
+        t.touch("train/a.jpg");
+        assert!(load(&t.0, &LoadOptions::default()).is_err());
+    }
+}

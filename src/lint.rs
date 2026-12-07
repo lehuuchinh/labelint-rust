@@ -284,7 +284,7 @@ pub(crate) fn locate(format: Format, item: &Item, ann: &Annotation) -> Where {
                 name,
             }
         }
-        Format::Yolo | Format::Voc => Where {
+        Format::Yolo | Format::Voc | Format::ImageFolder => Where {
             file,
             line: ann.line,
             prefix: String::new(),
@@ -340,9 +340,12 @@ fn check_item(ctx: &Ctx<'_>, item: &Item) -> Vec<Issue> {
         );
     }
     if item.label_missing {
-        out.push(
-            Issue::new(Rule::MissingLabel, "image has no label file").file(item.image_display()),
-        );
+        let msg = if ctx.ds.format.is_classification() {
+            "image is not in a class folder, so it has no class"
+        } else {
+            "image has no label file"
+        };
+        out.push(Issue::new(Rule::MissingLabel, msg).file(item.image_display()));
     } else if item.label_empty {
         out.push(
             Issue::new(Rule::EmptyLabel, "label file has no objects").file(item.label_display()),
@@ -514,15 +517,25 @@ fn check_classes(ds: &Dataset) -> Vec<Issue> {
     let used: BTreeSet<i64> = ds
         .items
         .iter()
-        .flat_map(|i| i.annotations.iter().map(|a| a.class_id))
+        .flat_map(|i| {
+            i.annotations
+                .iter()
+                .map(|a| a.class_id)
+                .chain(i.labels.iter().copied())
+        })
         .collect();
+    let what = if ds.format.is_classification() {
+        "no images"
+    } else {
+        "no annotations"
+    };
     ds.classes
         .iter()
         .filter(|c| !used.contains(&c.id))
         .map(|c| {
             Issue::new(
                 Rule::UnusedClass,
-                format!("class {} (`{}`) has no annotations", c.id, c.name),
+                format!("class {} (`{}`) has {what}", c.id, c.name),
             )
         })
         .collect()

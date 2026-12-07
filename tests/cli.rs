@@ -2061,3 +2061,73 @@ fn fix_does_not_clip_a_box_onto_another_object() {
         label
     );
 }
+
+#[test]
+fn class_folders_are_a_classification_dataset() {
+    let dir = TempDir::new("classify");
+    dir.noise("train/cat/a.png", 64, 48, 1);
+    dir.noise("train/cat/nested/b.png", 64, 48, 2);
+    dir.noise("train/dog/c.png", 64, 48, 3);
+    dir.write("train/bird/readme.txt", "no pictures yet\n");
+    dir.noise("val/cat/d.png", 64, 48, 4);
+    // The same picture as train/dog/c.png.
+    dir.noise("val/dog/e.png", 64, 48, 3);
+    dir.noise("val/stray.png", 64, 48, 5);
+
+    let (code, v) = json_lint(&[s(dir.path()), "--deep"]);
+    assert_eq!(code, 1, "{v:#}");
+    assert_eq!(v["summary"]["format"], "imagefolder");
+    assert_eq!(v["summary"]["images"], 6);
+    assert_eq!(v["summary"]["classes"], 3);
+    let missing = find(&v, "missing-label");
+    assert_eq!(missing["split"], "val");
+    assert!(
+        missing["message"]
+            .as_str()
+            .unwrap()
+            .contains("not in a class folder"),
+        "{missing:#}"
+    );
+    assert!(
+        find(&v, "unused-class")["message"]
+            .as_str()
+            .unwrap()
+            .contains("`bird`) has no images")
+    );
+    assert!(rules_of(&v).contains(&"split-leakage".to_string()), "{v:#}");
+
+    let (_, stdout, _) = labelint(&["lint", s(dir.path())]);
+    assert!(
+        stdout.contains("6 images in 3 classes (imagefolder)"),
+        "{stdout}"
+    );
+
+    let (code, stdout, _) = labelint(&["stats", s(dir.path()), "--output", "json"]);
+    assert_eq!(code, 0);
+    let st: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(st["annotations"], 0);
+    assert_eq!(st["background_images"], 1);
+    let cat = &st["classes"][1];
+    assert_eq!(cat["name"], "cat");
+    assert_eq!(cat["images"], 3);
+    assert_eq!(cat["images_per_split"]["train"], 2);
+    assert_eq!(cat["images_per_split"]["val"], 1);
+
+    let (code, stdout, _) = labelint(&["stats", s(dir.path())]);
+    assert_eq!(code, 0);
+    assert!(
+        stdout.contains("imagefolder dataset: 6 images, 3 classes"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("images outside class folders (no class): 1"));
+
+    // Forcing the format works (warnings only without --deep), and
+    // detection-only commands refuse.
+    let (code, _, stderr) = labelint(&["lint", s(dir.path()), "--format", "imagefolder"]);
+    assert_eq!(code, 0, "{stderr}");
+    let out = dir.path().join("out");
+    let (code, _, stderr) = labelint(&["convert", s(dir.path()), "--to", "yolo", "--out", s(&out)]);
+    assert_ne!(code, 0);
+    assert!(stderr.contains("classification dataset"), "{stderr}");
+    assert!(!out.exists());
+}

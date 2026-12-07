@@ -70,7 +70,8 @@ enum Command {
 
 #[derive(Args)]
 struct DatasetArgs {
-    /// Dataset directory, YOLO data.yaml, or COCO .json file
+    /// Dataset directory, YOLO data.yaml, or COCO .json file (a directory of
+    /// class folders is read as a classification dataset)
     path: PathBuf,
     /// Input format (detected when omitted)
     #[arg(long, value_enum)]
@@ -106,6 +107,9 @@ enum FormatArg {
     Yolo,
     Coco,
     Voc,
+    /// One folder per class (classification)
+    #[value(name = "imagefolder")]
+    ImageFolder,
 }
 
 impl From<FormatArg> for Format {
@@ -114,6 +118,7 @@ impl From<FormatArg> for Format {
             FormatArg::Yolo => Format::Yolo,
             FormatArg::Coco => Format::Coco,
             FormatArg::Voc => Format::Voc,
+            FormatArg::ImageFolder => Format::ImageFolder,
         }
     }
 }
@@ -465,6 +470,9 @@ fn lint(args: LintArgs, p: &Palette) -> Result<ExitCode> {
     }
     let mut issues = labelint::lint(&mut ds, &opts);
     if let Some(path) = &args.predictions {
+        if ds.format.is_classification() {
+            bail!("--predictions takes detections, and this is a classification dataset");
+        }
         let preds = labelint::predict::load(path, &ds)
             .with_context(|| format!("cannot load predictions `{}`", path.display()))?;
         issues.extend(preds.issues.iter().cloned());
@@ -659,6 +667,11 @@ fn stats(args: StatsArgs, p: &Palette) -> Result<ExitCode> {
         out.flush()?;
         return Ok(ExitCode::SUCCESS);
     }
+    if s.format.is_classification() {
+        write_class_stats(&mut out, &s, p)?;
+        out.flush()?;
+        return Ok(ExitCode::SUCCESS);
+    }
     let bold = p.bold;
     writeln!(
         out,
@@ -756,8 +769,90 @@ fn stats(args: StatsArgs, p: &Palette) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// `stats` text for a classification dataset: images per class and split.
+fn write_class_stats(out: &mut dyn Write, s: &labelint::stats::Stats, p: &Palette) -> Result<()> {
+    let bold = p.bold;
+    writeln!(
+        out,
+        "{bold}{}{bold:#} dataset: {} images, {} classes",
+        s.format,
+        group_digits(s.images),
+        s.classes.len()
+    )?;
+    if s.background_images > 0 {
+        writeln!(
+            out,
+            "images outside class folders (no class): {}",
+            group_digits(s.background_images)
+        )?;
+    }
+    let splits: Vec<&str> = s.splits.iter().map(|sp| sp.name.as_str()).collect();
+    let heading = |name: &str| if name.is_empty() { "images" } else { name }.to_string();
+    let width = |name: &str| heading(name).chars().count().max(8);
+    let name_width = s
+        .classes
+        .iter()
+        .map(|c| c.name.chars().count())
+        .max()
+        .unwrap_or(4)
+        .clamp(4, 30);
+    let labelled: usize = s.classes.iter().map(|c| c.images).sum();
+    write!(
+        out,
+        "
+  {:>5}  {:<name_width$}",
+        "id", "name"
+    )?;
+    for name in &splits {
+        write!(out, "  {:>w$}", heading(name), w = width(name))?;
+    }
+    writeln!(out, "  {:>6}", "share")?;
+    for c in &s.classes {
+        write!(out, "  {:>5}  {:<name_width$}", c.id, c.name)?;
+        for name in &splits {
+            let n = c.images_per_split.get(*name).copied().unwrap_or(0);
+            // A class with no images in a split stands out.
+            let cell = format!("{:>w$}", group_digits(n), w = width(name));
+            if n == 0 {
+                let warn = p.warning;
+                write!(out, "  {warn}{cell}{warn:#}")?;
+            } else {
+                write!(out, "  {cell}")?;
+            }
+        }
+        let share = 100.0 * c.images as f64 / labelled.max(1) as f64;
+        writeln!(out, "  {share:>5.1}%")?;
+    }
+    if splits.len() > 1 {
+        write!(out, "  {:>5}  {:<name_width$}", "", "all")?;
+        for (name, sp) in splits.iter().zip(&s.splits) {
+            write!(out, "  {:>w$}", group_digits(sp.images), w = width(name))?;
+        }
+        writeln!(out)?;
+    }
+    if !s.image_sizes.is_empty() {
+        let sizes: Vec<String> = s
+            .image_sizes
+            .iter()
+            .map(|i| format!("{}x{} ({})", i.width, i.height, group_digits(i.count)))
+            .collect();
+        writeln!(
+            out,
+            "
+{bold}Image sizes{bold:#}: {}",
+            sizes.join(", ")
+        )?;
+    }
+    Ok(())
+}
+
 fn convert(args: ConvertArgs) -> Result<ExitCode> {
     let mut ds = args.dataset.load_with(true)?;
+    if ds.format.is_classification() {
+        bail!(
+            "convert writes detection datasets (YOLO, COCO), and this is a classification dataset"
+        );
+    }
     labelint::lint::probe_sizes(&mut ds);
     let opts = ConvertOptions {
         target: match args.to {
@@ -842,6 +937,11 @@ fn split(args: SplitArgs) -> Result<ExitCode> {
         bail!("--hash-distance must be between 0 and 64");
     }
     let ds = args.dataset.load()?;
+    if ds.format.is_classification() {
+        bail!(
+            "split writes Ultralytics image lists, which the classify task does not read: it takes one folder per split"
+        );
+    }
     let mut links = Vec::new();
     if args.group == Grouping::NearDuplicates {
         links = labelint::phash::near_duplicate_links(&ds, args.hash_distance);
