@@ -84,6 +84,8 @@ pub enum Rule {
     /// A class folder holds no images, so torchvision's ImageFolder refuses
     /// to load the split.
     EmptyClassFolder,
+    /// A class has boxes in some split but none in an evaluation split.
+    ClassMissingInSplit,
     /// Class names could not be found, so class ids cannot be validated.
     NoClassNames,
     /// Two images in the same split are (near-)identical.
@@ -102,7 +104,7 @@ pub enum Rule {
 
 impl Rule {
     /// All rules, in documentation order.
-    pub const ALL: [Rule; 28] = [
+    pub const ALL: [Rule; 29] = [
         Rule::ParseError,
         Rule::MixedLabelRows,
         Rule::ClassOutOfRange,
@@ -124,6 +126,7 @@ impl Rule {
         Rule::UnusedClass,
         Rule::HiddenClassFolder,
         Rule::EmptyClassFolder,
+        Rule::ClassMissingInSplit,
         Rule::NoClassNames,
         Rule::DuplicateImage,
         Rule::SplitLeakage,
@@ -157,6 +160,7 @@ impl Rule {
             Rule::UnusedClass => "unused-class",
             Rule::HiddenClassFolder => "hidden-class-folder",
             Rule::EmptyClassFolder => "empty-class-folder",
+            Rule::ClassMissingInSplit => "class-missing-in-split",
             Rule::NoClassNames => "no-class-names",
             Rule::DuplicateImage => "duplicate-image",
             Rule::SplitLeakage => "split-leakage",
@@ -191,6 +195,7 @@ impl Rule {
             | Rule::ExtremeAspectRatio
             | Rule::UnusedClass
             | Rule::HiddenClassFolder
+            | Rule::ClassMissingInSplit
             | Rule::DuplicateImage
             | Rule::UnlabeledObject
             | Rule::WrongClass
@@ -232,6 +237,9 @@ impl Rule {
             }
             Rule::EmptyClassFolder => {
                 "Class folder has no images; torchvision's ImageFolder refuses to load the split."
+            }
+            Rule::ClassMissingInSplit => {
+                "Class has boxes in training but none in a validation or test split."
             }
             Rule::NoClassNames => "Class names not found, so class ids cannot be validated.",
             Rule::DuplicateImage => "Near-identical images inside one split (--deep).",
@@ -318,6 +326,9 @@ impl Rule {
             }
             Rule::EmptyClassFolder => {
                 "Add images of that class to the folder, or remove the folder. A folder whose files are all non-images counts as empty."
+            }
+            Rule::ClassMissingInSplit => {
+                "The class cannot be evaluated on that split: its AP is undefined and mAP silently leaves it out. Move or label some images with the class in the split, or split again with `labelint split`. If the class is not meant to be evaluated, allow the rule."
             }
             Rule::NoClassNames => {
                 "Add a data.yaml with `names`, or a classes.txt, or pass `--classes FILE`, so that class ids can be checked."

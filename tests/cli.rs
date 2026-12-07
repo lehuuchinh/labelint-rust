@@ -614,7 +614,10 @@ fn dataset_with_warnings(dir: &TempDir) {
         "0 0.25 0.25 0.2 0.2\n0 0.25 0.25 0.2 0.2\n",
     );
     fs::remove_file(dir.path().join("labels/train/img1.txt")).unwrap();
-    dir.write("labels/val/img3.txt", "0 0.5 0.5 0.01 0.01\n");
+    dir.write(
+        "labels/val/img3.txt",
+        "0 0.5 0.5 0.01 0.01\n1 0.70 0.60 0.3 0.4\n",
+    );
 }
 
 #[test]
@@ -707,7 +710,10 @@ fn baseline_hides_known_issues_and_fails_on_new_ones() {
         "labels/train/img2.txt",
         "1 0.7 0.6 0.3 0.4\n1 0.7 0.6 0.3 0.4\n",
     );
-    dir.write("labels/val/img3.txt", "0 0.5 0.5 0.2 0.2\n");
+    dir.write(
+        "labels/val/img3.txt",
+        "0 0.5 0.5 0.2 0.2\n1 0.70 0.60 0.3 0.4\n",
+    );
     let (code, stdout, _) = labelint(&["lint", s(dir.path()), "-D", "--baseline", s(&base)]);
     assert_eq!(code, 1, "{stdout}");
     assert!(stdout.contains("img2.txt"), "{stdout}");
@@ -937,7 +943,7 @@ fn stats_and_rules_commands() {
 
     let (code, stdout, _) = labelint(&["rules"]);
     assert_eq!(code, 0);
-    assert_eq!(stdout.lines().count(), 28);
+    assert_eq!(stdout.lines().count(), 29);
     assert!(stdout.contains("split-leakage") && stdout.contains("wrong-class"));
 }
 
@@ -1299,7 +1305,12 @@ fn action_fixtures_stay_valid() {
     rules.sort();
     assert_eq!(
         rules,
-        ["class-out-of-range", "missing-image", "not-normalized"],
+        [
+            "class-missing-in-split",
+            "class-out-of-range",
+            "missing-image",
+            "not-normalized"
+        ],
         "{report:#}"
     );
 }
@@ -1623,7 +1634,7 @@ fn fix_shows_changes_then_writes_them_to_yolo_labels() {
     // without width (line 4), in a file with Windows line endings.
     let before = "0 0.5 0.5 0.2 0.2\r\n0 0.5 0.5 0.2 0.2\r\n1 0.9 0.5 0.4 0.2\r\n0 0.3 0.3 0 0.1\r\n1 0.2 0.2 0.1 0.1\r\n";
     dir.write("labels/train/a.txt", before);
-    dir.write("labels/val/b.txt", "0 0.5 0.5 0.2 0.2\n");
+    dir.write("labels/val/b.txt", "0 0.5 0.5 0.2 0.2\n1 0.2 0.2 0.1 0.1\n");
     let label = dir.path().join("labels/train/a.txt");
     let path = s(dir.path());
 
@@ -1684,7 +1695,7 @@ fn fix_diff_prints_unified_diff_without_writing() {
     dir.png("images/val/b.png", 64, 48, 2);
     let before = "0 0.5 0.5 0.2 0.2\r\n0 0.5 0.5 0.2 0.2\r\n1 0.9 0.5 0.4 0.2\r\n0 0.3 0.3 0 0.1\r\n1 0.2 0.2 0.1 0.1\r\n";
     dir.write("labels/train/a.txt", before);
-    dir.write("labels/val/b.txt", "0 0.5 0.5 0.2 0.2\n");
+    dir.write("labels/val/b.txt", "0 0.5 0.5 0.2 0.2\n1 0.2 0.2 0.1 0.1\n");
     let label = dir.path().join("labels/train/a.txt");
     let path = s(dir.path());
 

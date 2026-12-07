@@ -1,7 +1,7 @@
 //! The checks.
 
 use std::cmp::Reverse;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
@@ -65,6 +65,7 @@ pub fn lint(ds: &mut Dataset, opts: &LintOptions) -> Vec<Issue> {
         .collect();
     issues.extend(per_item);
     issues.extend(check_classes(ds));
+    issues.extend(check_classes_in_splits(ds));
     issues.extend(check_repeated_images(ds));
     if opts.deep {
         issues.extend(crate::phash::find_duplicates(
@@ -659,6 +660,62 @@ fn check_classes(ds: &Dataset) -> Vec<Issue> {
     )]
 }
 
+/// Classes with boxes in some split but none in an evaluation split (any
+/// split whose name does not contain `train`). A class with no boxes at all
+/// is `unused-class`, not this.
+fn check_classes_in_splits(ds: &Dataset) -> Vec<Issue> {
+    let splits = ds.splits();
+    if splits.len() < 2 {
+        return Vec::new();
+    }
+    let mut per_split: BTreeMap<&str, BTreeSet<i64>> = BTreeMap::new();
+    for item in &ds.items {
+        per_split
+            .entry(&item.split)
+            .or_default()
+            .extend(item.annotations.iter().map(|a| a.class_id));
+    }
+    let known: BTreeSet<i64> = ds.classes.iter().map(|c| c.id).collect();
+    let used: BTreeSet<i64> = per_split
+        .values()
+        .flatten()
+        .copied()
+        // Ids outside the class list are already `class-out-of-range`.
+        .filter(|id| !ds.classes_known || known.contains(id))
+        .collect();
+    let label = |id: i64| match ds.classes.iter().find(|c| c.id == id) {
+        Some(c) => format!("{} (`{}`)", c.id, c.name),
+        None => id.to_string(),
+    };
+    splits
+        .iter()
+        .filter(|s| !s.contains("train"))
+        .filter_map(|split| {
+            let present = &per_split[split.as_str()];
+            let missing: Vec<String> = used
+                .iter()
+                .filter(|id| !present.contains(id))
+                .map(|&id| label(id))
+                .collect();
+            if missing.is_empty() {
+                return None;
+            }
+            let noun = if missing.len() == 1 {
+                "class"
+            } else {
+                "classes"
+            };
+            Some(Issue::new(
+                Rule::ClassMissingInSplit,
+                format!(
+                    "split `{split}` has no boxes of {noun} {}",
+                    missing.join(", ")
+                ),
+            ))
+        })
+        .collect()
+}
+
 /// The same image file listed in more than one split.
 fn check_repeated_images(ds: &Dataset) -> Vec<Issue> {
     // For each file: its splits, each with the first item that lists it.
@@ -933,6 +990,84 @@ mod tests {
         let found = rules(&lint(&mut ds, &opts()));
         assert!(found.contains(&Rule::UnusedClass));
         assert!(found.contains(&Rule::SplitLeakage));
+    }
+
+    #[test]
+    fn class_missing_in_an_evaluation_split() {
+        let item = |split: &str, name: &str, classes: &[i64]| Item {
+            split: split.into(),
+            image_path: name.into(),
+            image_exists: true,
+            label_path: Some("l.txt".into()),
+            annotations: classes
+                .iter()
+                .enumerate()
+                .map(|(i, &c)| {
+                    ann(
+                        c,
+                        BBox::from_cxcywh(0.2 + 0.3 * i as f64, 0.5, 0.2, 0.2),
+                        Space::Normalized,
+                        i + 1,
+                    )
+                })
+                .collect(),
+            ..Item::default()
+        };
+        let missing = |ds: &mut Dataset| -> Vec<String> {
+            lint(ds, &opts())
+                .into_iter()
+                .filter(|i| i.rule == Rule::ClassMissingInSplit)
+                .map(|i| i.message)
+                .collect()
+        };
+
+        // `dog` is in train but not in val; test has both.
+        let mut ds = dataset(
+            Format::Yolo,
+            vec![
+                item("train", "a.jpg", &[0, 1]),
+                item("val", "b.jpg", &[0]),
+                item("test", "c.jpg", &[0, 1]),
+            ],
+        );
+        assert_eq!(
+            missing(&mut ds),
+            ["split `val` has no boxes of class 1 (`dog`)"]
+        );
+
+        // Every class in every split: nothing to report.
+        let mut ds = dataset(
+            Format::Yolo,
+            vec![
+                item("train", "a.jpg", &[0, 1]),
+                item("val", "b.jpg", &[1, 0]),
+            ],
+        );
+        assert!(missing(&mut ds).is_empty());
+
+        // A train split is never an evaluation split, and a class with no
+        // boxes anywhere is `unused-class` only.
+        let mut ds = dataset(
+            Format::Yolo,
+            vec![item("train", "a.jpg", &[0]), item("val", "b.jpg", &[0])],
+        );
+        let issues = lint(&mut ds, &opts());
+        assert!(rules(&issues).contains(&Rule::UnusedClass));
+        assert!(!rules(&issues).contains(&Rule::ClassMissingInSplit));
+
+        // One split: nothing to compare with.
+        let mut ds = dataset(Format::Yolo, vec![item("", "a.jpg", &[0])]);
+        assert!(missing(&mut ds).is_empty());
+
+        // An empty val split lists every class that has boxes.
+        let mut ds = dataset(
+            Format::Yolo,
+            vec![item("train", "a.jpg", &[0, 1]), item("val", "b.jpg", &[])],
+        );
+        assert_eq!(
+            missing(&mut ds),
+            ["split `val` has no boxes of classes 0 (`cat`), 1 (`dog`)"]
+        );
     }
 
     #[test]

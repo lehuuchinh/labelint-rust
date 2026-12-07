@@ -6,6 +6,14 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- New rule `class-missing-in-split` (warning): a class that has boxes in one
+  split but none in a validation or test split cannot be evaluated there, as
+  its AP is undefined and mAP silently leaves it out. Splits with no label
+  files at all, such as a test split shipped as images only, are skipped
+  (#1).
+
 ### Changed
 
 - `unused-class` is reported once per dataset instead of once per class:
