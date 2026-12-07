@@ -1677,6 +1677,79 @@ fn fix_shows_changes_then_writes_them_to_yolo_labels() {
 }
 
 #[test]
+fn fix_diff_prints_unified_diff_without_writing() {
+    let dir = TempDir::new("fix-diff-yolo");
+    dir.write("data.yaml", DATA_YAML);
+    dir.png("images/train/a.png", 64, 48, 1);
+    dir.png("images/val/b.png", 64, 48, 2);
+    let before = "0 0.5 0.5 0.2 0.2\r\n0 0.5 0.5 0.2 0.2\r\n1 0.9 0.5 0.4 0.2\r\n0 0.3 0.3 0 0.1\r\n1 0.2 0.2 0.1 0.1\r\n";
+    dir.write("labels/train/a.txt", before);
+    dir.write("labels/val/b.txt", "0 0.5 0.5 0.2 0.2\n");
+    let label = dir.path().join("labels/train/a.txt");
+    let path = s(dir.path());
+
+    let (code, stdout, stderr) = labelint(&["fix", path, "--diff"]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    for want in [
+        "--- a/labels/train/a.txt\n",
+        "+++ b/labels/train/a.txt\n",
+        "@@ -1,5 +1,3 @@",
+        " 0 0.5 0.5 0.2 0.2\r\n",
+        "-0 0.5 0.5 0.2 0.2\r\n",
+        "-1 0.9 0.5 0.4 0.2\r\n",
+        "+1 0.85 0.5 0.3 0.2\r\n",
+        "-0 0.3 0.3 0 0.1\r\n",
+        " 1 0.2 0.2 0.1 0.1\r\n",
+    ] {
+        assert!(stdout.contains(want), "missing {want:?} in\n{stdout}");
+    }
+    assert!(
+        stderr.contains("Would fix 3 objects in 1 file (1 clipped, 2 removed)."),
+        "missing summary on stderr:\n{stderr}"
+    );
+    assert_eq!(fs::read_to_string(&label).unwrap(), before);
+
+    // If git is available, verify `git apply` applies the CRLF diff cleanly from the dataset root.
+    if std::process::Command::new("git")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+    {
+        use std::io::Write;
+        let mut child = std::process::Command::new("git")
+            .args(["apply", "-"])
+            .current_dir(dir.path())
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .as_mut()
+            .unwrap()
+            .write_all(stdout.as_bytes())
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(
+            out.status.success(),
+            "git apply failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(
+            fs::read_to_string(&label).unwrap(),
+            "0 0.5 0.5 0.2 0.2\r\n1 0.85 0.5 0.3 0.2\r\n1 0.2 0.2 0.1 0.1\r\n"
+        );
+    }
+
+    // Conflicts with --write and --output json.
+    let (code, _, _) = labelint(&["fix", path, "--diff", "--write"]);
+    assert_ne!(code, 0);
+    let (code, _, _) = labelint(&["fix", path, "--diff", "--output", "json"]);
+    assert_ne!(code, 0);
+}
+
+#[test]
 fn fix_edits_coco_files_in_place() {
     let dir = TempDir::new("fix-coco");
     dir.png("images/val/a.png", 64, 48, 1);

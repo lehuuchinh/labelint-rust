@@ -243,6 +243,10 @@ struct FixArgs {
     /// Change the label files (without it, the changes are only shown)
     #[arg(long)]
     write: bool,
+    /// Print planned changes as a unified diff without writing
+    /// (apply from the dataset directory with `git apply` or `patch -p1`)
+    #[arg(long, conflicts_with = "write")]
+    diff: bool,
     /// Rules to fix (repeatable or comma-separated) [default: degenerate-box,
     /// duplicate-box, box-out-of-bounds]
     #[arg(long, value_name = "RULE", value_delimiter = ',')]
@@ -570,6 +574,9 @@ fn fix(args: FixArgs, p: &Palette) -> Result<ExitCode> {
             .unwrap_or(defaults.bounds_tolerance_px),
         ..defaults
     };
+    if args.diff && matches!(args.output, StatsOutput::Json) {
+        bail!("--diff cannot be used with --output json");
+    }
     if !(0.0..=1.0).contains(&opts.iou_threshold) {
         bail!("--iou must be between 0 and 1");
     }
@@ -594,12 +601,21 @@ fn fix(args: FixArgs, p: &Palette) -> Result<ExitCode> {
         cfg.apply(&mut issues);
     }
     let plan = labelint::fix::plan(&ds, &issues, &rules);
+    let mut out = std::io::stdout().lock();
+    if args.diff {
+        let runtime_skipped = labelint::fix::write_diff(&mut out, &plan, p)?;
+        out.flush()?;
+        eprintln!(
+            "{}",
+            labelint::fix::diff_summary(&plan, runtime_skipped.len())
+        );
+        return Ok(ExitCode::SUCCESS);
+    }
     let applied = if args.write && !plan.is_empty() {
         Some(labelint::fix::apply(&plan)?)
     } else {
         None
     };
-    let mut out = std::io::stdout().lock();
     match args.output {
         StatsOutput::Text => labelint::fix::write_text(&mut out, &plan, applied.as_ref(), p)?,
         StatsOutput::Json => labelint::fix::write_json(&mut out, &plan, applied.as_ref())?,
