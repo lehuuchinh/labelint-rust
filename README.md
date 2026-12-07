@@ -139,6 +139,7 @@ labelint lint data.yaml --deep -o html --output-file report.html   # review in a
 labelint stats path/to/dataset           # class balance, box sizes, image sizes
 labelint convert coco/ --to yolo --out yolo/ --copy-images
 labelint split path/to/dataset --ratios 0.8,0.1,0.1 --seed 42
+labelint fix path/to/dataset             # show safe fixes; --write makes them
 labelint rules                           # every rule with its severity
 ```
 
@@ -155,6 +156,43 @@ segmentation dataset, boxes become rectangles and a polygon in several parts is
 joined into one. From COCO keypoint names with `left` and `right` in them,
 `convert` also writes the `flip_idx` Ultralytics needs to flip pose images.
 The summary says what was changed.
+
+### Fix what has one right answer
+
+`labelint fix` shows the changes for three rules, and `--write` makes them:
+
+- `degenerate-box`: a box without area is removed.
+- `duplicate-box`: the second copy is removed and the first one kept. Two
+  polygons or pose objects with the same box can still be different objects,
+  so one is removed only when it is an exact copy.
+- `box-out-of-bounds`: the box is clipped to the image, together with its
+  polygon and keypoints. An object with nothing left inside is removed.
+
+```text
+$ labelint fix site-cam
+remove[duplicate-box]: box duplicates line 1 (same class, IoU 1.00)
+  --> site-cam/labels/train/frame_004.txt:2
+  - 0 0.30 0.45 0.20 0.50
+
+clip[box-out-of-bounds]: box [272, 72, 336, 168] extends 16 px beyond the 320x240 image
+  --> site-cam/labels/train/frame_006.txt:1
+  - 0 0.95 0.50 0.20 0.40
+  + 0 0.925 0.50 0.15 0.40
+
+Would fix 2 objects in 2 files: 1 clipped, 1 removed.
+Nothing was written: run again with --write to apply these changes.
+```
+
+Only those objects change, so `git diff` shows just the fixes. Other lines of
+a YOLO file stay as they are, line endings included. A COCO file keeps its key
+order and layout, and a VOC file keeps its comments and indentation. A box is
+not clipped when the annotation gives the image another size than it has
+(`size-mismatch`): the image was probably resized after labelling, and the box
+fits the old size. On the CPPE-5 dataset, that is true of all 22 boxes outside
+their image. Fix the size first.
+
+Issues that `labelint.toml` allows or ignores are not fixed. `--rule` picks
+rules, and `--output json` gives the planned changes to scripts and agents.
 
 ### Review in a browser
 
@@ -413,8 +451,7 @@ fn main() -> Result<(), labelint::Error> {
 
 - `pip install labelint`: Python bindings, so a notebook or training script can
   call the linter directly.
-- `labelint fix` and `labelint mcp`: fixes for problems that have only one
-  right answer, and a server so that coding agents (Claude Code, Codex,
+- `labelint mcp`: a server so that coding agents (Claude Code, Codex,
   Gemini CLI, Cursor) can lint, look at the flagged images and propose fixes.
 - Classification datasets: class folders (ImageFolder, Ultralytics classify),
   CSV files and Hugging Face parquet.

@@ -171,7 +171,7 @@ fn pixel_geometry(ann: &Annotation, w: f64, h: f64) -> Option<Geometry> {
 
 /// Clips a polygon ring (`x y x y ...`) to `[0, w] x [0, h]`, one image edge
 /// at a time (Sutherland-Hodgman).
-fn clip_ring(ring: &[f64], w: f64, h: f64) -> Vec<f64> {
+pub(crate) fn clip_ring(ring: &[f64], w: f64, h: f64) -> Vec<f64> {
     let inside = |p: &[f64]| (0.0..=w).contains(&p[0]) && (0.0..=h).contains(&p[1]);
     if ring.chunks(2).all(inside) {
         // Untouched, including a closing point that repeats the first one.
@@ -222,7 +222,7 @@ fn clip_ring(ring: &[f64], w: f64, h: f64) -> Vec<f64> {
 }
 
 /// Area of a polygon ring (shoelace formula).
-fn ring_area(ring: &[f64]) -> f64 {
+pub(crate) fn ring_area(ring: &[f64]) -> f64 {
     let n = ring.len() / 2;
     let mut twice = 0.0;
     for i in 0..n {

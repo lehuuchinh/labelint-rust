@@ -35,7 +35,7 @@ and a build with the minimum supported Rust version.
 | `src/lint.rs` | The checks. |
 | `src/phash.rs` | Perceptual hashing for duplicate and leakage detection. |
 | `src/predict.rs` | `lint --predictions`: reading a model's predictions and comparing them with the labels. |
-| `src/stats.rs`, `src/convert.rs`, `src/split.rs` | The other subcommands. |
+| `src/stats.rs`, `src/convert.rs`, `src/split.rs`, `src/fix.rs` | The other subcommands. |
 | `src/report.rs` | Text, JSON and GitHub Actions output. |
 | `src/html.rs`, `src/report.html` | The HTML report: the data is built in Rust and drawn by the page's script. |
 | `tests/cli.rs` | End-to-end tests that build small datasets and run the binary. |
@@ -133,7 +133,7 @@ Closes #12
   period.
 - The area is the part of labelint the change is about, usually a module:
   `lint`, `deep`, `io`, `rules`, `report`, `cli`, `stats`, `convert`, `split`,
-  `docs`, `test`, `ci`, `deps`. Join two with a comma (`io, lint: ...`).
+  `fix`, `docs`, `test`, `ci`, `deps`. Join two with a comma (`io, lint: ...`).
 - The body explains why. Small, obvious changes can skip it.
 - Release commits are `Release X.Y.Z: <highlight>`.
 - While a pull request is open, fix review comments with new commits or

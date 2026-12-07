@@ -51,6 +51,10 @@ enum Command {
     Convert(ConvertArgs),
     /// Write a stratified train/val/test split as Ultralytics image lists
     Split(SplitArgs),
+    /// Fix the issues that have one right answer: clip boxes to the image and
+    /// remove degenerate and duplicate boxes (shows the changes; --write
+    /// applies them)
+    Fix(FixArgs),
     /// List every lint rule
     Rules,
 }
@@ -197,6 +201,34 @@ enum StatsOutput {
     Json,
 }
 
+#[derive(Args)]
+struct FixArgs {
+    #[command(flatten)]
+    dataset: DatasetArgs,
+    /// Change the label files (without it, the changes are only shown)
+    #[arg(long)]
+    write: bool,
+    /// Rules to fix (repeatable or comma-separated) [default: degenerate-box,
+    /// duplicate-box, box-out-of-bounds]
+    #[arg(long, value_name = "RULE", value_delimiter = ',')]
+    rule: Vec<Rule>,
+    /// Report style
+    #[arg(long, short, value_enum, default_value = "text")]
+    output: StatsOutput,
+    /// IoU at or above which two boxes are duplicates [default: 0.95]
+    #[arg(long, value_name = "IOU")]
+    iou: Option<f64>,
+    /// Pixels a box may extend past the image border [default: 1]
+    #[arg(long, value_name = "PX")]
+    bounds_tolerance: Option<f64>,
+    /// Read settings from FILE (default: as for `lint`)
+    #[arg(long, value_name = "FILE", conflicts_with = "no_config")]
+    config: Option<PathBuf>,
+    /// Ignore labelint.toml and pyproject.toml
+    #[arg(long)]
+    no_config: bool,
+}
+
 #[derive(Clone, Copy, ValueEnum)]
 enum TargetArg {
     Yolo,
@@ -318,18 +350,25 @@ fn run(cli: Cli) -> Result<ExitCode> {
         }
         Command::Convert(args) => convert(args),
         Command::Split(args) => split(args),
+        Command::Fix(args) => fix(args, &palette(false)),
         Command::Rules => rules(),
     }
 }
 
-fn lint(args: LintArgs, p: &Palette) -> Result<ExitCode> {
-    let config = if args.no_config {
+/// The settings to use: those in `config`, else the first settings file
+/// found from the dataset upwards, or none with `no_config`.
+fn settings(dataset: &Path, config: Option<&Path>, no_config: bool) -> Result<Option<Config>> {
+    Ok(if no_config {
         None
-    } else if let Some(path) = &args.config {
+    } else if let Some(path) = config {
         Some(Config::load(path)?)
     } else {
-        Config::discover(&args.dataset.path)?
-    };
+        Config::discover(dataset)?
+    })
+}
+
+fn lint(args: LintArgs, p: &Palette) -> Result<ExitCode> {
+    let config = settings(&args.dataset.path, args.config.as_deref(), args.no_config)?;
     let c = config
         .as_ref()
         .map(|c| &c.lint)
@@ -474,6 +513,61 @@ fn lint(args: LintArgs, p: &Palette) -> Result<ExitCode> {
     } else {
         ExitCode::SUCCESS
     })
+}
+
+fn fix(args: FixArgs, p: &Palette) -> Result<ExitCode> {
+    use labelint::fix::FIXABLE;
+    let config = settings(&args.dataset.path, args.config.as_deref(), args.no_config)?;
+    let c = config
+        .as_ref()
+        .map(|c| &c.lint)
+        .cloned()
+        .unwrap_or_default();
+    let defaults = LintOptions::default();
+    let opts = LintOptions {
+        iou_threshold: args.iou.or(c.iou).unwrap_or(defaults.iou_threshold),
+        bounds_tolerance_px: args
+            .bounds_tolerance
+            .or(c.bounds_tolerance)
+            .unwrap_or(defaults.bounds_tolerance_px),
+        ..defaults
+    };
+    if !(0.0..=1.0).contains(&opts.iou_threshold) {
+        bail!("--iou must be between 0 and 1");
+    }
+    if let Some(rule) = args.rule.iter().find(|r| !FIXABLE.contains(r)) {
+        let names: Vec<&str> = FIXABLE.iter().map(|r| r.code()).collect();
+        bail!(
+            "`{rule}` has no automatic fix; `labelint fix` fixes {}",
+            names.join(", ")
+        );
+    }
+    let rules = if args.rule.is_empty() {
+        FIXABLE.to_vec()
+    } else {
+        args.rule.clone()
+    };
+
+    let mut ds = args.dataset.load_with(true)?;
+    let mut issues = labelint::lint(&mut ds, &opts);
+    if let Some(cfg) = &config {
+        let allowed: HashSet<Rule> = cfg.allowed().into_iter().collect();
+        issues.retain(|i| !allowed.contains(&i.rule));
+        cfg.apply(&mut issues);
+    }
+    let plan = labelint::fix::plan(&ds, &issues, &rules);
+    let applied = if args.write && !plan.is_empty() {
+        Some(labelint::fix::apply(&plan)?)
+    } else {
+        None
+    };
+    let mut out = std::io::stdout().lock();
+    match args.output {
+        StatsOutput::Text => labelint::fix::write_text(&mut out, &plan, applied.as_ref(), p)?,
+        StatsOutput::Json => labelint::fix::write_json(&mut out, &plan, applied.as_ref())?,
+    }
+    out.flush()?;
+    Ok(ExitCode::SUCCESS)
 }
 
 /// A path as shown to users: relative to the current directory when it is

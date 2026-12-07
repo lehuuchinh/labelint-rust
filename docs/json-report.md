@@ -80,3 +80,61 @@ raises `schema` and is listed in the changelog. Rule codes never change.
 
 Paths are written as given on the command line, with forward slashes. Optional
 fields are left out, not set to `null`, when they do not apply.
+
+## `labelint fix --output json`
+
+`fix` writes the changes it plans, or made with `--write`, in the same way:
+one object with a `schema` version, currently 1, whose fields are only added.
+
+```json
+{
+  "schema": 1,
+  "labelint": "0.6.0",
+  "written": false,
+  "summary": {
+    "files": 2,
+    "changes": 2,
+    "removed": 1,
+    "clipped": 1,
+    "skipped": 0
+  },
+  "files": [
+    {
+      "file": "site-cam/labels/train/frame_004.txt",
+      "changes": [
+        {
+          "rule": "duplicate-box",
+          "action": "remove",
+          "message": "box duplicates line 1 (same class, IoU 1.00)",
+          "image": "site-cam/images/train/frame_004.png",
+          "line": 2,
+          "before": "0 0.30 0.45 0.20 0.50"
+        }
+      ]
+    },
+    {
+      "file": "site-cam/labels/train/frame_006.txt",
+      "changes": [
+        {
+          "rule": "box-out-of-bounds",
+          "action": "clip",
+          "message": "box [272, 72, 336, 168] extends 16 px beyond the 320x240 image",
+          "image": "site-cam/images/train/frame_006.png",
+          "line": 1,
+          "before": "0 0.95 0.50 0.20 0.40",
+          "after": "0 0.925 0.50 0.15 0.40"
+        }
+      ]
+    }
+  ],
+  "skipped": []
+}
+```
+
+| Field | Type | Meaning |
+|---|---|---|
+| `written` | boolean | Whether the changes were written (`--write`). |
+| `summary` | object | `files` and `changes` planned, how many objects are `removed` and `clipped`, and how many issues were `skipped`. |
+| `files[].file` | string | A label file to change. |
+| `files[].changes[]` | object | One object each: the `rule` and `message` of its issue, the `action` (`remove` or `clip`), its `image`, its `line` (YOLO, VOC) or `annotation_id` (COCO), and the object `before` and `after` the change. For YOLO that is the label line; for COCO the box as `[x, y, width, height]`, and for VOC as `[xmin, ymin, xmax, ymax]`. `after` is left out for a removal. |
+| `skipped[]` | object | An issue of a fixable rule that was left alone: its `rule`, `file`, `line` when known, and the `reason`. |

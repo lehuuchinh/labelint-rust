@@ -6,6 +6,19 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `labelint fix` fixes the issues that have one right answer: it removes
+  degenerate boxes and the second copy of duplicate boxes, and clips boxes
+  that stick out of the image, with their polygons and keypoints. It shows the
+  changes first and writes them with `--write`. Only those objects change:
+  other YOLO lines, line endings, COCO key order and layout, and VOC comments
+  stay as they were. A box on an image whose annotated size differs from its
+  real size is not clipped (on CPPE-5 all 22 boxes outside their image are of
+  this kind), and a polygon is removed as a duplicate only when it is an exact
+  copy. Settings in `labelint.toml` apply. `--output json` writes the plan in
+  a versioned format, described in [docs/json-report.md](docs/json-report.md).
+
 ## [0.5.0] - 2026-12-07
 
 ### Added

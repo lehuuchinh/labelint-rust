@@ -1581,3 +1581,181 @@ fn split_keeps_roboflow_copies_together() {
         "{stdout}"
     );
 }
+
+#[test]
+fn fix_shows_changes_then_writes_them_to_yolo_labels() {
+    let dir = TempDir::new("fix-yolo");
+    dir.write("data.yaml", DATA_YAML);
+    dir.png("images/train/a.png", 64, 48, 1);
+    dir.png("images/val/b.png", 64, 48, 2);
+    // A duplicate (line 2), a box past the right edge (line 3) and one
+    // without width (line 4), in a file with Windows line endings.
+    let before = "0 0.5 0.5 0.2 0.2\r\n0 0.5 0.5 0.2 0.2\r\n1 0.9 0.5 0.4 0.2\r\n0 0.3 0.3 0 0.1\r\n1 0.2 0.2 0.1 0.1\r\n";
+    dir.write("labels/train/a.txt", before);
+    dir.write("labels/val/b.txt", "0 0.5 0.5 0.2 0.2\n");
+    let label = dir.path().join("labels/train/a.txt");
+    let path = s(dir.path());
+
+    let (code, stdout, stderr) = labelint(&["fix", path]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    for want in [
+        "remove[duplicate-box]: box duplicates line 1",
+        "clip[box-out-of-bounds]: box [44.8, 19.2, 70.4, 28.8] extends 6.4 px",
+        "  - 1 0.9 0.5 0.4 0.2\n  + 1 0.85 0.5 0.3 0.2\n",
+        "remove[degenerate-box]",
+        "Would fix 3 objects in 1 file: 1 clipped, 2 removed.",
+        "run again with --write",
+    ] {
+        assert!(stdout.contains(want), "missing {want:?} in\n{stdout}");
+    }
+    assert_eq!(fs::read_to_string(&label).unwrap(), before);
+
+    let (_, stdout, _) = labelint(&["fix", path, "--output", "json"]);
+    let plan: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(plan["schema"], 1);
+    assert_eq!(plan["written"], false);
+    assert_eq!(plan["summary"]["changes"], 3);
+    let change = &plan["files"][0]["changes"][1];
+    assert_eq!(change["rule"], "box-out-of-bounds");
+    assert_eq!(change["line"], 3);
+    assert_eq!(change["after"], "1 0.85 0.5 0.3 0.2");
+    assert!(change["image"].as_str().unwrap().ends_with("a.png"));
+
+    // Settings that allow a rule keep its issues.
+    dir.write("labelint.toml", "[lint]\nallow = [\"duplicate-box\"]\n");
+    let (_, stdout, _) = labelint(&["fix", path]);
+    assert!(stdout.contains("Would fix 2 objects"), "{stdout}");
+    fs::remove_file(dir.path().join("labelint.toml")).unwrap();
+
+    let (code, stdout, stderr) = labelint(&["fix", path, "--write"]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(
+        stdout.contains("Fixed 3 objects in 1 file: 1 clipped, 2 removed"),
+        "{stdout}"
+    );
+    assert_eq!(
+        fs::read_to_string(&label).unwrap(),
+        "0 0.5 0.5 0.2 0.2\r\n1 0.85 0.5 0.3 0.2\r\n1 0.2 0.2 0.1 0.1\r\n"
+    );
+    let (code, report) = json_lint(&[path]);
+    assert_eq!(code, 0, "{report:#}");
+    assert!(rules_of(&report).is_empty(), "{report:#}");
+    let (_, stdout, _) = labelint(&["fix", path]);
+    assert!(stdout.contains("Nothing to fix"), "{stdout}");
+}
+
+#[test]
+fn fix_edits_coco_files_in_place() {
+    let dir = TempDir::new("fix-coco");
+    dir.png("images/val/a.png", 64, 48, 1);
+    let json = r#"{
+  "info": {"description": "keys keep their order"},
+  "images": [{"id": 1, "file_name": "a.png", "width": 64, "height": 48}],
+  "annotations": [
+    {"id": 1, "image_id": 1, "category_id": 1, "bbox": [10, 10, 20, 20], "area": 400, "iscrowd": 0},
+    {"id": 2, "image_id": 1, "category_id": 1, "bbox": [50, 10, 30, 20], "area": 600, "iscrowd": 0,
+     "segmentation": [[50, 10, 80, 10, 80, 30, 50, 30]]},
+    {"id": 3, "image_id": 1, "category_id": 1, "bbox": [10, 10, 20, 20], "area": 400, "iscrowd": 0},
+    {"id": 4, "image_id": 1, "category_id": 1, "bbox": [5, 5, 0, 10], "area": 0, "iscrowd": 0}
+  ],
+  "categories": [{"id": 1, "name": "cat"}]
+}
+"#;
+    dir.write("annotations/instances_val.json", json);
+    let (code, stdout, stderr) = labelint(&["fix", s(dir.path()), "--write"]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(
+        stdout.contains("  - [50, 10, 30, 20]\n  + [50, 10, 14, 20]\n"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("Fixed 3 objects in 1 file: 1 clipped, 2 removed"),
+        "{stdout}"
+    );
+    let text = fs::read_to_string(dir.path().join("annotations/instances_val.json")).unwrap();
+    assert!(
+        text.starts_with("{\n  \"info\": {\n    \"description\""),
+        "{text}"
+    );
+    assert!(text.ends_with("}\n"), "{text}");
+    let doc: Value = serde_json::from_str(&text).unwrap();
+    let anns = doc["annotations"].as_array().unwrap();
+    assert_eq!(anns.len(), 2);
+    assert_eq!(anns[1]["bbox"], serde_json::json!([50, 10, 14, 20]));
+    assert_eq!(anns[1]["area"], serde_json::json!(280));
+    assert_eq!(
+        anns[1]["segmentation"],
+        serde_json::json!([[50, 10, 64, 10, 64, 30, 50, 30]])
+    );
+    let (code, report) = json_lint(&[s(dir.path())]);
+    assert_eq!(code, 0, "{report:#}");
+    assert!(rules_of(&report).is_empty(), "{report:#}");
+}
+
+#[test]
+fn fix_edits_voc_files_in_place() {
+    let dir = TempDir::new("fix-voc");
+    dir.png("JPEGImages/x.png", 64, 48, 1);
+    let object = |box_: &str| {
+        format!("  <object>\n    <name>car</name>\n    <bndbox>{box_}</bndbox>\n  </object>\n")
+    };
+    let head = "<annotation>\n  <!-- comments stay -->\n  <filename>x.png</filename>\n  <size><width>64</width><height>48</height></size>\n";
+    let xml = format!(
+        "{head}{}{}</annotation>\n",
+        object("<xmin>10</xmin><ymin>10</ymin><xmax>90</xmax><ymax>30</ymax>"),
+        object("<xmin>20</xmin><ymin>5</ymin><xmax>20</xmax><ymax>30</ymax>"),
+    );
+    dir.write("Annotations/x.xml", &xml);
+    let (code, stdout, stderr) = labelint(&["fix", s(dir.path()), "--write"]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(
+        stdout.contains("  - [10, 10, 90, 30]\n  + [10, 10, 64, 30]\n"),
+        "{stdout}"
+    );
+    assert_eq!(
+        fs::read_to_string(dir.path().join("Annotations/x.xml")).unwrap(),
+        format!(
+            "{head}{}</annotation>\n",
+            object("<xmin>10</xmin><ymin>10</ymin><xmax>64</xmax><ymax>30</ymax>")
+        )
+    );
+}
+
+#[test]
+fn fix_only_takes_rules_it_can_fix() {
+    let dir = TempDir::new("fix-rules");
+    clean_yolo(&dir);
+    let (code, _, stderr) = labelint(&["fix", s(dir.path()), "--rule", "tiny-box"]);
+    assert_eq!(code, 2);
+    assert!(
+        stderr.contains("`tiny-box` has no automatic fix"),
+        "{stderr}"
+    );
+    let (code, stdout, _) = labelint(&["fix", s(dir.path()), "--rule", "duplicate-box"]);
+    assert_eq!(code, 0);
+    assert!(stdout.contains("Nothing to fix"), "{stdout}");
+}
+
+#[test]
+fn fix_removes_a_polygon_only_when_it_is_an_exact_copy() {
+    let dir = TempDir::new("fix-seg");
+    dir.write("data.yaml", DATA_YAML);
+    dir.png("images/train/a.png", 64, 48, 1);
+    dir.png("images/val/b.png", 64, 48, 2);
+    let poly = "0 0.1 0.1 0.9 0.1 0.9 0.9 0.1 0.9";
+    // Same box, other shape: two objects that happen to fill one rectangle.
+    let other = "0 0.1 0.1 0.9 0.1 0.9 0.9 0.5 0.6 0.1 0.9";
+    dir.write("labels/train/a.txt", &format!("{poly}\n{other}\n{poly}\n"));
+    dir.write("labels/val/b.txt", &format!("{poly}\n"));
+    let (code, stdout, stderr) = labelint(&["fix", s(dir.path()), "--write"]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(
+        stdout.contains("skipped[duplicate-box]: the boxes match but the polygons"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("Fixed 1 object in 1 file"), "{stdout}");
+    assert_eq!(
+        fs::read_to_string(dir.path().join("labels/train/a.txt")).unwrap(),
+        format!("{poly}\n{other}\n")
+    );
+}
