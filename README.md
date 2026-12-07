@@ -197,6 +197,15 @@ their image. Fix the size first. Nor is a box clipped when, clipped, it would
 lie on another object of its class: it was more likely moved than drawn too
 large, and clipping would only hide that.
 
+`--diff` prints the same changes as a unified diff instead, and writes
+nothing. The paths are relative to the dataset folder, so you can review the
+diff, or apply it there with `git apply` or `patch -p1`:
+
+```sh
+labelint fix site-cam --diff > fixes.diff
+cd site-cam && git apply ../fixes.diff
+```
+
 Issues that `labelint.toml` allows or ignores are not fixed. `--rule` picks
 rules, and `--output json` gives the planned changes to scripts and agents.
 
