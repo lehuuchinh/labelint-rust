@@ -108,6 +108,7 @@ one object with a `schema` version, currently 1, whose fields are only added.
           "action": "remove",
           "message": "box duplicates line 1 (same class, IoU 1.00)",
           "image": "site-cam/images/train/frame_004.png",
+          "annotation": 1,
           "line": 2,
           "before": "0 0.30 0.45 0.20 0.50"
         }
@@ -121,6 +122,7 @@ one object with a `schema` version, currently 1, whose fields are only added.
           "action": "clip",
           "message": "box [272, 72, 336, 168] extends 16 px beyond the 320x240 image",
           "image": "site-cam/images/train/frame_006.png",
+          "annotation": 0,
           "line": 1,
           "before": "0 0.95 0.50 0.20 0.40",
           "after": "0 0.925 0.50 0.15 0.40"
@@ -142,6 +144,6 @@ one object with a `schema` version, currently 1, whose fields are only added.
 | `written` | boolean | Whether the changes were written (`--write`). |
 | `summary` | object | `files` and `changes` planned, how many objects are `removed` and `clipped`, how many issues were `skipped`, and how many are `manual`. |
 | `files[].file` | string | A label file to change. |
-| `files[].changes[]` | object | One object each: the `rule` and `message` of its issue, the `action` (`remove` or `clip`), its `image`, its `line` (YOLO, VOC) or `annotation_id` (COCO), and the object `before` and `after` the change. For YOLO that is the label line; for COCO the box as `[x, y, width, height]`, and for VOC as `[xmin, ymin, xmax, ymax]`. `after` is left out for a removal. |
+| `files[].changes[]` | object | One object each: the `rule` and `message` of its issue, the `action` (`remove` or `clip`), its `image` and `annotation` (as in the lint report), its `line` (YOLO, VOC) or `annotation_id` (COCO), and the object `before` and `after` the change. For YOLO that is the label line; for COCO the box as `[x, y, width, height]`, and for VOC as `[xmin, ymin, xmax, ymax]`. `after` is left out for a removal. |
 | `skipped[]` | object | An issue of a fixable rule that was left alone: its `rule`, `file`, `line` when known, and the `reason`. |
 | `manual` | object | The issues of the other rules, counted by rule. They need someone to decide; `labelint lint` lists them. |

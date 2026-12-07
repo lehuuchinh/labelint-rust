@@ -1628,6 +1628,7 @@ fn fix_shows_changes_then_writes_them_to_yolo_labels() {
     assert_eq!(change["rule"], "box-out-of-bounds");
     assert_eq!(change["line"], 3);
     assert_eq!(change["after"], "1 0.85 0.5 0.3 0.2");
+    assert_eq!(change["annotation"], 2);
     assert!(change["image"].as_str().unwrap().ends_with("a.png"));
 
     // Settings that allow a rule keep its issues.

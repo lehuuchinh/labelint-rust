@@ -64,6 +64,10 @@ pub struct Change {
     pub message: String,
     /// The image the object belongs to.
     pub image: String,
+    /// The object's 0-based index among the image's objects, as in the lint
+    /// report and `labelint show`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub annotation: Option<usize>,
     /// 1-based line in the label file (YOLO, VOC).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub line: Option<usize>,
@@ -304,6 +308,7 @@ fn new_change(issue: &Issue, item: &Item, action: Action, before: String, edit: 
         action,
         message: issue.message.clone(),
         image: item.image_display(),
+        annotation: issue.annotation,
         line: issue.line,
         annotation_id: None,
         before,
