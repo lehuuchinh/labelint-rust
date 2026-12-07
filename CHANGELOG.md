@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-07
+
 ### Added
 
 - Binary wheels for PyPI, built with maturin for Linux (x86_64, aarch64),
