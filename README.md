@@ -306,6 +306,7 @@ The format is detected from the path. You can force it with `--format`.
 | `size-mismatch` | error | Image size in the annotation differs from the real image. |
 | `invalid-reference` | error | COCO file has duplicate ids or dangling references. |
 | `split-leakage` | error | The same image (or, with `--deep`, a near-identical one) is in two splits. |
+| `empty-class-folder` | error | Class folder has no images; torchvision's ImageFolder refuses to load the split. |
 | `box-out-of-bounds` | warning | Box extends beyond the image border. |
 | `missing-label` | warning | Image has no label file (trainers treat it as background). |
 | `duplicate-box` | warning | Two boxes of the same class cover the same object (IoU ≥ 0.95). |
