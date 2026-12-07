@@ -9,7 +9,7 @@ repository = "https://github.com/lehuuchinh/labelint-rust"
 readme = "README.md"
 keywords = ["computer-vision", "dataset", "yolo", "coco", "lint"]
 categories = ["command-line-utilities", "computer-vision", "development-tools"]
-exclude = [".github/", "docs/"]
+exclude = [".github/", "bench/", "docs/"]
 
 [dependencies]
 anstyle = "1.0.15"

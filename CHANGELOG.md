@@ -6,6 +6,18 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `stats` counts YOLO label files that have no image
+  (`labels_without_image`), which `lint` reports as `missing-image`, and its
+  JSON starts with `schema` and `labelint` like the other reports (#57, by
+  @suirindo).
+- [bench/](bench/README.md): scripts that measure how many problems labelint
+  finds on datasets where the answer is known. `planted.py` plants label and
+  file problems and changed copies of training images in a copy of a real
+  dataset; `roboflow.py` uses the source-photo names of a Roboflow export as
+  the truth for leakage. Results for 0.6.0 are in the README.
+
 ## [0.6.0] - 2026-12-07
 
 ### Added

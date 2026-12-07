@@ -442,6 +442,28 @@ On KITTI (7,481 images), a plain stratified 80/20 split puts 414 validation
 images next to a near-copy in train. The grouped split puts none there, and
 takes 3.4 s.
 
+## How well it finds problems
+
+[bench/](bench/README.md) has scripts that measure labelint on datasets where
+the answer is known. Planted in copies of two Ultralytics datasets
+(african-wildlife, HomeObjects-3K), 20 of each kind, labelint 0.6.0 finds:
+
+- all of the label and file problems: boxes past the border, duplicate boxes,
+  boxes without width, unknown class ids, pixel coordinates, labels without
+  images, images without labels, truncated JPEGs;
+- training images copied into val, when the whole picture is kept: 100% of
+  exact, resized, grey, mirrored, turned and blurred copies, 98% of
+  recompressed ones and 83% of brightened ones;
+- few cropped or tilted copies (0% and 13%), because its hashes compare whole
+  images;
+- and it raised no false alarm.
+
+On carparts-seg, whose val and test images are cropped, turned and recoloured
+copies of training photos, it reports 57% of them, with the help of Roboflow's
+file names, and 4% from the pixels alone. `labelint split` keeps all of them
+together. Finding such copies from the pixels is the job of the planned
+image-embedding checks.
+
 ## Performance
 
 labelint loads, parses and checks in parallel. On a laptop (AMD Ryzen 7 6800H,
@@ -506,6 +528,8 @@ any new rule.
   make labelint agree with Ultralytics' loader: UTF-8 byte order marks (#25),
   truncated JPEGs (#28), images under 10 pixels (#27), and label files that mix
   boxes and polygons (#29).
+- [@suirindo](https://github.com/suirindo): `stats` counts label files without
+  images and versions its JSON (#57).
 
 ## License
 
