@@ -18,6 +18,9 @@ All notable changes to this project are documented here. The format follows
   object has a polygon. There, boxes become rectangles and COCO polygons in
   several parts are joined into one along zero-width seams. On carparts-seg,
   YOLO to COCO and back changes no coordinate by more than 1e-5.
+- [Dataset audits](docs/audits.md): what labelint found in public datasets
+  (Ultralytics carparts-seg, package-seg, african-wildlife, HomeObjects-3K,
+  signature, medical-pills; Hugging Face cppe-5) and where it was reported.
 - `LoadOptions::geometry` keeps polygon and keypoint coordinates in
   `Annotation::geometry`. It is off by default, so `lint` uses no more memory.
 

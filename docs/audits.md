@@ -1,0 +1,76 @@
+# Dataset audits
+
+I run labelint on public datasets and report what it finds to the people who
+maintain them. This page lists those reports. Every finding was checked by
+opening the images, and each report links to the full lists of files.
+
+| Dataset | Problem | Reported | Status |
+|---|---|---|---|
+| Ultralytics [carparts-seg](https://docs.ultralytics.com/datasets/segment/carparts-seg/) | 392 of 401 val and 264 of 276 test images are rotated, mirrored or recoloured copies of training photos | [ultralytics#27567](https://github.com/ultralytics/ultralytics/issues/27567#issuecomment-7470874692), 2026-12-07 | Leak-free split lists proposed |
+| Ultralytics [package-seg](https://docs.ultralytics.com/datasets/segment/package-seg/) | 57 val and 26 test images are within 3 video frames of an image in another split | same comment | Leak-free split lists proposed |
+| Hugging Face [cppe-5](https://huggingface.co/datasets/rishitdagli/cppe-5) | 12 of the 29 test images are in train: 11 identical, 1 the next video frame | [discussion #10](https://huggingface.co/datasets/rishitdagli/cppe-5/discussions/10), 2026-12-07 | Reported |
+| Ultralytics [african-wildlife](https://docs.ultralytics.com/datasets/detect/african-wildlife/) | 29 val and test images are copies of other images (21 test, 8 val) | [ultralytics#27567](https://github.com/ultralytics/ultralytics/issues/27567), 2026-12-06 | Split lists requested by the maintainers and provided |
+| Ultralytics [HomeObjects-3K](https://docs.ultralytics.com/datasets/detect/homeobjects-3k/) | 8 val images are copies of train images | same issue | Split lists provided |
+| Ultralytics [signature](https://docs.ultralytics.com/datasets/detect/signature/) | 34 val images are frames a few frames away from a train frame | same issue | Split lists provided |
+| Ultralytics [medical-pills](https://docs.ultralytics.com/datasets/detect/medical-pills/) | 18 val images are frames a few frames away from a train frame | same issue | Split lists provided |
+
+All of these make validation and test scores look better than they are: the
+model is scored on images it was trained on.
+
+## How the checks were made
+
+```sh
+labelint lint path/to/data.yaml --deep    # finds the copies across splits
+labelint split path/to/data.yaml --ratios train=0.8,val=0.2   # writes new split lists
+```
+
+`--deep` hashes every image (turned all eight ways), confirms each match on the
+pixels, and reports images in two splits. For each dataset I opened pairs to
+check them, including the least similar ones. `split` assigns linked images to
+one split together, and running `lint --deep` on the new lists finds no copies
+across splits.
+
+## carparts-seg
+
+The 3,833 images are Roboflow exports of 585 photos (`<photo>.rf.<hash>.jpg`),
+and the photos were augmented before the split. 429 of the 585 photos have
+copies in more than one split, and 94 have copies in both val and test. The
+proposed lists keep every copy of a photo in one split: 464, 70 and 51 photos
+for train, val and test. Lists and details:
+[gist](https://gist.github.com/lehuuchinh/5a884ba55c16ede5735efc7493c465f4).
+
+## package-seg
+
+Most images are video frames (`frame_<n>_jpg.rf.<hash>.jpg`), and neighbouring
+frames were split independently. With the proposed lists, no image is within 3
+frames of an image in another split. Same gist as carparts-seg.
+
+## cppe-5
+
+This is the dataset of the transformers object-detection guide. Test images
+1003, 1004, 1011, 1013, 1014, 1015, 1016, 1017, 1025, 1027 and 1029 are
+identical to train images, and test image 1010 is the next frame of the video
+that train image 906 comes from. The discussion lists the pairs. labelint also
+finds the 48 images whose stored width and height do not match the file, which
+were already known ([discussion #6](https://huggingface.co/datasets/rishitdagli/cppe-5/discussions/6)).
+
+## african-wildlife, HomeObjects-3K, signature, medical-pills
+
+The issue lists every pair. In african-wildlife the copies are exact
+(28 of 29 are pixel-identical after resizing). In HomeObjects-3K some are
+cropped or rescaled. signature and medical-pills are frames of a few video
+clips that were split at random. The maintainers asked for split lists with
+paths relative to the dataset root, which are in this
+[gist](https://gist.github.com/lehuuchinh/f8e328732780ce990436d2d1ff81ac18).
+
+## Checked, no copies across splits
+
+- Ultralytics brain-tumor and construction-ppe. The only construction-ppe match
+  is the same CCTV view with different people in it.
+
+## Found something?
+
+If labelint finds a problem in a public dataset, please
+[open an issue](https://github.com/lehuuchinh/labelint-rust/issues/new) with
+the dataset, the command you ran and a few of the files. I will check it and
+add it here.

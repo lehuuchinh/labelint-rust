@@ -84,6 +84,12 @@ make your metrics look better than they are:
   EXIF rotation), annotations pointing at deleted images, duplicate ids
   (`size-mismatch`, `invalid-reference`, `missing-image`).
 
+These are not rare. In Ultralytics' carparts-seg, 392 of the 401 val images are
+copies of training photos, and 12 of the 29 test images of cppe-5, the dataset
+of the transformers object-detection guide, are also in train.
+[Dataset audits](docs/audits.md) lists what labelint found in public datasets
+and where it was reported.
+
 ## Install
 
 Download a pre-built binary (no Rust, Python or GPU needed):
