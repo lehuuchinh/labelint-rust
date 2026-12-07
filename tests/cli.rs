@@ -2131,3 +2131,57 @@ fn class_folders_are_a_classification_dataset() {
     assert!(stderr.contains("classification dataset"), "{stderr}");
     assert!(!out.exists());
 }
+
+#[test]
+fn dataset_one_folder_down_is_named() {
+    let dir = TempDir::new("wrapped");
+    dir.write("coco8-pose/data.yaml", DATA_YAML);
+    dir.png("coco8-pose/images/train/img0.png", 64, 48, 1);
+    dir.write("coco8-pose/labels/train/img0.txt", "0 0.25 0.25 0.2 0.2\n");
+    let (code, _, stderr) = labelint(&["lint", s(dir.path())]);
+    assert_ne!(code, 0);
+    assert!(
+        stderr.contains("it looks like the dataset is in"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains(&format!("is in `{}/coco8-pose`", s(dir.path()))),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn dataset_one_folder_down_names_up_to_three() {
+    let dir = TempDir::new("wrapped-many");
+    for name in ["a", "b", "c", "d"] {
+        dir.write(&format!("{name}/data.yaml"), DATA_YAML);
+        dir.png(&format!("{name}/images/train/img0.png"), 64, 48, 1);
+        dir.write(
+            &format!("{name}/labels/train/img0.txt"),
+            "0 0.25 0.25 0.2 0.2\n",
+        );
+    }
+    let (code, _, stderr) = labelint(&["lint", s(dir.path())]);
+    assert_ne!(code, 0);
+    assert!(
+        stderr.contains("it looks like the dataset is in one of"),
+        "{stderr}"
+    );
+    for name in ["/a`", "/b`", "/c`"] {
+        assert!(stderr.contains(name), "{stderr}");
+    }
+    assert!(!stderr.contains("/d`"), "{stderr}");
+}
+
+#[test]
+fn no_dataset_below_means_no_hint() {
+    let dir = TempDir::new("plain");
+    dir.write("notes.md", "nothing here\n");
+    let (code, _, stderr) = labelint(&["lint", s(dir.path())]);
+    assert_ne!(code, 0);
+    assert!(
+        stderr.contains("cannot detect the dataset format"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("it looks like"), "{stderr}");
+}

@@ -53,6 +53,13 @@ pub fn load(path: &Path, opts: &LoadOptions) -> Result<Dataset> {
 
 /// Guesses the format of the dataset at `path`.
 pub fn detect_format(path: &Path) -> Result<Format> {
+    detect_format_inner(path, true)
+}
+
+/// Guesses the format, and when that fails and `probe_subfolders` is set,
+/// looks one folder down: dataset zips unpack into an extra folder, so the
+/// dataset often sits one level below the path given.
+fn detect_format_inner(path: &Path, probe_subfolders: bool) -> Result<Format> {
     if path.is_file() {
         return match extension(path).as_deref() {
             Some("yaml" | "yml") => Ok(Format::Yolo),
@@ -91,10 +98,48 @@ pub fn detect_format(path: &Path) -> Result<Format> {
     if has_extension(path, "txt") || path.join("images").is_dir() {
         return Ok(Format::Yolo);
     }
-    Err(Error::Invalid(format!(
+    let mut message = format!(
         "cannot detect the dataset format of `{}`; use --format yolo|coco|voc|imagefolder",
         path.display()
-    )))
+    );
+    if probe_subfolders {
+        let found = subdataset_names(path);
+        if found.len() == 1 {
+            message.push_str(&format!(
+                "; it looks like the dataset is in `{}`",
+                path.join(&found[0]).display()
+            ));
+        } else if !found.is_empty() {
+            let named: Vec<String> = found
+                .iter()
+                .take(3)
+                .map(|name| format!("`{}`", path.join(name).display()))
+                .collect();
+            message.push_str(&format!(
+                "; it looks like the dataset is in one of {}",
+                named.join(", ")
+            ));
+        }
+    }
+    Err(Error::Invalid(message))
+}
+
+/// Subfolders of `path` that hold a dataset labelint can read, sorted.
+/// One level only: a subfolder is never probed for datasets of its own.
+fn subdataset_names(path: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(path)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .filter_map(|p| {
+            let name = p.file_name()?.to_string_lossy().into_owned();
+            detect_format_inner(&p, false).ok().map(|_| name)
+        })
+        .collect();
+    names.sort();
+    names
 }
 
 /// Reads a class list: one name per line, blank lines ignored.
