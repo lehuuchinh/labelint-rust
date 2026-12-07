@@ -248,6 +248,42 @@ Skip rules with `--allow missing-label,empty-label`. Thresholds can be changed
 with `--iou`, `--min-box`, `--max-aspect`, `--bounds-tolerance`,
 `--hash-distance` and `--pred-conf`.
 
+### Settings and baselines
+
+Put the options a dataset always needs in `labelint.toml`, next to the dataset
+or in any directory above it. `pyproject.toml` works too, with the same tables
+under `[tool.labelint]`:
+
+```toml
+[lint]                      # defaults for `labelint lint`; flags still win
+deep = true
+deny-warnings = true
+allow = ["unused-class"]
+baseline = "labelint-baseline.json"   # relative to this file
+
+[severity]                  # error, warning, note, or off
+missing-label = "note"
+
+[[ignore]]                  # drop issues in some files
+rules = ["duplicate-image"] # every rule when left out
+paths = ["images/train/frame_*", "labels/**/raw_*.txt"]   # relative to this file
+```
+
+The text report names the settings file it used. `--config FILE` reads
+another one, and `--no-config` reads none.
+
+A dataset that already has many problems can still fail CI on new ones only.
+Record what is there now, commit the file, and lint against it:
+
+```sh
+labelint lint data.yaml --deep --write-baseline labelint-baseline.json
+labelint lint data.yaml --deep --baseline labelint-baseline.json
+```
+
+An issue is known when the baseline has one with the same rule, file and
+message; line numbers do not matter. When problems are fixed, the report says
+how many baseline entries are gone, and `--write-baseline` shrinks the file.
+
 ### In CI
 
 Lint the dataset on every pull request that changes it. The labelint action
@@ -376,12 +412,19 @@ fn main() -> Result<(), labelint::Error> {
 
 - `pip install labelint`: Python bindings, so a notebook or training script can
   call the linter directly.
-- `--fix`: clip boxes, drop exact duplicates and degenerate boxes, write a clean copy.
-- Polygon and mask checks (self-intersection, tiny areas) and keypoint checks.
-- More formats: CVAT, LabelMe, Label Studio.
+- `labelint fix` and `labelint mcp`: fixes for problems that have only one
+  right answer, and a server so that coding agents (Claude Code, Codex,
+  Gemini CLI, Cursor) can lint, look at the flagged images and propose fixes.
+- Classification datasets: class folders (ImageFolder, Ultralytics classify),
+  CSV files and Hugging Face parquet.
 - Image-embedding checks: find labels whose crop looks like another class, and
   near-duplicates that differ in more than pixels.
-- A config file (`labelint.toml`) with per-rule severity and per-path ignores.
+- An optional second opinion from a vision-language model, local or through an
+  API, on the labels the other checks doubt.
+- Video and tracking datasets: track ids that jump, labels that flicker between
+  frames, and splits by video.
+- Polygon and mask checks (self-intersection, tiny areas) and keypoint checks.
+- More formats: CVAT, LabelMe, Label Studio.
 
 Ideas and bug reports are welcome, especially false positives. If a rule fires
 on something that is fine, please open an issue with a small example.

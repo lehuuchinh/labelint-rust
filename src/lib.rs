@@ -20,6 +20,8 @@
 
 #![warn(missing_docs)]
 
+pub mod baseline;
+pub mod config;
 pub mod convert;
 pub mod error;
 mod fsutil;

@@ -8,6 +8,16 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Settings in `labelint.toml`, or under `[tool.labelint]` in `pyproject.toml`,
+  found in the dataset's directory or above it: defaults for the flags of
+  `lint` (`[lint]`), per-rule severity or `off` (`[severity]`), and issues to
+  drop by file glob (`[[ignore]]`). Flags still win. `--config FILE` reads
+  another file and `--no-config` none; the text report names the file used.
+- Baselines: `lint --write-baseline FILE` records the issues found, and
+  `lint --baseline FILE` (or `baseline` in `[lint]`) hides them, so CI fails
+  on new problems only. Issues match on rule, file and message, not line, and
+  paths are stored relative to the baseline so it works from any directory.
+  The report says how many baseline entries are gone.
 - `convert` keeps segmentation polygons and keypoints (#20). YOLO segment and
   pose lines become COCO `segmentation` (with the polygon's area) and
   `keypoints`/`num_keypoints`, with keypoint names on the category, and back.

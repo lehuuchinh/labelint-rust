@@ -7,6 +7,8 @@ use std::time::Instant;
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 
+use labelint::baseline::Baseline;
+use labelint::config::Config;
 use labelint::convert::{ConvertOptions, Target};
 use labelint::report::{self, Palette, Summary, color_enabled, group_digits};
 use labelint::{Dataset, Format, LintOptions, LoadOptions, Rule};
@@ -130,37 +132,51 @@ struct LintArgs {
     #[arg(long, short = 'D')]
     deny_warnings: bool,
     /// Text output: show at most N issues per rule. HTML output: embed images
-    /// for at most N issues per rule (0 = all)
-    #[arg(long, value_name = "N", default_value_t = 20)]
-    max_per_rule: usize,
+    /// for at most N issues per rule (0 = all) [default: 20]
+    #[arg(long, value_name = "N")]
+    max_per_rule: Option<usize>,
     /// Do not read image headers (faster; disables pixel-based checks for YOLO)
     #[arg(long)]
     no_probe: bool,
-    /// IoU at or above which two boxes are duplicates
-    #[arg(long, value_name = "IOU", default_value_t = 0.95)]
-    iou: f64,
-    /// Minimum box width/height in pixels
-    #[arg(long, value_name = "PX", default_value_t = 2.0)]
-    min_box: f64,
-    /// Maximum box aspect ratio
-    #[arg(long, value_name = "RATIO", default_value_t = 20.0)]
-    max_aspect: f64,
-    /// Pixels a box may extend past the image border
-    #[arg(long, value_name = "PX", default_value_t = 1.0)]
-    bounds_tolerance: f64,
-    /// Max Hamming distance (0-64) between image hashes counted as duplicates (--deep)
-    #[arg(long, value_name = "BITS", default_value_t = 4)]
-    hash_distance: u32,
+    /// IoU at or above which two boxes are duplicates [default: 0.95]
+    #[arg(long, value_name = "IOU")]
+    iou: Option<f64>,
+    /// Minimum box width/height in pixels [default: 2]
+    #[arg(long, value_name = "PX")]
+    min_box: Option<f64>,
+    /// Maximum box aspect ratio [default: 20]
+    #[arg(long, value_name = "RATIO")]
+    max_aspect: Option<f64>,
+    /// Pixels a box may extend past the image border [default: 1]
+    #[arg(long, value_name = "PX")]
+    bounds_tolerance: Option<f64>,
+    /// Max Hamming distance (0-64) between image hashes counted as duplicates
+    /// (--deep) [default: 4]
+    #[arg(long, value_name = "BITS")]
+    hash_distance: Option<u32>,
     /// Compare the labels with a model's predictions: a directory of YOLO .txt
     /// files (`save_txt` + `save_conf`) or a COCO results .json file
     #[arg(long, value_name = "PATH")]
     predictions: Option<PathBuf>,
-    /// Ignore predictions below this confidence (--predictions)
-    #[arg(long, value_name = "CONF", default_value_t = 0.5)]
-    pred_conf: f64,
+    /// Ignore predictions below this confidence (--predictions) [default: 0.5]
+    #[arg(long, value_name = "CONF")]
+    pred_conf: Option<f64>,
     /// Write the report to FILE instead of standard output
     #[arg(long, value_name = "FILE")]
     output_file: Option<PathBuf>,
+    /// Read settings from FILE (default: the first labelint.toml, or
+    /// pyproject.toml with [tool.labelint], in the dataset's directory or above)
+    #[arg(long, value_name = "FILE", conflicts_with = "no_config")]
+    config: Option<PathBuf>,
+    /// Ignore labelint.toml and pyproject.toml
+    #[arg(long)]
+    no_config: bool,
+    /// Hide the issues listed in FILE, so that only new ones are reported
+    #[arg(long, value_name = "FILE")]
+    baseline: Option<PathBuf>,
+    /// Write the issues found to FILE as a baseline, instead of a report
+    #[arg(long, value_name = "FILE", conflicts_with = "baseline")]
+    write_baseline: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -307,13 +323,53 @@ fn run(cli: Cli) -> Result<ExitCode> {
 }
 
 fn lint(args: LintArgs, p: &Palette) -> Result<ExitCode> {
-    if !(0.0..=1.0).contains(&args.iou) {
+    let config = if args.no_config {
+        None
+    } else if let Some(path) = &args.config {
+        Some(Config::load(path)?)
+    } else {
+        Config::discover(&args.dataset.path)?
+    };
+    let c = config
+        .as_ref()
+        .map(|c| &c.lint)
+        .cloned()
+        .unwrap_or_default();
+    let defaults = LintOptions::default();
+    let deep = args.deep || c.deep.unwrap_or(false);
+    let deny_warnings = args.deny_warnings || c.deny_warnings.unwrap_or(false);
+    let max_per_rule = args.max_per_rule.or(c.max_per_rule).unwrap_or(20);
+    let pred_conf = args.pred_conf.or(c.pred_conf).unwrap_or(0.5);
+    let opts = LintOptions {
+        probe_images: !(args.no_probe || c.no_probe.unwrap_or(false)),
+        deep,
+        iou_threshold: args.iou.or(c.iou).unwrap_or(defaults.iou_threshold),
+        min_box_px: args.min_box.or(c.min_box).unwrap_or(defaults.min_box_px),
+        max_aspect: args
+            .max_aspect
+            .or(c.max_aspect)
+            .unwrap_or(defaults.max_aspect),
+        bounds_tolerance_px: args
+            .bounds_tolerance
+            .or(c.bounds_tolerance)
+            .unwrap_or(defaults.bounds_tolerance_px),
+        hash_distance: args
+            .hash_distance
+            .or(c.hash_distance)
+            .unwrap_or(defaults.hash_distance),
+    };
+    // A baseline named in the settings is relative to the settings file.
+    let baseline_path = args.baseline.clone().or_else(|| {
+        let cfg = config.as_ref()?;
+        Some(cfg.dir().join(cfg.lint.baseline.as_ref()?))
+    });
+    if !(0.0..=1.0).contains(&opts.iou_threshold) {
         bail!("--iou must be between 0 and 1");
     }
-    if args.hash_distance > 64 {
+    if opts.hash_distance > 64 {
         bail!("--hash-distance must be between 0 and 64");
     }
-    if !(0.0..=1.0).contains(&args.pred_conf) {
+    if !(0.0..=1.0).contains(&pred_conf) {
         bail!("--pred-conf must be between 0 and 1");
     }
     if args.output == Output::Html && args.output_file.is_none() && std::io::stdout().is_terminal()
@@ -322,32 +378,75 @@ fn lint(args: LintArgs, p: &Palette) -> Result<ExitCode> {
     }
     let start = Instant::now();
     let mut ds = args.dataset.load()?;
-    let opts = LintOptions {
-        probe_images: !args.no_probe,
-        deep: args.deep,
-        iou_threshold: args.iou,
-        min_box_px: args.min_box,
-        max_aspect: args.max_aspect,
-        bounds_tolerance_px: args.bounds_tolerance,
-        hash_distance: args.hash_distance,
-    };
-    let allowed: HashSet<Rule> = args.allow.iter().copied().collect();
+    let mut allowed: HashSet<Rule> = args.allow.iter().copied().collect();
+    if let Some(cfg) = &config {
+        allowed.extend(cfg.allowed());
+    }
     let mut issues = labelint::lint(&mut ds, &opts);
     if let Some(path) = &args.predictions {
         let preds = labelint::predict::load(path, &ds)
             .with_context(|| format!("cannot load predictions `{}`", path.display()))?;
         issues.extend(preds.issues.iter().cloned());
-        issues.extend(labelint::predict::check(&ds, &preds, args.pred_conf));
+        issues.extend(labelint::predict::check(&ds, &preds, pred_conf));
         labelint::lint::sort_issues(&mut issues);
     }
     issues.retain(|i| !allowed.contains(&i.rule));
+    if let Some(cfg) = &config {
+        cfg.apply(&mut issues);
+        labelint::lint::sort_issues(&mut issues);
+    }
+
+    if let Some(path) = &args.write_baseline {
+        Baseline::from_issues(&issues, path).save(path)?;
+        println!(
+            "Wrote a baseline of {} issues to `{}`",
+            group_digits(issues.len()),
+            path.display()
+        );
+        return Ok(ExitCode::SUCCESS);
+    }
+    let filtered = match &baseline_path {
+        Some(path) => {
+            if !path.exists() {
+                bail!(
+                    "baseline `{}` does not exist; create it with `--write-baseline {}`",
+                    path.display(),
+                    path.display()
+                );
+            }
+            let b = Baseline::load(path)?;
+            Some((path, b.filter(&mut issues, path)))
+        }
+        None => None,
+    };
 
     let summary = Summary::new(&ds, &issues, start.elapsed());
     let mut out = open_output(args.output_file.as_deref())?;
     match args.output {
         Output::Text => {
-            report::write_text(&mut out, &issues, &summary, args.max_per_rule, p)?;
-            if !args.deep && summary.errors == 0 {
+            report::write_text(&mut out, &issues, &summary, max_per_rule, p)?;
+            if let Some(cfg) = &config {
+                let note = p.note;
+                writeln!(out, "{note}settings{note:#}: {}", shown(&cfg.path))?;
+            }
+            if let Some((path, f)) = &filtered {
+                let note = p.note;
+                write!(
+                    out,
+                    "{note}baseline{note:#}: {} known issues hidden ({})",
+                    group_digits(f.hidden),
+                    shown(path)
+                )?;
+                if f.gone > 0 {
+                    write!(
+                        out,
+                        "; {} are gone, so --write-baseline would shrink it",
+                        group_digits(f.gone)
+                    )?;
+                }
+                writeln!(out)?;
+            }
+            if !deep && summary.errors == 0 {
                 let note = p.note;
                 writeln!(
                     out,
@@ -358,20 +457,27 @@ fn lint(args: LintArgs, p: &Palette) -> Result<ExitCode> {
         Output::Json => report::write_json(&mut out, &issues, &summary)?,
         Output::Github => report::write_github(&mut out, &issues, &summary)?,
         Output::Html => {
-            let html = labelint::html::HtmlOptions {
-                max_per_rule: args.max_per_rule,
-                deep: args.deep,
-            };
+            let html = labelint::html::HtmlOptions { max_per_rule, deep };
             labelint::html::write_html(&mut out, &ds, &issues, &summary, html)?;
         }
     }
     out.flush()?;
-    let failed = summary.errors > 0 || (args.deny_warnings && summary.warnings > 0);
+    let failed = summary.errors > 0 || (deny_warnings && summary.warnings > 0);
     Ok(if failed {
         ExitCode::from(1)
     } else {
         ExitCode::SUCCESS
     })
+}
+
+/// A path as shown to users: relative to the current directory when it is
+/// inside it.
+fn shown(path: &Path) -> String {
+    let abs = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let rel = std::env::current_dir()
+        .ok()
+        .and_then(|cwd| abs.strip_prefix(cwd).ok().map(Path::to_path_buf));
+    labelint::model::display_path(rel.as_deref().unwrap_or(path))
 }
 
 fn stats(args: StatsArgs, p: &Palette) -> Result<ExitCode> {

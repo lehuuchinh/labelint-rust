@@ -596,6 +596,124 @@ fn coco_keypoints_convert_to_yolo_pose_with_flip_idx() {
     );
 }
 
+/// A dataset with one warning of each of three kinds: a duplicate box in
+/// img0, an image without a label file, and a tiny box in img3.
+fn dataset_with_warnings(dir: &TempDir) {
+    clean_yolo(dir);
+    dir.write(
+        "labels/train/img0.txt",
+        "0 0.25 0.25 0.2 0.2\n0 0.25 0.25 0.2 0.2\n",
+    );
+    fs::remove_file(dir.path().join("labels/train/img1.txt")).unwrap();
+    dir.write("labels/val/img3.txt", "0 0.5 0.5 0.01 0.01\n");
+}
+
+#[test]
+fn settings_file_sets_defaults_severity_and_ignores() {
+    let dir = TempDir::new("config");
+    dataset_with_warnings(&dir);
+    let (code, report) = json_lint(&[s(dir.path())]);
+    assert_eq!(code, 0);
+    let mut rules = rules_of(&report);
+    rules.sort();
+    assert_eq!(rules, ["duplicate-box", "missing-label", "tiny-box"]);
+
+    dir.write(
+        "labelint.toml",
+        r#"[lint]
+deny-warnings = true
+
+[severity]
+missing-label = "off"
+tiny-box = "error"
+
+[[ignore]]
+rules = ["duplicate-box"]
+paths = ["labels/train/img0.txt"]
+"#,
+    );
+    let (code, report) = json_lint(&[s(dir.path())]);
+    assert_eq!(code, 1, "{report:#}");
+    assert_eq!(rules_of(&report), ["tiny-box"]);
+    assert_eq!(find(&report, "tiny-box")["severity"], "error");
+
+    // Flags still win, --no-config skips the file, and the text report names it.
+    let (_, stdout, _) = labelint(&["lint", s(dir.path()), "--allow", "tiny-box"]);
+    assert!(stdout.contains("No problems found"), "{stdout}");
+    assert!(stdout.contains("labelint.toml"), "{stdout}");
+    let (code, report) = json_lint(&[s(dir.path()), "--no-config"]);
+    assert_eq!((code, rules_of(&report).len()), (0, 3));
+
+    // A mistake in the file stops the run with a clear message.
+    dir.write("labelint.toml", "[severity]\ntiny-bx = \"off\"\n");
+    let (code, _, stderr) = labelint(&["lint", s(dir.path())]);
+    assert_eq!(code, 2);
+    assert!(stderr.contains("unknown rule `tiny-bx`"), "{stderr}");
+}
+
+#[test]
+fn settings_can_live_in_pyproject() {
+    let dir = TempDir::new("pyproject");
+    dataset_with_warnings(&dir);
+    dir.write(
+        "pyproject.toml",
+        "[project]\nname = \"x\"\n\n[tool.labelint.lint]\nallow = [\"missing-label\", \"tiny-box\"]\n",
+    );
+    let (_, report) = json_lint(&[s(dir.path())]);
+    assert_eq!(rules_of(&report), ["duplicate-box"]);
+}
+
+#[test]
+fn baseline_hides_known_issues_and_fails_on_new_ones() {
+    let dir = TempDir::new("baseline");
+    dataset_with_warnings(&dir);
+    let base = dir.path().join("labelint-baseline.json");
+    let (code, stdout, stderr) = labelint(&["lint", s(dir.path()), "--write-baseline", s(&base)]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(stdout.contains("Wrote a baseline of 3 issues"), "{stdout}");
+    let written: Value = serde_json::from_str(&fs::read_to_string(&base).unwrap()).unwrap();
+    // Files are stored relative to the baseline, so it works from any directory.
+    let files: Vec<&str> = written["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["file"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        files,
+        [
+            "images/train/img1.png",
+            "labels/train/img0.txt",
+            "labels/val/img3.txt"
+        ]
+    );
+
+    let (code, stdout, _) = labelint(&["lint", s(dir.path()), "-D", "--baseline", s(&base)]);
+    assert_eq!(code, 0, "{stdout}");
+    assert!(stdout.contains("3 known issues hidden"), "{stdout}");
+
+    // A new duplicate in another file is reported; fixing the tiny box shows
+    // that the baseline could shrink.
+    dir.write(
+        "labels/train/img2.txt",
+        "1 0.7 0.6 0.3 0.4\n1 0.7 0.6 0.3 0.4\n",
+    );
+    dir.write("labels/val/img3.txt", "0 0.5 0.5 0.2 0.2\n");
+    let (code, stdout, _) = labelint(&["lint", s(dir.path()), "-D", "--baseline", s(&base)]);
+    assert_eq!(code, 1, "{stdout}");
+    assert!(stdout.contains("img2.txt"), "{stdout}");
+    assert!(!stdout.contains("img0.txt"), "{stdout}");
+    assert!(stdout.contains("1 are gone"), "{stdout}");
+
+    // The settings file can name the baseline, relative to itself.
+    dir.write(
+        "labelint.toml",
+        "[lint]\nbaseline = \"labelint-baseline.json\"\n",
+    );
+    let (_, report) = json_lint(&[s(dir.path())]);
+    assert_eq!(rules_of(&report), ["duplicate-box"]);
+}
+
 #[test]
 fn convert_refuses_non_empty_output() {
     let src = TempDir::new("conv-refuse");
