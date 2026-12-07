@@ -303,6 +303,7 @@ The format is detected from the path. You can force it with `--format`.
 | `corrupt-image` | error | Image file cannot be read or decoded. |
 | `image-too-small` | error | Image is smaller than 10 pixels; Ultralytics skips it. |
 | `size-mismatch` | error | Image size in the annotation differs from the real image. |
+| `conflicting-class` | error | The same image is in two class folders, so it has two labels. |
 | `invalid-reference` | error | COCO file has duplicate ids or dangling references. |
 | `split-leakage` | error | The same image (or, with `--deep`, a near-identical one) is in two splits. |
 | `box-out-of-bounds` | warning | Box extends beyond the image border. |

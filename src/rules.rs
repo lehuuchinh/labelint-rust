@@ -83,6 +83,8 @@ pub enum Rule {
     NoClassNames,
     /// Two images in the same split are (near-)identical.
     DuplicateImage,
+    /// The same picture is in two class folders, so it has two labels.
+    ConflictingClass,
     /// The same image appears in two different splits.
     SplitLeakage,
     /// A model finds an object where no box is labelled (`--predictions`).
@@ -97,7 +99,7 @@ pub enum Rule {
 
 impl Rule {
     /// All rules, in documentation order.
-    pub const ALL: [Rule; 26] = [
+    pub const ALL: [Rule; 27] = [
         Rule::ParseError,
         Rule::MixedLabelRows,
         Rule::ClassOutOfRange,
@@ -119,6 +121,7 @@ impl Rule {
         Rule::UnusedClass,
         Rule::NoClassNames,
         Rule::DuplicateImage,
+        Rule::ConflictingClass,
         Rule::SplitLeakage,
         Rule::UnlabeledObject,
         Rule::WrongClass,
@@ -150,6 +153,7 @@ impl Rule {
             Rule::UnusedClass => "unused-class",
             Rule::NoClassNames => "no-class-names",
             Rule::DuplicateImage => "duplicate-image",
+            Rule::ConflictingClass => "conflicting-class",
             Rule::SplitLeakage => "split-leakage",
             Rule::UnlabeledObject => "unlabeled-object",
             Rule::WrongClass => "wrong-class",
@@ -171,6 +175,7 @@ impl Rule {
             | Rule::CorruptImage
             | Rule::ImageTooSmall
             | Rule::SizeMismatch
+            | Rule::ConflictingClass
             | Rule::InvalidReference
             | Rule::SplitLeakage => Severity::Error,
             Rule::BoxOutOfBounds
@@ -216,6 +221,9 @@ impl Rule {
             Rule::UnusedClass => "Class is defined but has no annotations.",
             Rule::NoClassNames => "Class names not found, so class ids cannot be validated.",
             Rule::DuplicateImage => "Near-identical images inside one split (--deep).",
+            Rule::ConflictingClass => {
+                "The same image is in two class folders, so it has two labels."
+            }
             Rule::SplitLeakage => {
                 "The same image (or, with --deep, a near-identical one) is in two splits."
             }
@@ -299,6 +307,9 @@ impl Rule {
             }
             Rule::DuplicateImage => {
                 "Keep one copy, or make sure the copies have the same labels. Copies inside one split mostly cost training time, but different labels on them teach the model two answers."
+            }
+            Rule::ConflictingClass => {
+                "Look at the image, decide which class is right and move or remove the other copy. The same picture cannot be both classes."
             }
             Rule::SplitLeakage => {
                 "Put both copies in the same split, or split again with `labelint split`, which keeps related images together. Until then, validation scores are too high."

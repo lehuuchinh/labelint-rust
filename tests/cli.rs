@@ -937,7 +937,7 @@ fn stats_and_rules_commands() {
 
     let (code, stdout, _) = labelint(&["rules"]);
     assert_eq!(code, 0);
-    assert_eq!(stdout.lines().count(), 26);
+    assert_eq!(stdout.lines().count(), 27);
     assert!(stdout.contains("split-leakage") && stdout.contains("wrong-class"));
 }
 
@@ -2070,8 +2070,8 @@ fn class_folders_are_a_classification_dataset() {
     dir.noise("train/dog/c.png", 64, 48, 3);
     dir.write("train/bird/readme.txt", "no pictures yet\n");
     dir.noise("val/cat/d.png", 64, 48, 4);
-    // The same picture as train/dog/c.png.
-    dir.noise("val/dog/e.png", 64, 48, 3);
+    // The same picture as train/dog/c.png, but in another class folder.
+    dir.noise("val/cat/e.png", 64, 48, 3);
     dir.noise("val/stray.png", 64, 48, 5);
 
     let (code, v) = json_lint(&[s(dir.path()), "--deep"]);
@@ -2094,7 +2094,21 @@ fn class_folders_are_a_classification_dataset() {
             .unwrap()
             .contains("`bird`) has no images")
     );
-    assert!(rules_of(&v).contains(&"split-leakage".to_string()), "{v:#}");
+    let conflicting = find(&v, "conflicting-class");
+    assert!(
+        conflicting["message"]
+            .as_str()
+            .unwrap()
+            .contains("train/dog/c.png"),
+        "{conflicting:#}"
+    );
+    assert!(
+        conflicting["message"]
+            .as_str()
+            .unwrap()
+            .contains("which is in class `dog`, not `cat`"),
+        "{conflicting:#}"
+    );
 
     let (_, stdout, _) = labelint(&["lint", s(dir.path())]);
     assert!(
@@ -2109,9 +2123,9 @@ fn class_folders_are_a_classification_dataset() {
     assert_eq!(st["background_images"], 1);
     let cat = &st["classes"][1];
     assert_eq!(cat["name"], "cat");
-    assert_eq!(cat["images"], 3);
+    assert_eq!(cat["images"], 4);
     assert_eq!(cat["images_per_split"]["train"], 2);
-    assert_eq!(cat["images_per_split"]["val"], 1);
+    assert_eq!(cat["images_per_split"]["val"], 2);
 
     let (code, stdout, _) = labelint(&["stats", s(dir.path())]);
     assert_eq!(code, 0);

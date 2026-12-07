@@ -16,6 +16,8 @@ All notable changes to this project are documented here. The format follows
   them; an image outside a class folder is `missing-label`. `stats` lists the
   images of each class in each split, and its JSON has `images_per_split` for
   every class. The lint summary has `classes`.
+- `conflicting-class` reports a picture that sits in two class folders
+  with `--deep`, so it has two labels (closes #67).
 - `fix --diff` prints the planned changes as a unified diff, with paths
   relative to the dataset folder, so they can be reviewed or applied with
   `git apply` or `patch -p1`. It keeps CRLF line endings and stays fast on

@@ -658,8 +658,27 @@ pub fn find_duplicates(ds: &Dataset, max_dist: u32, probed: bool) -> Vec<Issue> 
             "hash distance {}, pixel correlation {:.2}",
             m.dist, m.correlation
         );
-        let issue = if m.leak {
-            Issue::new(
+        // In a classification dataset a copy in another class folder is
+        // worse than a duplicate: the same picture has two labels, so at
+        // least one of them is wrong. Copies with the same class stay
+        // duplicate-image or split-leakage as before.
+        let class_name = |id: i64| {
+            ds.classes
+                .iter()
+                .find(|c| c.id == id)
+                .map(|c| c.name.as_str())
+        };
+        let mine = item.labels.first().and_then(|id| class_name(*id));
+        let theirs = other.labels.first().and_then(|id| class_name(*id));
+        let issue = match (mine, theirs) {
+            (Some(mine), Some(theirs)) if mine != theirs => Issue::new(
+                Rule::ConflictingClass,
+                format!(
+                    "image is {what} `{}`, which is in class `{theirs}`, not `{mine}`{how} ({evidence})",
+                    other.image_display()
+                ),
+            ),
+            _ if m.leak => Issue::new(
                 Rule::SplitLeakage,
                 format!(
                     "image in split `{}` is {what} `{}` in split `{}`{how} ({evidence})",
@@ -667,15 +686,14 @@ pub fn find_duplicates(ds: &Dataset, max_dist: u32, probed: bool) -> Vec<Issue> 
                     other.image_display(),
                     other.split
                 ),
-            )
-        } else {
-            Issue::new(
+            ),
+            _ => Issue::new(
                 Rule::DuplicateImage,
                 format!(
                     "image is {what} `{}`{how} ({evidence})",
                     other.image_display()
                 ),
-            )
+            ),
         };
         issues.push(
             issue
