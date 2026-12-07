@@ -79,6 +79,8 @@ pub enum Rule {
     ExtremeAspectRatio,
     /// A class is defined but never used.
     UnusedClass,
+    /// A hidden folder inside a split is a class for torchvision's ImageFolder.
+    HiddenClassFolder,
     /// Class names could not be found, so class ids cannot be validated.
     NoClassNames,
     /// Two images in the same split are (near-)identical.
@@ -97,7 +99,7 @@ pub enum Rule {
 
 impl Rule {
     /// All rules, in documentation order.
-    pub const ALL: [Rule; 26] = [
+    pub const ALL: [Rule; 27] = [
         Rule::ParseError,
         Rule::MixedLabelRows,
         Rule::ClassOutOfRange,
@@ -117,6 +119,7 @@ impl Rule {
         Rule::TinyBox,
         Rule::ExtremeAspectRatio,
         Rule::UnusedClass,
+        Rule::HiddenClassFolder,
         Rule::NoClassNames,
         Rule::DuplicateImage,
         Rule::SplitLeakage,
@@ -148,6 +151,7 @@ impl Rule {
             Rule::TinyBox => "tiny-box",
             Rule::ExtremeAspectRatio => "extreme-aspect-ratio",
             Rule::UnusedClass => "unused-class",
+            Rule::HiddenClassFolder => "hidden-class-folder",
             Rule::NoClassNames => "no-class-names",
             Rule::DuplicateImage => "duplicate-image",
             Rule::SplitLeakage => "split-leakage",
@@ -180,6 +184,7 @@ impl Rule {
             | Rule::TinyBox
             | Rule::ExtremeAspectRatio
             | Rule::UnusedClass
+            | Rule::HiddenClassFolder
             | Rule::DuplicateImage
             | Rule::UnlabeledObject
             | Rule::WrongClass
@@ -214,6 +219,9 @@ impl Rule {
             Rule::TinyBox => "Box is smaller than --min-box pixels in width or height.",
             Rule::ExtremeAspectRatio => "Box aspect ratio is above --max-aspect.",
             Rule::UnusedClass => "Class is defined but has no annotations.",
+            Rule::HiddenClassFolder => {
+                "Hidden folder in a split is a class for torchvision's ImageFolder."
+            }
             Rule::NoClassNames => "Class names not found, so class ids cannot be validated.",
             Rule::DuplicateImage => "Near-identical images inside one split (--deep).",
             Rule::SplitLeakage => {
@@ -293,6 +301,9 @@ impl Rule {
             }
             Rule::UnusedClass => {
                 "Remove the class from the list (YOLO ids after it then shift by one), or label objects of that class."
+            }
+            Rule::HiddenClassFolder => {
+                "Delete the hidden folder or move it out of the dataset. torchvision's ImageFolder takes every subfolder of a split as a class, hidden ones included, so `.ipynb_checkpoints` becomes class 0 and shifts every real class by one."
             }
             Rule::NoClassNames => {
                 "Add a data.yaml with `names`, or a classes.txt, or pass `--classes FILE`, so that class ids can be checked."
