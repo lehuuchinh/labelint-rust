@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-07
+
 ### Added
 
 - `labelint fix` fixes the issues that have one right answer: it removes
@@ -16,7 +18,8 @@ All notable changes to this project are documented here. The format follows
   stay as they were. A box on an image whose annotated size differs from its
   real size is not clipped (on CPPE-5 all 22 boxes outside their image are of
   this kind), and a polygon is removed as a duplicate only when it is an exact
-  copy. Settings in `labelint.toml` apply. `--output json` writes the plan in
+  copy. Settings in `labelint.toml` apply. The issues of other rules are
+  counted as left for a person to decide. `--output json` writes the plan in
   a versioned format, described in [docs/json-report.md](docs/json-report.md).
 - `labelint mcp`, a Model Context Protocol server on standard input and
   output, so that coding agents (Claude Code, Codex, Gemini CLI, Cursor,
@@ -28,8 +31,6 @@ All notable changes to this project are documented here. The format follows
   [docs/agents.md](docs/agents.md). Built with the official Rust SDK, `rmcp`,
   which makes the binary about 2 MB larger; `--no-default-features` leaves it
   out.
-- `fix` also counts the issues it leaves for a person to decide, by rule
-  (`manual` in the JSON).
 - `labelint show` draws an image with its labels: every object outlined in a
   color of its class and numbered as the reports number them, one highlighted,
   and with `--crop` only the area around it, enlarged.

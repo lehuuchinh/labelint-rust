@@ -8,7 +8,7 @@ raises `schema` and is listed in the changelog. Rule codes never change.
 ```json
 {
   "schema": 1,
-  "labelint": "0.5.0",
+  "labelint": "0.6.0",
   "summary": {
     "format": "yolo",
     "images": 3,
