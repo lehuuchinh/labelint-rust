@@ -85,6 +85,9 @@ pub enum Rule {
     DuplicateImage,
     /// The same image appears in two different splits.
     SplitLeakage,
+    /// The class folders of a split are not the same as those of the training
+    /// split, so torchvision numbers the classes differently in each split.
+    ClassFoldersDiffer,
     /// A model finds an object where no box is labelled (`--predictions`).
     UnlabeledObject,
     /// A model sees a labelled object as another class (`--predictions`).
@@ -97,7 +100,7 @@ pub enum Rule {
 
 impl Rule {
     /// All rules, in documentation order.
-    pub const ALL: [Rule; 26] = [
+    pub const ALL: [Rule; 27] = [
         Rule::ParseError,
         Rule::MixedLabelRows,
         Rule::ClassOutOfRange,
@@ -120,6 +123,7 @@ impl Rule {
         Rule::NoClassNames,
         Rule::DuplicateImage,
         Rule::SplitLeakage,
+        Rule::ClassFoldersDiffer,
         Rule::UnlabeledObject,
         Rule::WrongClass,
         Rule::MisplacedBox,
@@ -151,6 +155,7 @@ impl Rule {
             Rule::NoClassNames => "no-class-names",
             Rule::DuplicateImage => "duplicate-image",
             Rule::SplitLeakage => "split-leakage",
+            Rule::ClassFoldersDiffer => "class-folders-differ",
             Rule::UnlabeledObject => "unlabeled-object",
             Rule::WrongClass => "wrong-class",
             Rule::MisplacedBox => "misplaced-box",
@@ -172,7 +177,8 @@ impl Rule {
             | Rule::ImageTooSmall
             | Rule::SizeMismatch
             | Rule::InvalidReference
-            | Rule::SplitLeakage => Severity::Error,
+            | Rule::SplitLeakage
+            | Rule::ClassFoldersDiffer => Severity::Error,
             Rule::BoxOutOfBounds
             | Rule::MissingLabel
             | Rule::DuplicateBox
@@ -218,6 +224,9 @@ impl Rule {
             Rule::DuplicateImage => "Near-identical images inside one split (--deep).",
             Rule::SplitLeakage => {
                 "The same image (or, with --deep, a near-identical one) is in two splits."
+            }
+            Rule::ClassFoldersDiffer => {
+                "Class folders differ between splits, so torchvision numbers the classes differently in each split."
             }
             Rule::UnlabeledObject => {
                 "A model finds an object where no box is labelled (--predictions)."
@@ -302,6 +311,9 @@ impl Rule {
             }
             Rule::SplitLeakage => {
                 "Put both copies in the same split, or split again with `labelint split`, which keeps related images together. Until then, validation scores are too high."
+            }
+            Rule::ClassFoldersDiffer => {
+                "Make every split hold the same class folders. torchvision numbers the classes of each split on its own, from the sorted folder names, so a missing folder shifts the ids of the classes after it. Folders that differ only by case or spaces are two different classes: rename one."
             }
             Rule::UnlabeledObject => {
                 "Look at the image. If the model is right, add the missing box; if it is wrong, leave the labels as they are."
