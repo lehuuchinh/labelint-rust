@@ -233,6 +233,90 @@ impl Rule {
     }
 }
 
+impl Rule {
+    /// How to fix an issue of this rule, shown by `labelint rules <RULE>`.
+    pub fn advice(self) -> &'static str {
+        match self {
+            Rule::ParseError => {
+                "Open the file at the line shown and correct it. A YOLO line is `class cx cy w h`, or `class x1 y1 x2 y2 ...` for a polygon, with numbers separated by spaces. A COCO annotation needs a numeric `category_id` and `bbox` as [x, y, width, height]. A VOC <object> needs a <name> and a <bndbox> with xmin, ymin, xmax and ymax."
+            }
+            Rule::MixedLabelRows => {
+                "Use one kind of row in each file: for a detection dataset, replace the polygons with their bounding boxes; for a segmentation dataset, write the boxes as four-corner polygons."
+            }
+            Rule::ClassOutOfRange => {
+                "Add the class to the class list (`names` in data.yaml, classes.txt or the COCO categories), or give the object a class that exists. YOLO class ids start at 0."
+            }
+            Rule::NotNormalized => {
+                "YOLO values are fractions of the image size. A value a little above 1 is often a typo (1.08 for 0.08): look at the image and the other values of the line. Values far above 1 are usually pixels: divide x and width by the image width, y and height by its height. Ultralytics skips the whole image until this is fixed."
+            }
+            Rule::DegenerateBox => {
+                "The box has no area, so it labels nothing. Remove it, or draw it again if there is an object. `labelint fix` removes it."
+            }
+            Rule::BoxOutOfBounds => {
+                "Clip the box to the image. `labelint fix` does that, together with the polygon and keypoints, unless the annotation gives the image another size than the file has: then the image was probably resized after labelling, and `size-mismatch` must be fixed first."
+            }
+            Rule::MissingImage => {
+                "Restore the image, or remove the label file or annotation if the image was deleted on purpose."
+            }
+            Rule::ImagesNotFound => {
+                "Point labelint at the images: correct `path`, `train` and `val` in data.yaml, or pass `--images DIR` with a COCO file."
+            }
+            Rule::CorruptImage => {
+                "Download or export the image again. A Git LFS pointer means the images were never fetched: run `git lfs pull`."
+            }
+            Rule::ImageTooSmall => {
+                "Remove the image or put back the full-size one. Ultralytics skips images under 10 pixels."
+            }
+            Rule::SizeMismatch => {
+                "Find out which size is right. If the image was resized after labelling, scale the boxes by the ratio of the sizes or export the labels again. If the size in the annotation is wrong (EXIF rotation is a common cause), correct its width and height."
+            }
+            Rule::InvalidReference => {
+                "Give every image and annotation its own id, and remove annotations that point at an image or category that does not exist."
+            }
+            Rule::MissingLabel => {
+                "If the image shows none of the dataset's objects, this is fine: trainers use it as a background image (create an empty label file, or allow the rule). Otherwise, label it."
+            }
+            Rule::EmptyLabel => {
+                "Background images are normal. Check that the image really shows none of the dataset's objects."
+            }
+            Rule::DuplicateBox => {
+                "Remove the extra box. `labelint fix` removes the second copy of a box, and of a polygon or pose object when it is an exact copy."
+            }
+            Rule::ConflictingLabels => {
+                "Look at the object, decide which class is right and remove the other box. If an object can belong to two classes, allow the rule."
+            }
+            Rule::TinyBox => {
+                "Check whether there is an object. Boxes this small are often slips of the mouse: remove them, or draw the object again."
+            }
+            Rule::ExtremeAspectRatio => {
+                "Check the box: very thin boxes are often a drag that went wrong. Draw it again or remove it. If such objects are expected (poles, cables), raise --max-aspect or allow the rule."
+            }
+            Rule::UnusedClass => {
+                "Remove the class from the list (YOLO ids after it then shift by one), or label objects of that class."
+            }
+            Rule::NoClassNames => {
+                "Add a data.yaml with `names`, or a classes.txt, or pass `--classes FILE`, so that class ids can be checked."
+            }
+            Rule::DuplicateImage => {
+                "Keep one copy, or make sure the copies have the same labels. Copies inside one split mostly cost training time, but different labels on them teach the model two answers."
+            }
+            Rule::SplitLeakage => {
+                "Put both copies in the same split, or split again with `labelint split`, which keeps related images together. Until then, validation scores are too high."
+            }
+            Rule::UnlabeledObject => {
+                "Look at the image. If the model is right, add the missing box; if it is wrong, leave the labels as they are."
+            }
+            Rule::WrongClass => "Look at the object and correct its class if the label is wrong.",
+            Rule::MisplacedBox => {
+                "Compare the label with the model's box, and draw the label again if it is off."
+            }
+            Rule::UnusablePrediction => {
+                "Check the predictions: their file names must match the images, and YOLO prediction lines need a confidence column (`save_conf=True`)."
+            }
+        }
+    }
+}
+
 impl fmt::Display for Rule {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.code())

@@ -18,6 +18,28 @@ All notable changes to this project are documented here. The format follows
   this kind), and a polygon is removed as a duplicate only when it is an exact
   copy. Settings in `labelint.toml` apply. `--output json` writes the plan in
   a versioned format, described in [docs/json-report.md](docs/json-report.md).
+- `labelint mcp`, a Model Context Protocol server on standard input and
+  output, so that coding agents (Claude Code, Codex, Gemini CLI, Cursor,
+  VS Code, Antigravity) can use labelint on their user's plan or key. Its
+  tools are `lint`, `explain_rule`, `show_image`, `stats`, `plan_fixes`,
+  `apply_fixes`, `split` and `convert`, with read-only and destructive hints.
+  Each runs the labelint binary, so its answers are the command line's. Setup
+  for each agent and an `AGENTS.md` snippet are in
+  [docs/agents.md](docs/agents.md). Built with the official Rust SDK, `rmcp`,
+  which makes the binary about 2 MB larger; `--no-default-features` leaves it
+  out.
+- `fix` also counts the issues it leaves for a person to decide, by rule
+  (`manual` in the JSON).
+- `labelint show` draws an image with its labels: every object outlined in a
+  color of its class and numbered as the reports number them, one highlighted,
+  and with `--crop` only the area around it, enlarged.
+- `labelint rules <RULE>` explains a rule and how to fix its issues.
+
+### Changed
+
+- Issues found while reading a YOLO label file (`not-normalized`,
+  `parse-error`, `mixed-label-rows`) now name their image in the JSON report,
+  and `not-normalized` the object, so that an agent can look at it.
 
 ## [0.5.0] - 2026-12-07
 

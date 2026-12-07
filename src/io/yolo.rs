@@ -300,6 +300,14 @@ fn resolve_split_path(root: &Path, entry: &str) -> PathBuf {
     candidate
 }
 
+/// Adds an image, and the issues found in its label file, which then name
+/// the image.
+fn push_item(ds: &mut Dataset, item: Item, issues: Vec<Issue>) {
+    let index = ds.items.len();
+    ds.items.push(item);
+    ds.issues.extend(issues.into_iter().map(|i| i.on(index)));
+}
+
 /// Adds all images of one split source (a directory or a `.txt` list).
 fn add_source(
     ds: &mut Dataset,
@@ -329,8 +337,7 @@ fn add_source(
             if let Some(l) = &item.label_path {
                 labels.insert(l.clone());
             }
-            ds.items.push(item);
-            ds.issues.extend(issues);
+            push_item(ds, item, issues);
         }
         report_orphan_labels(ds, source, &labels);
     } else if source.is_file() && extension(source).as_deref() == Some("txt") {
@@ -355,8 +362,7 @@ fn add_source(
             })
             .collect();
         for (item, issues) in loaded {
-            ds.items.push(item);
-            ds.issues.extend(issues);
+            push_item(ds, item, issues);
         }
     } else {
         let mut issue = Issue::new(
@@ -506,8 +512,11 @@ fn parse_label_bytes(
                     Shape::Keypoints => {}
                 }
                 if let Some(msg) = parsed.not_normalized {
-                    issues
-                        .push(Issue::new(Rule::NotNormalized, msg).at(disp.clone(), Some(line_no)));
+                    issues.push(
+                        Issue::new(Rule::NotNormalized, msg)
+                            .at(disp.clone(), Some(line_no))
+                            .annotation(item.annotations.len()),
+                    );
                 }
                 item.annotations.push(Annotation {
                     class_id: parsed.class_id,

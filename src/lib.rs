@@ -23,6 +23,7 @@
 pub mod baseline;
 pub mod config;
 pub mod convert;
+pub mod draw;
 pub mod error;
 pub mod fix;
 mod fsutil;

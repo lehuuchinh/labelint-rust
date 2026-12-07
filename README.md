@@ -140,7 +140,10 @@ labelint stats path/to/dataset           # class balance, box sizes, image sizes
 labelint convert coco/ --to yolo --out yolo/ --copy-images
 labelint split path/to/dataset --ratios 0.8,0.1,0.1 --seed 42
 labelint fix path/to/dataset             # show safe fixes; --write makes them
+labelint show data.yaml img_042.jpg --annotation 3 --out a.jpg   # draw one image's labels
 labelint rules                           # every rule with its severity
+labelint rules tiny-box                  # what a rule means and how to fix it
+labelint mcp                             # a server for coding agents
 ```
 
 `lint` exits with status **0** when there are no errors, **1** when there are
@@ -181,6 +184,7 @@ clip[box-out-of-bounds]: box [272, 72, 336, 168] extends 16 px beyond the 320x24
 
 Would fix 2 objects in 2 files: 1 clipped, 1 removed.
 Nothing was written: run again with --write to apply these changes.
+Left for you to decide: 3 issues (class-out-of-range 1, not-normalized 1, missing-image 1); `labelint lint` lists them.
 ```
 
 Only those objects change, so `git diff` shows just the fixes. Other lines of
@@ -193,6 +197,27 @@ their image. Fix the size first.
 
 Issues that `labelint.toml` allows or ignores are not fixed. `--rule` picks
 rules, and `--output json` gives the planned changes to scripts and agents.
+
+### Coding agents
+
+Most label problems need someone to look at the image: is that box a second
+person or a duplicate, a cat or a dog? `labelint mcp` lets the coding agent
+you already use do the looking. It is a
+[Model Context Protocol](https://modelcontextprotocol.io) server with tools to
+lint, explain a rule, draw an image with its labels numbered and one object
+highlighted, and plan and apply fixes. The agent runs on your own plan or API
+key; labelint needs none and sends nothing anywhere.
+
+```sh
+claude mcp add labelint -- labelint mcp      # Claude Code
+agy mcp add labelint labelint mcp            # Antigravity CLI
+```
+
+For Codex, Gemini CLI, Cursor and VS Code, the setup, the tools and an
+`AGENTS.md` snippet are in [docs/agents.md](docs/agents.md). The same picture
+is available on the command line: `labelint show data.yaml img_042.jpg
+--annotation 3 --out a.jpg` draws the labels of one image, numbered as the
+reports number them.
 
 ### Review in a browser
 
@@ -451,8 +476,6 @@ fn main() -> Result<(), labelint::Error> {
 
 - `pip install labelint`: Python bindings, so a notebook or training script can
   call the linter directly.
-- `labelint mcp`: a server so that coding agents (Claude Code, Codex,
-  Gemini CLI, Cursor) can lint, look at the flagged images and propose fixes.
 - Classification datasets: class folders (ImageFolder, Ultralytics classify),
   CSV files and Hugging Face parquet.
 - Image-embedding checks: find labels whose crop looks like another class, and

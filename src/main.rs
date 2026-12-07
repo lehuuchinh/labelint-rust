@@ -13,6 +13,9 @@ use labelint::convert::{ConvertOptions, Target};
 use labelint::report::{self, Palette, Summary, color_enabled, group_digits};
 use labelint::{Dataset, Format, LintOptions, LoadOptions, Rule};
 
+#[cfg(feature = "mcp")]
+mod mcp;
+
 /// A fast linter for computer-vision datasets (YOLO, COCO, Pascal VOC).
 #[derive(Parser)]
 #[command(name = "labelint", version, about, max_term_width = 100)]
@@ -55,8 +58,14 @@ enum Command {
     /// remove degenerate and duplicate boxes (shows the changes; --write
     /// applies them)
     Fix(FixArgs),
-    /// List every lint rule
-    Rules,
+    /// Draw an image with its labels, numbered as in the reports
+    Show(ShowArgs),
+    /// List every lint rule, or explain one and how to fix it
+    Rules(RulesArgs),
+    /// Serve labelint's commands to coding agents over the Model Context
+    /// Protocol, on standard input and output
+    #[cfg(feature = "mcp")]
+    Mcp,
 }
 
 #[derive(Args)]
@@ -193,6 +202,32 @@ struct StatsArgs {
     /// Write the report to FILE instead of standard output
     #[arg(long, value_name = "FILE")]
     output_file: Option<PathBuf>,
+}
+
+#[derive(Args)]
+struct ShowArgs {
+    #[command(flatten)]
+    dataset: DatasetArgs,
+    /// The image: its path as a report gives it (`image`), or the end of it
+    image: String,
+    /// Highlight this object, numbered from 0 as in the reports (`annotation`)
+    #[arg(long, value_name = "N")]
+    annotation: Option<usize>,
+    /// Show only the area around the highlighted object, enlarged
+    #[arg(long, requires = "annotation")]
+    crop: bool,
+    /// Longest side of the picture, in pixels
+    #[arg(long, value_name = "PX", default_value_t = 1024)]
+    max_size: u32,
+    /// Where to write the picture (.jpg or .png)
+    #[arg(long, value_name = "FILE")]
+    out: PathBuf,
+}
+
+#[derive(Args)]
+struct RulesArgs {
+    /// The rule to explain
+    rule: Option<Rule>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -351,7 +386,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Convert(args) => convert(args),
         Command::Split(args) => split(args),
         Command::Fix(args) => fix(args, &palette(false)),
-        Command::Rules => rules(),
+        Command::Show(args) => show(args),
+        Command::Rules(args) => rules(args),
+        #[cfg(feature = "mcp")]
+        Command::Mcp => mcp::serve().map(|()| ExitCode::SUCCESS),
     }
 }
 
@@ -884,8 +922,55 @@ fn split(args: SplitArgs) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn rules() -> Result<ExitCode> {
+fn show(args: ShowArgs) -> Result<ExitCode> {
+    let ds = args.dataset.load_with(true)?;
+    let Some(index) = labelint::draw::find_item(&ds, &args.image) else {
+        bail!(
+            "no image `{}` in the dataset, or more than one whose path ends like that; use the `image` of a report",
+            args.image
+        );
+    };
+    let opts = labelint::draw::DrawOptions {
+        highlight: args.annotation,
+        crop: args.crop,
+        max_side: args.max_size,
+    };
+    let drawing = labelint::draw::draw(&ds, index, &opts)?;
+    let ext = args
+        .out
+        .extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    let file = std::fs::File::create(&args.out)
+        .with_context(|| format!("cannot create `{}`", args.out.display()))?;
+    let mut file = std::io::BufWriter::new(file);
+    match ext.as_str() {
+        "jpg" | "jpeg" => {
+            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut file, 85)
+                .encode_image(&drawing.image)?;
+        }
+        "png" => drawing.image.write_to(&mut file, image::ImageFormat::Png)?,
+        _ => bail!("--out must end in .jpg or .png"),
+    }
+    file.flush()?;
+    print!("{}", drawing.legend);
+    Ok(ExitCode::SUCCESS)
+}
+
+fn rules(args: RulesArgs) -> Result<ExitCode> {
     let mut out = std::io::stdout().lock();
+    if let Some(rule) = args.rule {
+        writeln!(out, "{rule} ({})", rule.severity())?;
+        writeln!(out, "{}", rule.summary())?;
+        writeln!(out, "\nHow to fix: {}", rule.advice())?;
+        if labelint::fix::FIXABLE.contains(&rule) {
+            writeln!(
+                out,
+                "\n`labelint fix` fixes it: run it to see the changes, and add --write to make them. Through `labelint mcp`, use the `plan_fixes` and `apply_fixes` tools."
+            )?;
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
     for rule in Rule::ALL {
         writeln!(
             out,

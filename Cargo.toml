@@ -14,6 +14,7 @@ exclude = [".github/", "docs/"]
 [dependencies]
 anstyle = "1.0.15"
 anyhow = "1.0.105"
+base64 = { version = "0.23.1", optional = true }
 clap = { version = "4.6.10", default-features = false, features = ["std", "derive", "help", "usage", "error-context", "suggestions"] }
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "bmp", "webp", "tiff", "gif"] }
 imagesize = "0.15.0"
@@ -25,6 +26,14 @@ serde_json = { version = "1.0.154", features = ["preserve_order"] }
 thiserror = "2.0.21"
 toml = { version = "1.2.3", default-features = false, features = ["parse", "serde", "std"] }
 yaml-rust2 = "0.13.2"
+rmcp = { version = "3.12.1", default-features = false, features = ["base64", "macros", "server", "transport-io"], optional = true }
+tokio = { version = "1.54.1", default-features = false, features = ["rt"], optional = true }
+
+[features]
+default = ["mcp"]
+# `labelint mcp`, the server for coding agents. Without it the binary is
+# smaller and has no async runtime.
+mcp = ["dep:base64", "dep:rmcp", "dep:tokio"]
 
 [profile.release]
 lto = "thin"

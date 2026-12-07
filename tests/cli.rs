@@ -180,6 +180,15 @@ fn yolo_problems_are_found() {
             "missing {rule}: {rules:?}"
         );
     }
+    // Issues found while reading a label file name the image and object.
+    let pixels = find(&report, "not-normalized");
+    assert!(
+        pixels["image"]
+            .as_str()
+            .unwrap()
+            .ends_with("images/train/b.png")
+    );
+    assert_eq!(pixels["annotation"], 0);
     let dup = find(&report, "duplicate-box");
     assert!(
         dup["file"]
@@ -1758,4 +1767,178 @@ fn fix_removes_a_polygon_only_when_it_is_an_exact_copy() {
         fs::read_to_string(dir.path().join("labels/train/a.txt")).unwrap(),
         format!("{poly}\n{other}\n")
     );
+}
+
+#[test]
+fn show_draws_an_image_with_its_labels() {
+    let dir = TempDir::new("show");
+    clean_yolo(&dir);
+    let out = dir.path().join("x.jpg");
+    let (code, stdout, stderr) = labelint(&[
+        "show",
+        s(dir.path()),
+        "img1.png",
+        "--annotation",
+        "1",
+        "--out",
+        s(&out),
+    ]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(
+        stdout.contains("(64x48 px, split `train`): 2 objects"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains(
+            "1: `dog` (1) [35, 19, 54, 38] px (YOLO 0.7 0.6 0.3 0.4), line 2  <- highlighted"
+        ),
+        "{stdout}"
+    );
+    let picture = image::open(&out).unwrap();
+    // Small images are enlarged, up to four times, so that the outlines and
+    // numbers can be seen.
+    assert_eq!((picture.width(), picture.height()), (256, 192));
+
+    let (code, _, stderr) = labelint(&["show", s(dir.path()), "nope.png", "--out", s(&out)]);
+    assert_eq!(code, 2);
+    assert!(stderr.contains("no image `nope.png`"), "{stderr}");
+    let (code, _, stderr) = labelint(&[
+        "show",
+        s(dir.path()),
+        "img1.png",
+        "--annotation",
+        "5",
+        "--out",
+        s(&out),
+    ]);
+    assert_eq!(code, 2);
+    assert!(
+        stderr.contains("has 2 objects, so there is no object 5"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn rules_explains_one_rule() {
+    let (code, stdout, _) = labelint(&["rules", "duplicate-box"]);
+    assert_eq!(code, 0);
+    assert!(stdout.starts_with("duplicate-box (warning)\n"), "{stdout}");
+    assert!(
+        stdout.contains("How to fix: Remove the extra box."),
+        "{stdout}"
+    );
+    assert!(stdout.contains("`labelint fix` fixes it"), "{stdout}");
+    let (_, stdout, _) = labelint(&["rules", "tiny-box"]);
+    assert!(!stdout.contains("`labelint fix` fixes it"), "{stdout}");
+}
+
+/// Talks to `labelint mcp` the way an agent does: JSON-RPC, one message a line.
+#[cfg(feature = "mcp")]
+#[test]
+fn mcp_server_lints_shows_and_fixes() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::Stdio;
+
+    let dir = TempDir::new("mcp");
+    clean_yolo(&dir);
+    dir.write(
+        "labels/train/img0.txt",
+        "0 0.25 0.25 0.2 0.2\n0 0.25 0.25 0.2 0.2\n",
+    );
+    let mut child = Command::new(env!("CARGO_BIN_EXE_labelint"))
+        .arg("mcp")
+        .current_dir(dir.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let mut next = 0;
+    let mut request = |method: &str, params: Value| -> Value {
+        next += 1;
+        let msg =
+            serde_json::json!({"jsonrpc": "2.0", "id": next, "method": method, "params": params});
+        writeln!(stdin, "{msg}").unwrap();
+        stdin.flush().unwrap();
+        loop {
+            let mut line = String::new();
+            assert!(
+                stdout.read_line(&mut line).unwrap() > 0,
+                "the server stopped"
+            );
+            let reply: Value = serde_json::from_str(&line).unwrap();
+            if reply["id"] == next {
+                return reply;
+            }
+        }
+    };
+
+    let init = request(
+        "initialize",
+        serde_json::json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "0"}}),
+    );
+    assert_eq!(init["result"]["serverInfo"]["name"], "labelint", "{init}");
+    let tools = request("tools/list", serde_json::json!({}));
+    let names: Vec<&str> = tools["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    for want in ["lint", "show_image", "plan_fixes", "apply_fixes"] {
+        assert!(names.contains(&want), "{names:?}");
+    }
+
+    let call = |request: &mut dyn FnMut(&str, Value) -> Value, name: &str, args: Value| {
+        let reply = request(
+            "tools/call",
+            serde_json::json!({"name": name, "arguments": args}),
+        );
+        reply["result"].clone()
+    };
+    let lint = call(&mut request, "lint", serde_json::json!({"path": "."}));
+    let report: Value = serde_json::from_str(lint["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(report["issues"][0]["rule"], "duplicate-box", "{report}");
+    assert_eq!(report["issues"][0]["annotation"], 1);
+
+    let shown = call(
+        &mut request,
+        "show_image",
+        serde_json::json!({"path": ".", "image": "img0.png", "annotation": 1}),
+    );
+    assert_eq!(shown["content"][0]["type"], "image", "{shown}");
+    assert_eq!(shown["content"][0]["mimeType"], "image/jpeg");
+    assert!(
+        shown["content"][1]["text"]
+            .as_str()
+            .unwrap()
+            .contains("<- highlighted")
+    );
+
+    let applied = call(
+        &mut request,
+        "apply_fixes",
+        serde_json::json!({"path": "."}),
+    );
+    let plan: Value =
+        serde_json::from_str(applied["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(plan["written"], true, "{plan}");
+    assert_eq!(
+        fs::read_to_string(dir.path().join("labels/train/img0.txt")).unwrap(),
+        "0 0.25 0.25 0.2 0.2\n"
+    );
+
+    let missing = call(&mut request, "lint", serde_json::json!({"path": "nowhere"}));
+    assert_eq!(missing["isError"], true, "{missing}");
+    assert!(
+        missing["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("does not exist")
+    );
+
+    drop(stdin);
+    assert!(child.wait().unwrap().success());
 }

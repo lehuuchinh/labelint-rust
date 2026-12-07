@@ -131,6 +131,9 @@ pub struct Plan {
     pub files: Vec<FileFix>,
     /// Issues left alone.
     pub skipped: Vec<Skipped>,
+    /// Issues of the other rules, counted by rule: deciding how to fix them
+    /// takes a person, or an agent that looks at the images.
+    pub manual: BTreeMap<Rule, usize>,
 }
 
 impl Plan {
@@ -155,10 +158,15 @@ impl Plan {
 /// `ds` should be loaded with
 /// [`LoadOptions::geometry`](crate::LoadOptions::geometry), so that polygons
 /// and keypoints are clipped along with their box, and linted with image
-/// probing, so that boxes can be clipped to the real image size. Rules other
-/// than the [`FIXABLE`] ones are ignored.
+/// probing, so that boxes can be clipped to the real image size. Issues of
+/// other rules are only counted, in [`Plan::manual`].
 pub fn plan(ds: &Dataset, issues: &[Issue], rules: &[Rule]) -> Plan {
     let mut out = Plan::default();
+    for issue in issues {
+        if !(rules.contains(&issue.rule) && FIXABLE.contains(&issue.rule)) {
+            *out.manual.entry(issue.rule).or_default() += 1;
+        }
+    }
     // One action per object: removing it wins over clipping it.
     let mut wanted: BTreeMap<(usize, usize), &Issue> = BTreeMap::new();
     for issue in issues
@@ -1070,10 +1078,27 @@ pub fn write_text(
         writeln!(w)?;
     }
 
+    let manual: usize = plan.manual.values().sum();
+    let manual_note = |w: &mut dyn Write| {
+        if manual == 0 {
+            return Ok(());
+        }
+        let rules: Vec<String> = plan
+            .manual
+            .iter()
+            .map(|(rule, n)| format!("{rule} {n}"))
+            .collect();
+        writeln!(
+            w,
+            "Left for you to decide: {} ({}); `labelint lint` lists them.",
+            plural(manual, "issue", "issues"),
+            rules.join(", ")
+        )
+    };
     if plan.is_empty() {
         let ok = p.ok;
         let rules: Vec<&str> = FIXABLE.iter().map(|r| r.code()).collect();
-        return writeln!(
+        writeln!(
             w,
             "{ok}Nothing to fix{ok:#}: no {} issues{}",
             rules.join(", "),
@@ -1082,7 +1107,8 @@ pub fn write_text(
             } else {
                 " that can be fixed safely"
             }
-        );
+        )?;
+        return manual_note(w);
     }
     let counts = format!(
         "{} in {}: {} clipped, {} removed",
@@ -1107,16 +1133,17 @@ pub fn write_text(
                     )
                 }
             )?;
-            writeln!(w, "Run `labelint lint` again to check the result.")
+            writeln!(w, "Run `labelint lint` again to check the result.")?;
         }
         None => {
             writeln!(w, "Would fix {counts}.")?;
             writeln!(
                 w,
                 "Nothing was written: run again with {bold}--write{bold:#} to apply these changes."
-            )
+            )?;
         }
     }
+    manual_note(w)
 }
 
 /// The JSON written by `labelint fix --output json`.
@@ -1128,6 +1155,7 @@ struct JsonPlan<'a> {
     summary: JsonSummary,
     files: &'a [FileFix],
     skipped: Vec<&'a Skipped>,
+    manual: &'a BTreeMap<Rule, usize>,
 }
 
 #[derive(Serialize)]
@@ -1137,6 +1165,7 @@ struct JsonSummary {
     removed: usize,
     clipped: usize,
     skipped: usize,
+    manual: usize,
 }
 
 /// Writes `plan` as JSON. `applied` is what [`apply`] did, if it ran.
@@ -1156,9 +1185,11 @@ pub fn write_json(w: &mut dyn Write, plan: &Plan, applied: Option<&Applied>) -> 
             removed: plan.count(Action::Remove),
             clipped: plan.count(Action::Clip),
             skipped: skipped.len(),
+            manual: plan.manual.values().sum(),
         },
         files: &plan.files,
         skipped,
+        manual: &plan.manual,
     };
     serde_json::to_writer_pretty(&mut *w, &report)?;
     writeln!(w)
