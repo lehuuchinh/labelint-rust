@@ -8,6 +8,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- `fix --diff` prints the planned changes as a unified diff, with paths
+  relative to the dataset folder, so they can be reviewed or applied with
+  `git apply` or `patch -p1`. It keeps CRLF line endings and stays fast on
+  large COCO files (#60, by @Aadithya-kl; closes #55).
 - `stats` counts YOLO label files that have no image
   (`labels_without_image`), which `lint` reports as `missing-image`, and its
   JSON starts with `schema` and `labelint` like the other reports (#57, by
