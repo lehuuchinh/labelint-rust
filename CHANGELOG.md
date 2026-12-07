@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-07
+
 ### Added
 
 - Settings in `labelint.toml`, or under `[tool.labelint]` in `pyproject.toml`,
