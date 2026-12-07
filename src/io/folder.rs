@@ -96,7 +96,24 @@ pub(crate) fn load(root: &Path, opts: &LoadOptions) -> Result<Dataset> {
         }
         for class_dir in subdirs(dir) {
             let id = id_of(&dir_name(&class_dir));
-            for path in walk_files(&class_dir).into_iter().filter(|p| is_image(p)) {
+            let images: Vec<PathBuf> = walk_files(&class_dir)
+                .into_iter()
+                .filter(|p| is_image(p))
+                .collect();
+            if images.is_empty() {
+                let rel = class_dir.strip_prefix(root).unwrap_or(&class_dir);
+                ds.issues.push(
+                    Issue::new(
+                        Rule::EmptyClassFolder,
+                        format!(
+                            "class folder `{}` has no images; torchvision's ImageFolder refuses to load this split",
+                            display_path(rel)
+                        ),
+                    )
+                    .file(display_path(&class_dir)),
+                );
+            }
+            for path in images {
                 let rel = path.strip_prefix(dir).unwrap_or(&path);
                 ds.items.push(Item {
                     split: split.clone(),
@@ -424,5 +441,41 @@ mod tests {
         let ds = load(&t.0, &LoadOptions::default()).unwrap();
         assert_eq!(ds.issues.len(), 1);
         assert!(ds.issues[0].message.contains("`.ipynb_checkpoints`"));
+    }
+
+    #[test]
+    fn empty_class_folders_are_reported() {
+        let t = Tmp::new("empty-class");
+        t.touch("train/cat/a.jpg");
+        // A folder whose files are all non-images counts as empty, even
+        // though the class is full in the other split.
+        t.touch("train/dog/notes.txt");
+        t.touch("val/cat/b.jpg");
+        t.touch("val/dog/c.jpg");
+        let ds = load(&t.0, &LoadOptions::default()).unwrap();
+        let found: Vec<&str> = ds
+            .issues
+            .iter()
+            .filter(|i| i.rule == Rule::EmptyClassFolder)
+            .map(|i| i.message.as_str())
+            .collect();
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(
+            found[0].contains("class folder `train/dog` has no images"),
+            "{found:?}"
+        );
+        assert!(found[0].contains("refuses to load this split"), "{found:?}");
+
+        // Without splits, the folder name stands on its own.
+        let t = Tmp::new("empty-class-flat");
+        t.touch("cat/a.jpg");
+        t.touch("dog/readme.md");
+        let ds = load(&t.0, &LoadOptions::default()).unwrap();
+        assert_eq!(ds.issues.len(), 1);
+        assert!(
+            ds.issues[0]
+                .message
+                .contains("class folder `dog` has no images")
+        );
     }
 }

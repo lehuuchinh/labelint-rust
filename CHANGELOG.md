@@ -15,6 +15,9 @@ All notable changes to this project are documented here. The format follows
   breed folders each, three of them across train and val: a puppy is a
   Shih-Tzu in val and a Border terrier in train. @yztutu wrote the first
   version of this check in #73 (closes #67).
+- `empty-class-folder` reports a class folder with no images in a split,
+  which torchvision's `ImageFolder` refuses to load (#71, by @yztutu;
+  closes #65).
 
 ### Fixed
 
