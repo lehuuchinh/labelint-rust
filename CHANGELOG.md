@@ -94,6 +94,14 @@ All notable changes to this project are documented here. The format follows
   dataset; `roboflow.py` uses the source-photo names of a Roboflow export as
   the truth for leakage. Results for 0.6.0 are in the README.
 
+### Changed
+
+- `unused-class` is reported once per dataset instead of once per class:
+  "68 of 80 classes have no annotations: bicycle (1), fire hydrant (10), ...",
+  so one line per class no longer buries everything else in the report on
+  small samples and partial exports (#19). The text report shortens long
+  class lists at a list separator; the JSON report keeps all of them.
+
 ### Fixed
 
 - `fix` no longer clips a box that, clipped, would lie on another object of

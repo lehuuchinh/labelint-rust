@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use rayon::prelude::*;
 
-use crate::model::{Annotation, Dataset, Format, Item, Space};
+use crate::model::{Annotation, Class, Dataset, Format, Item, Space};
 use crate::rules::{Issue, Rule};
 
 /// Tunable thresholds and switches for [`lint`].
@@ -634,16 +634,29 @@ fn check_classes(ds: &Dataset) -> Vec<Issue> {
     } else {
         "no annotations"
     };
-    ds.classes
+    let unused: Vec<&Class> = ds
+        .classes
         .iter()
         .filter(|c| !used.contains(&c.id))
-        .map(|c| {
-            Issue::new(
-                Rule::UnusedClass,
-                format!("class {} (`{}`) has {what}", c.id, c.name),
-            )
-        })
-        .collect()
+        .collect();
+    if unused.is_empty() {
+        return Vec::new();
+    }
+    // One issue per dataset: one line per class floods the report on small
+    // samples and partial exports and buries everything else (#19).
+    let list: Vec<String> = unused
+        .iter()
+        .map(|c| format!("{} ({})", c.name, c.id))
+        .collect();
+    vec![Issue::new(
+        Rule::UnusedClass,
+        format!(
+            "{} of {} classes have {what}: {}",
+            unused.len(),
+            ds.classes.len(),
+            list.join(", ")
+        ),
+    )]
 }
 
 /// The same image file listed in more than one split.
@@ -1050,5 +1063,54 @@ mod tests {
         let got = jpeg_exif_orientation(&path);
         std::fs::remove_file(&path).unwrap();
         assert_eq!(got, Some(6));
+    }
+
+    #[test]
+    fn unused_classes_are_reported_as_one_issue_per_dataset() {
+        let item = |class_id| Item {
+            image_exists: true,
+            actual_size: Some((10, 10)),
+            label_path: Some("l.txt".into()),
+            annotations: vec![ann(
+                class_id,
+                BBox::from_cxcywh(0.5, 0.5, 0.5, 0.5),
+                Space::Normalized,
+                1,
+            )],
+            ..Item::default()
+        };
+        let mut ds = dataset(Format::Yolo, vec![item(0)]);
+        ds.classes.push(Class {
+            id: 2,
+            name: "bird".into(),
+        });
+        let issues = lint(&mut ds, &opts());
+        let unused: Vec<&Issue> = issues
+            .iter()
+            .filter(|i| i.rule == Rule::UnusedClass)
+            .collect();
+        // One issue for the dataset, not one per class.
+        assert_eq!(unused.len(), 1);
+        assert_eq!(
+            unused[0].message,
+            "2 of 3 classes have no annotations: dog (1), bird (2)"
+        );
+
+        // A class with annotations is not listed.
+        let mut ds2 = dataset(Format::Yolo, vec![item(0), item(2)]);
+        ds2.classes.push(Class {
+            id: 2,
+            name: "bird".into(),
+        });
+        let issues2 = lint(&mut ds2, &opts());
+        let unused2: Vec<&Issue> = issues2
+            .iter()
+            .filter(|i| i.rule == Rule::UnusedClass)
+            .collect();
+        assert_eq!(unused2.len(), 1);
+        assert_eq!(
+            unused2[0].message,
+            "1 of 3 classes have no annotations: dog (1)"
+        );
     }
 }

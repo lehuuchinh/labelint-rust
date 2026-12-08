@@ -173,6 +173,30 @@ pub fn group_digits(n: usize) -> String {
     out
 }
 
+/// Long messages (for example a long list of class names) are shortened in
+/// the text report at a list separator; the JSON report keeps the full text.
+pub(crate) fn shorten_message(msg: &str) -> String {
+    const MAX_CHARS: usize = 200;
+    if msg.chars().count() <= MAX_CHARS {
+        return msg.to_string();
+    }
+    let mut cut = 0;
+    for (i, _) in msg.char_indices().take(MAX_CHARS) {
+        if msg[i..].starts_with(", ") {
+            cut = i;
+        }
+    }
+    if cut == 0 {
+        cut = msg
+            .char_indices()
+            .nth(MAX_CHARS)
+            .map_or(msg.len(), |(i, _)| i);
+        format!("{}…", &msg[..cut])
+    } else {
+        format!("{}, …", &msg[..cut])
+    }
+}
+
 /// Human-readable report. At most `max_per_rule` issues of each rule are
 /// printed (0 = all); the rest are counted.
 pub fn write_text(
@@ -194,7 +218,9 @@ pub fn write_text(
         writeln!(
             w,
             "{s}{}[{}]{s:#}{bold}: {}{bold:#}",
-            issue.severity, issue.rule, issue.message
+            issue.severity,
+            issue.rule,
+            shorten_message(&issue.message)
         )?;
         if let Some(file) = &issue.file {
             match issue.line {
@@ -456,5 +482,17 @@ mod tests {
         assert!(v["issues"][1].get("image").is_none());
         assert_eq!(v["summary"]["images"], 1200);
         assert!(v["summary"].get("baseline").is_none());
+    }
+
+    #[test]
+    fn long_messages_are_shortened_at_a_list_separator() {
+        let list: Vec<String> = (0..60).map(|i| format!("class{i} ({i})")).collect();
+        let long = format!("2 of 60 classes have no annotations: {}", list.join(", "));
+        let short = shorten_message(&long);
+        assert!(short.len() < long.len());
+        assert!(short.ends_with(", …"));
+        assert!(short.starts_with("2 of 60 classes have no annotations: class0 (0)"));
+        // Short messages are kept as they are.
+        assert_eq!(shorten_message("class 1 (`dog`)"), "class 1 (`dog`)");
     }
 }

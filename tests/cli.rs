@@ -2107,11 +2107,10 @@ fn class_folders_are_a_classification_dataset() {
             .contains("not in a class folder"),
         "{missing:#}"
     );
-    assert!(
-        find(&v, "unused-class")["message"]
-            .as_str()
-            .unwrap()
-            .contains("`bird`) has no images")
+    // One issue per dataset since #19, listing every unused class.
+    assert_eq!(
+        find(&v, "unused-class")["message"],
+        "1 of 3 classes have no images: bird (0)"
     );
     assert!(
         find(&v, "hidden-class-folder")["message"]
