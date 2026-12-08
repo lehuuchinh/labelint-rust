@@ -24,6 +24,9 @@ All notable changes to this project are documented here. The format follows
   (`labels_without_image`), which `lint` reports as `missing-image`, and its
   JSON starts with `schema` and `labelint` like the other reports (#57, by
   @suirindo).
+- `hidden-class-folder` warns about hidden folders in a split, such as
+  `.ipynb_checkpoints`, which torchvision's `ImageFolder` reads as a class
+  (closes #64).
 - [bench/](bench/README.md): scripts that measure how many problems labelint
   finds on datasets where the answer is known. `planted.py` plants label and
   file problems and changed copies of training images in a copy of a real

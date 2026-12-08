@@ -14,6 +14,7 @@ use super::LoadOptions;
 use crate::error::{Error, Result};
 use crate::fsutil::walk_files;
 use crate::model::{Class, Dataset, Format, Item, display_path, is_image};
+use crate::rules::{Issue, Rule};
 
 /// Folder names read as splits, in the order splits are listed.
 pub(crate) const SPLIT_NAMES: [&str; 5] = ["train", "val", "valid", "validation", "test"];
@@ -63,6 +64,23 @@ pub(crate) fn load(root: &Path, opts: &LoadOptions) -> Result<Dataset> {
         .collect();
     ds.classes_known = true;
     let id_of = |name: &str| names.iter().position(|n| n == name).map(|i| i as i64);
+
+    // Hidden folders are classes for torchvision's ImageFolder, even though
+    // labelint skips them: warn about each one.
+    for (_, dir) in &splits {
+        for hidden in hidden_subdirs(dir) {
+            ds.issues.push(
+                Issue::new(
+                    Rule::HiddenClassFolder,
+                    format!(
+                        "hidden folder `{}` is a class for torchvision's ImageFolder; delete it or move it out",
+                        dir_name(&hidden)
+                    ),
+                )
+                .file(display_path(&hidden)),
+            );
+        }
+    }
 
     for (split, dir) in &splits {
         for path in direct_files(dir).filter(|p| is_image(p)) {
@@ -181,6 +199,17 @@ fn split_dirs(root: &Path) -> Vec<(String, PathBuf)> {
 fn subdirs(dir: &Path) -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = entries(dir)
         .filter(|p| p.is_dir() && !dir_name(p).starts_with('.'))
+        .collect();
+    out.sort();
+    out
+}
+
+/// Hidden subfolders of `dir`, sorted: `.ipynb_checkpoints` and friends.
+/// They are not class folders for labelint, but torchvision's `ImageFolder`
+/// reads them as classes.
+fn hidden_subdirs(dir: &Path) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = entries(dir)
+        .filter(|p| p.is_dir() && dir_name(p).starts_with('.'))
         .collect();
     out.sort();
     out
@@ -363,5 +392,37 @@ mod tests {
         t.touch("train/cat/readme.md");
         t.touch("train/a.jpg");
         assert!(load(&t.0, &LoadOptions::default()).is_err());
+    }
+
+    #[test]
+    fn hidden_folders_are_reported() {
+        let t = Tmp::new("hidden");
+        t.touch("train/cat/a.jpg");
+        t.touch("train/dog/b.jpg");
+        t.touch("train/.ipynb_checkpoints/x.jpg");
+        t.touch("train/.git/HEAD");
+        let ds = load(&t.0, &LoadOptions::default()).unwrap();
+        let found: Vec<&str> = ds
+            .issues
+            .iter()
+            .filter(|i| i.rule == Rule::HiddenClassFolder)
+            .map(|i| i.message.as_str())
+            .collect();
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert!(found[0].contains("`.git`"), "{found:?}");
+        assert!(found[1].contains("`.ipynb_checkpoints`"), "{found:?}");
+        assert!(
+            found[1].contains("is a class for torchvision's ImageFolder"),
+            "{found:?}"
+        );
+
+        // Without splits, a hidden folder in the root is reported too.
+        let t = Tmp::new("hidden-flat");
+        t.touch("cat/a.jpg");
+        t.touch("dog/b.jpg");
+        t.touch(".ipynb_checkpoints/x.jpg");
+        let ds = load(&t.0, &LoadOptions::default()).unwrap();
+        assert_eq!(ds.issues.len(), 1);
+        assert!(ds.issues[0].message.contains("`.ipynb_checkpoints`"));
     }
 }

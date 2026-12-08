@@ -312,6 +312,7 @@ The format is detected from the path. You can force it with `--format`.
 | `tiny-box` | warning | Box is smaller than `--min-box` pixels (default 2) in width or height. |
 | `extreme-aspect-ratio` | warning | Box aspect ratio is above `--max-aspect` (default 20). |
 | `unused-class` | warning | Class is defined but has no annotations. |
+| `hidden-class-folder` | warning | Hidden folder in a split is a class for torchvision's ImageFolder. |
 | `duplicate-image` | warning | Near-identical images inside one split (`--deep`). |
 | `unlabeled-object` | warning | A model finds an object where no box is labelled (`--predictions`). |
 | `wrong-class` | warning | A model sees a labelled object as another class (`--predictions`). |

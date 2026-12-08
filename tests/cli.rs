@@ -937,7 +937,7 @@ fn stats_and_rules_commands() {
 
     let (code, stdout, _) = labelint(&["rules"]);
     assert_eq!(code, 0);
-    assert_eq!(stdout.lines().count(), 26);
+    assert_eq!(stdout.lines().count(), 27);
     assert!(stdout.contains("split-leakage") && stdout.contains("wrong-class"));
 }
 
@@ -2069,6 +2069,7 @@ fn class_folders_are_a_classification_dataset() {
     dir.noise("train/cat/nested/b.png", 64, 48, 2);
     dir.noise("train/dog/c.png", 64, 48, 3);
     dir.write("train/bird/readme.txt", "no pictures yet\n");
+    dir.noise("train/.ipynb_checkpoints/x.png", 64, 48, 6);
     dir.noise("val/cat/d.png", 64, 48, 4);
     // The same picture as train/dog/c.png.
     dir.noise("val/dog/e.png", 64, 48, 3);
@@ -2093,6 +2094,12 @@ fn class_folders_are_a_classification_dataset() {
             .as_str()
             .unwrap()
             .contains("`bird`) has no images")
+    );
+    assert!(
+        find(&v, "hidden-class-folder")["message"]
+            .as_str()
+            .unwrap()
+            .contains("`.ipynb_checkpoints`")
     );
     assert!(rules_of(&v).contains(&"split-leakage".to_string()), "{v:#}");
 
