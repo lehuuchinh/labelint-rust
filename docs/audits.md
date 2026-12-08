@@ -6,16 +6,32 @@ opening the images, and each report links to the full lists of files.
 
 | Dataset | Problem | Reported | Status |
 |---|---|---|---|
-| Ultralytics [carparts-seg](https://docs.ultralytics.com/datasets/segment/carparts-seg/) | 392 of 401 val and 264 of 276 test images are rotated, mirrored or recoloured copies of training photos | [ultralytics#27567](https://github.com/ultralytics/ultralytics/issues/27567#issuecomment-7470874692), 2026-12-07 | Leak-free split lists proposed |
-| Ultralytics [package-seg](https://docs.ultralytics.com/datasets/segment/package-seg/) | 57 val and 26 test images are within 3 video frames of an image in another split | same comment | Leak-free split lists proposed |
+| Ultralytics [carparts-seg](https://docs.ultralytics.com/datasets/segment/carparts-seg/) | 392 of 401 val and 264 of 276 test images are rotated, mirrored or recoloured copies of training photos | [ultralytics#27567](https://github.com/ultralytics/ultralytics/issues/27567#issuecomment-7470874692), 2026-12-07 | Fixed in the new release, 2026-12-08 |
+| Ultralytics [package-seg](https://docs.ultralytics.com/datasets/segment/package-seg/) | 57 val and 26 test images are within 3 video frames of an image in another split | same comment | Fixed in the new release, 2026-12-08 |
 | Hugging Face [cppe-5](https://huggingface.co/datasets/rishitdagli/cppe-5) | 12 of the 29 test images are in train: 11 identical, 1 the next video frame | [discussion #10](https://huggingface.co/datasets/rishitdagli/cppe-5/discussions/10), 2026-12-07 | Reported |
-| Ultralytics [african-wildlife](https://docs.ultralytics.com/datasets/detect/african-wildlife/) | 29 val and test images are copies of other images (21 test, 8 val) | [ultralytics#27567](https://github.com/ultralytics/ultralytics/issues/27567), 2026-12-06 | Split lists requested by the maintainers and provided |
-| Ultralytics [HomeObjects-3K](https://docs.ultralytics.com/datasets/detect/homeobjects-3k/) | 8 val images are copies of train images | same issue | Split lists provided |
-| Ultralytics [signature](https://docs.ultralytics.com/datasets/detect/signature/) | 34 val images are frames a few frames away from a train frame | same issue | Split lists provided |
-| Ultralytics [medical-pills](https://docs.ultralytics.com/datasets/detect/medical-pills/) | 18 val images are frames a few frames away from a train frame | same issue | Split lists provided |
+| Ultralytics [african-wildlife](https://docs.ultralytics.com/datasets/detect/african-wildlife/) | 29 val and test images are copies of other images (21 test, 8 val) | [ultralytics#27567](https://github.com/ultralytics/ultralytics/issues/27567), 2026-12-06 | Fixed in the new release, 2026-12-08 |
+| Ultralytics [HomeObjects-3K](https://docs.ultralytics.com/datasets/detect/homeobjects-3k/) | 8 val images are copies of train images | same issue | Fixed in the new release, 2026-12-08 |
+| Ultralytics [signature](https://docs.ultralytics.com/datasets/detect/signature/) | 34 val images are frames a few frames away from a train frame | same issue | Fixed in the new release, 2026-12-08 |
+| Ultralytics [medical-pills](https://docs.ultralytics.com/datasets/detect/medical-pills/) | 18 val images are frames a few frames away from a train frame | same issue | Fixed in the new release, 2026-12-08 |
 
 All of these make validation and test scores look better than they are: the
 model is scored on images it was trained on.
+
+## Fixed by Ultralytics
+
+Ultralytics rebuilt all six of its datasets and released new archives on
+2026-12-08
+([summary](https://github.com/ultralytics/ultralytics/issues/27567#issuecomment-7515607519),
+[#27599](https://github.com/ultralytics/ultralytics/pull/27599)). Related
+photos, the augmentations of one source photo and the frames of one recording
+now stay in one split, and medical-pills and signature have new validation
+images from other sources. On held-out images, YOLO26n trained on the new
+releases scored 0.989 mAP50 on medical-pills and 0.854 on signature, against
+0.848 and 0.047 when trained on the old ones.
+
+`labelint lint --deep` finds no copies across splits in the new archives. The
+near-duplicates it still lists are within one split, such as augmentations of
+one carparts-seg photo.
 
 ## How the checks were made
 
