@@ -22,6 +22,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use image::GrayImage;
+use image::imageops::FilterType;
 use rayon::prelude::*;
 
 use crate::model::Dataset;
@@ -75,6 +76,31 @@ const MIN_TURNED_DETAIL: f64 = 0.5;
 const MIN_SCENE_CORRELATION: f64 = 0.8;
 /// See [`MIN_SCENE_CORRELATION`].
 const DARK: u8 = 20;
+/// A few strokes on a dark ground (handwritten digits, sketches) look alike
+/// in the middle of the image even when they differ: on MNIST, `1`s written
+/// by different people passed the copy test at 0.95, some of them only after
+/// mirroring. Images with half or more of their PIX x PIX thumbnail at or
+/// below [`DARK`] are therefore also hashed, and compared, on thumbnails made
+/// with a symmetric filter, which keeps a thin stroke where it is. A pair of
+/// two such images is confirmed on their whole thumbnails instead of their
+/// middles, counting only the pixels where either image is brighter than
+/// [`DARK`] (see [`MIN_STROKES`]), and on their fine detail made with that
+/// filter.
+const SPARSE_SHARE: u32 = 2;
+/// Two mostly dark images (see [`SPARSE_SHARE`]) are copies when their
+/// strokes correlate at least this well, at any turn. Strokes leave little to
+/// tell apart: on MNIST, digits by different hands reached 0.987. Copies of
+/// digits and of MRI scans, mirrored, turned, enlarged, halved, blurred, made
+/// 30% brighter or re-encoded as JPEG quality 30, reached 0.995 or more; copies
+/// tilted by 3 degrees, 0.93 to 0.97, are missed, as on other images.
+const MIN_STROKES: f64 = 0.99;
+/// On a dark ground most hash bits compare two background pixels, and JPEG
+/// noise of a grey level or two flips them: re-encoded digits drifted 5 to 9
+/// bits from their originals. For mostly dark images a bit is set only when
+/// the left pixel is brighter by more than this many grey levels.
+const SPARSE_MARGIN: u8 = 4;
+/// See [`SPARSE_SHARE`].
+const EVEN_BASE: u32 = 4 * GRID;
 /// Copies of one Roboflow source in different splits count as leaked when the
 /// centres of their thumbnails correlate at least this well at the best turn
 /// and tilt. Different photos that share a source name stay below it.
@@ -179,9 +205,23 @@ struct Fingerprint {
     detail: [i8; (DETAIL * DETAIL) as usize],
     /// How many pixels of the PIX x PIX thumbnail are at or below [`DARK`].
     dark: u16,
+    /// The same made with a symmetric filter, for mostly dark images only
+    /// (see [`SPARSE_SHARE`]).
+    even: Option<Box<Even>>,
     /// The GRID x GRID thumbnail, kept only for images that may have tilted
     /// copies in another split (see [`MIN_SOURCE_CORRELATION`]).
     grid: Option<GrayImage>,
+}
+
+/// What a mostly dark image keeps besides, made with a symmetric filter.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Even {
+    /// Hashes as [`Fingerprint::hashes`], with [`SPARSE_MARGIN`].
+    hashes: [u64; 8],
+    /// The whole PIX x PIX thumbnail, row by row.
+    pixels: Box<[u8]>,
+    /// Fine detail as [`Fingerprint::detail`].
+    detail: Box<[i8]>,
 }
 
 fn fingerprint_of(img: &image::DynamicImage, keep_grid: bool) -> Fingerprint {
@@ -189,24 +229,30 @@ fn fingerprint_of(img: &image::DynamicImage, keep_grid: bool) -> Fingerprint {
     // thumbnail again to 9x8 rounds twice, which moved copies 3 to 6 bits
     // further apart. Turning a thumbnail is the same as shrinking the turned
     // image, so one 9x8 and one 8x9 thumbnail give all eight hashes.
-    let wide = img.thumbnail_exact(9, 8).to_luma8();
-    let tall = img.thumbnail_exact(8, 9).to_luma8();
     let grid = img.thumbnail_exact(GRID, GRID).to_luma8();
-    let mut hashes = [0u64; 8];
-    for (k, turn) in TURNS.iter().enumerate() {
-        let small = turned(if turn.swaps_sides() { &tall } else { &wide }, *turn);
-        let mut hash = 0u64;
-        for y in 0..8 {
-            for x in 0..8 {
-                let left = small.get_pixel(x, y)[0];
-                let right = small.get_pixel(x + 1, y)[0];
-                hash = (hash << 1) | u64::from(left > right);
-            }
-        }
-        hashes[k] = hash;
-    }
     let pixels = image::imageops::thumbnail(&grid, PIX, PIX);
     let dark = pixels.pixels().filter(|p| p[0] <= DARK).count() as u16;
+    let hashes = turned_hashes(
+        &img.thumbnail_exact(9, 8).to_luma8(),
+        &img.thumbnail_exact(8, 9).to_luma8(),
+        0,
+    );
+    let even = (u32::from(dark) * SPARSE_SHARE >= PIX * PIX).then(|| {
+        // Filtering a large image is slow, so it is first shrunk the fast
+        // way to EVEN_BASE: what that moves is a fraction of a GRID pixel.
+        let base = if img.width().min(img.height()) > EVEN_BASE {
+            img.thumbnail(EVEN_BASE, EVEN_BASE).to_luma8()
+        } else {
+            img.to_luma8()
+        };
+        let even = |g: &GrayImage, w, h| image::imageops::resize(g, w, h, FilterType::Triangle);
+        let grid = even(&base, GRID, GRID);
+        Box::new(Even {
+            hashes: turned_hashes(&even(&grid, 9, 8), &even(&grid, 8, 9), SPARSE_MARGIN),
+            pixels: even(&grid, PIX, PIX).into_raw().into_boxed_slice(),
+            detail: fine_detail(&grid).into_boxed_slice(),
+        })
+    });
     let mut middle = [0u8; (MID * MID) as usize];
     let offset = (PIX - MID) / 2;
     for y in 0..MID {
@@ -215,8 +261,23 @@ fn fingerprint_of(img: &image::DynamicImage, keep_grid: bool) -> Fingerprint {
         }
     }
     let mut detail = [0i8; (DETAIL * DETAIL) as usize];
+    detail.copy_from_slice(&fine_detail(&grid));
+    Fingerprint {
+        hashes,
+        middle,
+        detail,
+        dark,
+        even,
+        grid: keep_grid.then_some(grid),
+    }
+}
+
+/// Fine detail of the middle of a GRID x GRID thumbnail, row by row: each
+/// pixel minus the mean of its 5x5 neighbourhood, clamped to the i8 range.
+fn fine_detail(grid: &GrayImage) -> Vec<i8> {
     let offset = (GRID - DETAIL) / 2;
     let at = |x: u32, y: u32| i32::from(grid.get_pixel(x, y)[0]);
+    let mut detail = Vec::with_capacity((DETAIL * DETAIL) as usize);
     for y in 0..DETAIL {
         for x in 0..DETAIL {
             let (px, py) = (x + offset, y + offset);
@@ -227,24 +288,42 @@ fn fingerprint_of(img: &image::DynamicImage, keep_grid: bool) -> Fingerprint {
                 }
             }
             let diff = (25 * at(px, py) - sum) as f64 / 25.0;
-            detail[(y * DETAIL + x) as usize] = diff.round().clamp(-128.0, 127.0) as i8;
+            detail.push(diff.round().clamp(-128.0, 127.0) as i8);
         }
     }
-    Fingerprint {
-        hashes,
-        middle,
-        detail,
-        dark,
-        grid: keep_grid.then_some(grid),
+    detail
+}
+
+/// The difference hashes of a 9x8 and an 8x9 thumbnail turned each of the
+/// [`TURNS`] ways. A bit is set when the left pixel is brighter than the right
+/// one by more than `margin` grey levels.
+fn turned_hashes(wide: &GrayImage, tall: &GrayImage, margin: u8) -> [u64; 8] {
+    let mut hashes = [0u64; 8];
+    for (k, turn) in TURNS.iter().enumerate() {
+        let small = turned(if turn.swaps_sides() { tall } else { wide }, *turn);
+        let mut hash = 0u64;
+        for y in 0..8 {
+            for x in 0..8 {
+                let left = small.get_pixel(x, y)[0];
+                let right = small.get_pixel(x + 1, y)[0];
+                hash = (hash << 1) | u64::from(left > right.saturating_add(margin));
+            }
+        }
+        hashes[k] = hash;
     }
+    hashes
 }
 
 /// Pearson correlation of two equally long sequences. Two flat ones
 /// correlate fully when their levels are about the same, else not at all.
 fn correlation<T: Copy + Into<f64>>(a: impl Iterator<Item = T>, b: impl Iterator<Item = T>) -> f64 {
+    pair_correlation(a.zip(b).map(|(x, y)| (x.into(), y.into())))
+}
+
+/// [`correlation`] of the first and the second values of `pairs`.
+fn pair_correlation(pairs: impl Iterator<Item = (f64, f64)>) -> f64 {
     let (mut n, mut sa, mut sb, mut saa, mut sbb, mut sab) = (0f64, 0f64, 0f64, 0f64, 0f64, 0f64);
-    for (x, y) in a.zip(b) {
-        let (x, y): (f64, f64) = (x.into(), y.into());
+    for (x, y) in pairs {
         n += 1.0;
         sa += x;
         sb += y;
@@ -280,19 +359,76 @@ fn pixel_match(a: &Fingerprint, b: &Fingerprint, turn: Turn) -> Option<f64> {
     } else {
         (MIN_TURNED_CORRELATION, MIN_TURNED_DETAIL)
     };
-    let grey = grey_correlation(a, b, turn);
-    if grey < min_grey {
-        return None;
+    if let (Some(ea), Some(eb)) = (&a.even, &b.even) {
+        let strokes = strokes_correlation(&ea.pixels, &eb.pixels, turn);
+        let fits = strokes >= MIN_STROKES
+            && detail_correlation(&ea.detail, &eb.detail, turn) >= min_detail;
+        return fits.then_some(strokes);
     }
+    let grey = grey_correlation(a, b, turn);
+    let fits = grey >= min_grey && detail_correlation(&a.detail, &b.detail, turn) >= min_detail;
+    fits.then_some(grey)
+}
+
+/// Confirms candidate `c` among `prints` on their pixels: at its turn, or
+/// else at another turn whose hashes are also within `max_dist`, the closest
+/// first. Nearly symmetric images, such as brain scans, hash alike turned
+/// several ways, and the pixels of a copy match at its own turn only. Gives
+/// the candidate at the turn that matched, with its correlation.
+fn confirm_pair(prints: &[&Fingerprint], c: &Candidate, max_dist: u32) -> Option<(Candidate, f64)> {
+    let (a, b) = (prints[c.a], prints[c.b]);
+    if let Some(r) = pixel_match(a, b, c.turn) {
+        return Some((*c, r));
+    }
+    let (ha, hb) = match (&a.even, &b.even) {
+        (Some(ea), Some(eb)) => (&ea.hashes, &eb.hashes),
+        _ => (&a.hashes, &b.hashes),
+    };
+    let mut others: Vec<Candidate> = TURNS
+        .iter()
+        .enumerate()
+        .filter(|&(_, &turn)| turn != c.turn)
+        .map(|(k, &turn)| Candidate {
+            dist: (ha[k] ^ hb[0]).count_ones(),
+            turn,
+            ..*c
+        })
+        .filter(|o| o.dist <= max_dist)
+        .collect();
+    others.sort_by_key(|o| (o.dist, o.turn != Turn::Same));
+    others
+        .into_iter()
+        .find_map(|o| pixel_match(a, b, o.turn).map(|r| (o, r)))
+}
+
+/// Correlation of the fine detail of `a` turned `turn` and that of `b`.
+fn detail_correlation(a: &[i8], b: &[i8], turn: Turn) -> f64 {
     let from = |i: u32| {
         let (sx, sy) = turn.source(DETAIL, DETAIL, i % DETAIL, i / DETAIL);
         (sy * DETAIL + sx) as usize
     };
-    let detail = correlation(
-        (0..DETAIL * DETAIL).map(|i| f64::from(a.detail[from(i)])),
-        b.detail.iter().map(|&d| f64::from(d)),
-    );
-    (detail >= min_detail).then_some(grey)
+    correlation(
+        (0..DETAIL * DETAIL).map(|i| f64::from(a[from(i)])),
+        b.iter().map(|&d| f64::from(d)),
+    )
+}
+
+/// Correlation of two mostly dark PIX x PIX thumbnails, `a` turned `turn`,
+/// over the pixels where either is brighter than [`DARK`]. Two images that
+/// are dark all over correlate fully.
+fn strokes_correlation(a: &[u8], b: &[u8], turn: Turn) -> f64 {
+    let mut pairs = (0..PIX * PIX)
+        .map(|i| {
+            let (sx, sy) = turn.source(PIX, PIX, i % PIX, i / PIX);
+            (a[(sy * PIX + sx) as usize], b[i as usize])
+        })
+        .filter(|&(x, y)| x > DARK || y > DARK)
+        .map(|(x, y)| (f64::from(x), f64::from(y)))
+        .peekable();
+    if pairs.peek().is_none() {
+        return 1.0;
+    }
+    pair_correlation(pairs)
 }
 
 /// Correlation of the grey levels of the middles of `a` turned `turn` and `b`.
@@ -405,56 +541,174 @@ pub fn near_duplicate_pairs(hashes: &[u64], max_dist: u32) -> Vec<(usize, usize,
     out
 }
 
-/// Candidate pairs: image `a` turned `turn` has a hash within `max_dist` bits
-/// of image `b`'s hash as stored. Each unordered pair comes once, with its
-/// smallest distance, preferring no turn on a tie.
-fn turned_pairs(hashes: &[[u64; 8]], max_dist: u32) -> Vec<Candidate> {
-    let chunks = (max_dist as usize + 1).min(64);
-    let mut best: HashMap<(usize, usize), Candidate> = HashMap::new();
-    for c in 0..chunks {
-        let start = c * 64 / chunks;
-        let end = (c + 1) * 64 / chunks;
-        let width = end - start;
-        let mask = if width == 64 {
-            u64::MAX
-        } else {
-            (1u64 << width) - 1
-        };
-        let mut buckets: HashMap<u64, Vec<usize>> = HashMap::new();
-        for (i, h) in hashes.iter().enumerate() {
-            buckets.entry((h[0] >> start) & mask).or_default().push(i);
-        }
-        for (a, h) in hashes.iter().enumerate() {
-            for (k, turn) in TURNS.iter().enumerate() {
-                let Some(members) = buckets.get(&((h[k] >> start) & mask)) else {
-                    continue;
-                };
-                for &b in members {
-                    if a == b {
-                        continue;
-                    }
-                    let dist = (h[k] ^ hashes[b][0]).count_ones();
-                    if dist > max_dist {
-                        continue;
-                    }
-                    let found = Candidate {
-                        a,
-                        b,
-                        dist,
-                        turn: *turn,
-                    };
-                    let key = (a.min(b), a.max(b));
-                    let better = |cur: &Candidate| {
-                        (found.dist, found.turn != Turn::Same) < (cur.dist, cur.turn != Turn::Same)
-                    };
-                    if best.get(&key).is_none_or(better) {
-                        best.insert(key, found);
-                    }
-                }
+/// The closer way of pairing images `x` and `y`, whose hashes are `hx` and
+/// `hy`: `x` turned to look like `y`, or `y` turned to look like `x`, at the
+/// smallest distance, unturned on a tie. `None` when no turn is within
+/// `max_dist`.
+fn closest(hx: &[u64; 8], hy: &[u64; 8], x: usize, y: usize, max_dist: u32) -> Option<Candidate> {
+    let mut best: Option<Candidate> = None;
+    for (a, b, ha, hb) in [(x, y, hx, hy), (y, x, hy, hx)] {
+        for (k, &turn) in TURNS.iter().enumerate() {
+            let dist = (ha[k] ^ hb[0]).count_ones();
+            let found = Candidate { a, b, dist, turn };
+            let better = |cur: Candidate| {
+                (found.dist, found.turn != Turn::Same) < (cur.dist, cur.turn != Turn::Same)
+            };
+            if dist <= max_dist && best.is_none_or(better) {
+                best = Some(found);
             }
         }
     }
-    let mut out: Vec<Candidate> = best.into_values().collect();
+    best
+}
+
+/// Hashes of some images, looked up chunk by chunk as in
+/// [`near_duplicate_pairs`].
+struct HashIndex {
+    /// The images, as numbers given to [`HashIndex::new`].
+    ids: Vec<usize>,
+    /// Their hashes, turned each of the [`TURNS`] ways.
+    hashes: Vec<[u64; 8]>,
+    max_dist: u32,
+    /// Where each chunk starts, and its mask.
+    chunks: Vec<(usize, u64)>,
+    /// For each chunk, the images by that chunk of their hash as stored.
+    stored: Vec<HashMap<u64, Vec<u32>>>,
+    /// For each chunk, the images by that chunk of each of their hashes.
+    turned: Vec<HashMap<u64, Vec<u32>>>,
+}
+
+impl HashIndex {
+    fn new(images: impl Iterator<Item = (usize, [u64; 8])>, max_dist: u32) -> Self {
+        let (ids, hashes): (Vec<usize>, Vec<[u64; 8]>) = images.unzip();
+        let count = (max_dist as usize + 1).min(64);
+        let chunks: Vec<(usize, u64)> = (0..count)
+            .map(|c| {
+                let start = c * 64 / count;
+                let width = (c + 1) * 64 / count - start;
+                let mask = if width == 64 {
+                    u64::MAX
+                } else {
+                    (1u64 << width) - 1
+                };
+                (start, mask)
+            })
+            .collect();
+        let by_chunk = |turns: std::ops::Range<usize>| -> Vec<HashMap<u64, Vec<u32>>> {
+            chunks
+                .par_iter()
+                .map(|&(start, mask)| {
+                    let mut map: HashMap<u64, Vec<u32>> = HashMap::new();
+                    for (i, h) in hashes.iter().enumerate() {
+                        for &t in &h[turns.clone()] {
+                            map.entry((t >> start) & mask).or_default().push(i as u32);
+                        }
+                    }
+                    map
+                })
+                .collect()
+        };
+        let (stored, turned) = (by_chunk(0..1), by_chunk(0..8));
+        HashIndex {
+            ids,
+            hashes,
+            max_dist,
+            chunks,
+            stored,
+            turned,
+        }
+    }
+
+    /// The images within `max_dist` of an image whose hashes are `query`,
+    /// either way round: `query` turned near an image's stored hash, or an
+    /// image turned near `query` as stored. Two hashes within `max_dist`
+    /// bits agree on at least one of the `max_dist + 1` chunks.
+    fn near(&self, query: &[u64; 8]) -> Vec<usize> {
+        let mut found = Vec::new();
+        let close = |x: u64, y: u64| (x ^ y).count_ones() <= self.max_dist;
+        for (c, &(start, mask)) in self.chunks.iter().enumerate() {
+            for &q in query {
+                if let Some(images) = self.stored[c].get(&((q >> start) & mask)) {
+                    let near = images
+                        .iter()
+                        .filter(|&&i| close(q, self.hashes[i as usize][0]));
+                    found.extend(near.map(|&i| self.ids[i as usize]));
+                }
+            }
+            if let Some(images) = self.turned[c].get(&((query[0] >> start) & mask)) {
+                let near = images
+                    .iter()
+                    .filter(|&&i| self.hashes[i as usize].iter().any(|&t| close(t, query[0])));
+                found.extend(near.map(|&i| self.ids[i as usize]));
+            }
+        }
+        found.sort_unstable();
+        found.dedup();
+        found
+    }
+}
+
+/// Looks up the images that may be copies of one image. Two mostly dark
+/// images are compared with their even hashes, any other two with their
+/// hashes: on a dark ground, the hashes of the fast thumbnails drift.
+struct Lookup<'a> {
+    prints: &'a [&'a Fingerprint],
+    max_dist: u32,
+    /// The images that are not mostly dark.
+    bright: HashIndex,
+    /// The mostly dark images, by their hashes.
+    dark: HashIndex,
+    /// The mostly dark images, by their even hashes.
+    even: HashIndex,
+}
+
+impl<'a> Lookup<'a> {
+    fn new(prints: &'a [&'a Fingerprint], max_dist: u32) -> Self {
+        let all = || prints.iter().map(|f| (f, f.even.as_ref())).enumerate();
+        let bright = all().filter(|(_, (_, e))| e.is_none());
+        let dark = all().filter(|(_, (_, e))| e.is_some());
+        let even = all().filter_map(|(i, (_, e))| e.map(|e| (i, e.hashes)));
+        Lookup {
+            prints,
+            max_dist,
+            bright: HashIndex::new(bright.map(|(i, (f, _))| (i, f.hashes)), max_dist),
+            dark: HashIndex::new(dark.map(|(i, (f, _))| (i, f.hashes)), max_dist),
+            even: HashIndex::new(even, max_dist),
+        }
+    }
+
+    /// The candidate pairs of image `x` with every other image.
+    fn of(&self, x: usize) -> Vec<Candidate> {
+        let p = self.prints[x];
+        let mut others = self.bright.near(&p.hashes);
+        others.extend(match &p.even {
+            Some(e) => self.even.near(&e.hashes),
+            None => self.dark.near(&p.hashes),
+        });
+        others
+            .into_iter()
+            .filter(|&y| y != x)
+            .filter_map(|y| {
+                let (hx, hy) = match (&p.even, &self.prints[y].even) {
+                    (Some(ex), Some(ey)) => (&ex.hashes, &ey.hashes),
+                    _ => (&p.hashes, &self.prints[y].hashes),
+                };
+                closest(hx, hy, x, y, self.max_dist)
+            })
+            .collect()
+    }
+}
+
+/// All candidate pairs among `prints`, as [`Lookup`] finds them, each once.
+fn candidates(prints: &[&Fingerprint], max_dist: u32) -> Vec<Candidate> {
+    let lookup = Lookup::new(prints, max_dist);
+    let mut out: Vec<Candidate> = (0..prints.len())
+        .into_par_iter()
+        .flat_map_iter(|x| {
+            let pairs = lookup.of(x);
+            pairs.into_iter().filter(move |c| c.a.min(c.b) == x)
+        })
+        .collect();
     out.sort_unstable_by_key(|c| (c.a.min(c.b), c.a.max(c.b)));
     out
 }
@@ -564,7 +818,7 @@ pub fn near_duplicate_links(ds: &Dataset, max_dist: u32) -> Vec<(usize, usize)> 
             .into_iter()
             .filter_map(|(i, r)| r.ok().map(|f| (i, f)))
             .collect();
-    let hashes: Vec<[u64; 8]> = found.iter().map(|(_, f)| f.hashes).collect();
+    let prints: Vec<&Fingerprint> = found.iter().map(|(_, f)| f).collect();
     // Only links between groups matter: skip the pixel check inside one.
     let mut group: Vec<usize> = (0..found.len()).collect();
     fn root(group: &mut [usize], mut x: usize) -> usize {
@@ -574,19 +828,19 @@ pub fn near_duplicate_links(ds: &Dataset, max_dist: u32) -> Vec<(usize, usize)> 
         }
         x
     }
-    let mut candidates = turned_pairs(&hashes, max_dist);
-    candidates.sort_by_key(|c| c.dist);
-    for c in candidates {
+    let mut pairs = candidates(&prints, max_dist);
+    pairs.sort_by_key(|c| c.dist);
+    for c in pairs {
         let (ra, rb) = (root(&mut group, c.a), root(&mut group, c.b));
         if ra == rb {
             continue;
         }
-        let (a, b) = (&found[c.a].1, &found[c.b].1);
+        let (a, b) = (prints[c.a], prints[c.b]);
         let on_black = |f: &Fingerprint| u32::from(f.dark) * 2 >= PIX * PIX;
         let linked = if c.turn == Turn::Same && !on_black(a) && !on_black(b) {
             grey_correlation(a, b, c.turn) >= MIN_SCENE_CORRELATION
         } else {
-            pixel_match(a, b, c.turn).is_some()
+            confirm_pair(&prints, &c, max_dist).is_some()
         };
         if linked {
             group[ra] = rb;
@@ -632,11 +886,14 @@ pub fn find_duplicates(ds: &Dataset, max_dist: u32, probed: bool) -> Vec<Issue> 
         }
     }
 
-    let hashes: Vec<[u64; 8]> = prints.iter().map(|f| f.hashes).collect();
+    let refs: Vec<&Fingerprint> = prints.iter().collect();
     let splits: Vec<&str> = owners.iter().map(|&i| ds.items[i].split.as_str()).collect();
-    let found = matches(&turned_pairs(&hashes, max_dist), &splits, |c| {
-        pixel_match(&prints[c.a], &prints[c.b], c.turn)
-    });
+    let lookup = Lookup::new(&refs, max_dist);
+    let found = matches(
+        &splits,
+        |x| lookup.of(x),
+        |c| confirm_pair(&refs, c, max_dist),
+    );
     let mut leaked = vec![false; owners.len()];
     for (k, m) in found.iter().enumerate() {
         let Some(m) = m else { continue };
@@ -779,63 +1036,85 @@ struct Match {
 /// A match in another split (leakage) wins over one in the same split, then
 /// the closest one wins. Only direct pairs count: a chain of small steps
 /// (consecutive video frames or scan slices, A~B and B~C) never makes A and C
-/// copies of each other. `confirm` gives a pair's pixel correlation, or
-/// `None` to veto it; it is asked only until each image has its match.
+/// copies of each other. `confirm` gives a pair at the turn its pixels match,
+/// with their correlation, or `None` to veto it; it is asked only until each
+/// image has its match.
 fn matches(
-    candidates: &[Candidate],
     splits: &[&str],
-    confirm: impl Fn(&Candidate) -> Option<f64>,
+    candidates_of: impl Fn(usize) -> Vec<Candidate> + Sync,
+    confirm: impl Fn(&Candidate) -> Option<(Candidate, f64)> + Sync,
 ) -> Vec<Option<Match>> {
     let rank = |k: usize| (tier(splits[k]), k);
-    // Each candidate, seen from its later image.
-    let mut per_late: HashMap<usize, Vec<(Candidate, usize)>> = HashMap::new();
-    for c in candidates {
-        let (late, early, c) = if rank(c.a) > rank(c.b) {
-            (c.a, c.b, *c)
-        } else {
-            // b turned the inverse way looks like a.
-            (
-                c.b,
-                c.a,
-                Candidate {
-                    a: c.b,
-                    b: c.a,
-                    dist: c.dist,
-                    turn: c.turn.inverse(),
-                },
-            )
-        };
-        per_late.entry(late).or_default().push((c, early));
-    }
-    let mut best: Vec<Option<Match>> = vec![None; splits.len()];
-    for (late, mut options) in per_late {
-        options.sort_by_key(|(c, early)| {
-            (
-                splits[*early] == splits[late],
-                c.dist,
-                c.turn != Turn::Same,
-                rank(*early),
-            )
-        });
-        for (c, early) in options {
-            if let Some(correlation) = confirm(&c) {
-                best[late] = Some(Match {
+    (0..splits.len())
+        .into_par_iter()
+        .map(|late| {
+            // The candidates with earlier images, seen from `late`: if the
+            // other image turned looks like `late`, `late` turned the inverse
+            // way looks like it.
+            let mut options: Vec<(Candidate, usize)> = candidates_of(late)
+                .into_iter()
+                .filter_map(|c| {
+                    let (c, early) = if c.a == late {
+                        (c, c.b)
+                    } else {
+                        let turn = c.turn.inverse();
+                        (
+                            Candidate {
+                                a: c.b,
+                                b: c.a,
+                                turn,
+                                ..c
+                            },
+                            c.a,
+                        )
+                    };
+                    (rank(early) < rank(late)).then_some((c, early))
+                })
+                .collect();
+            options.sort_by_key(|(c, early)| {
+                (
+                    splits[*early] == splits[late],
+                    c.dist,
+                    c.turn != Turn::Same,
+                    rank(*early),
+                )
+            });
+            options.into_iter().find_map(|(c, early)| {
+                confirm(&c).map(|(c, correlation)| Match {
                     other: early,
                     dist: c.dist,
                     turn: c.turn,
                     correlation,
                     leak: splits[early] != splits[late],
-                });
-                break;
-            }
-        }
-    }
-    best
+                })
+            })
+        })
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// All candidate pairs among `hashes`, each once, as [`HashIndex`] and
+    /// [`closest`] find them: image `a` turned `turn` has a hash within
+    /// `max_dist` bits of image `b`'s hash as stored, at the smallest
+    /// distance, unturned on a tie.
+    fn turned_pairs(hashes: &[[u64; 8]], max_dist: u32) -> Vec<Candidate> {
+        let index = HashIndex::new(hashes.iter().copied().enumerate(), max_dist);
+        let mut out: Vec<Candidate> = (0..hashes.len())
+            .into_par_iter()
+            .flat_map_iter(|x| {
+                index
+                    .near(&hashes[x])
+                    .into_iter()
+                    .filter(move |&y| x < y)
+                    .filter_map(move |y| closest(&hashes[x], &hashes[y], x, y, max_dist))
+            })
+            .collect();
+        out.sort_unstable_by_key(|c| (c.a.min(c.b), c.a.max(c.b)));
+        out
+    }
 
     #[test]
     fn finds_pairs_within_distance() {
@@ -877,6 +1156,49 @@ mod tests {
                 .map(|c| (c.a.min(c.b), c.a.max(c.b), c.dist))
                 .collect();
             assert_eq!(found, brute, "turned, max_dist {max}");
+        }
+    }
+
+    #[test]
+    fn turned_pairs_brute_force() {
+        // Turned hashes that differ, with copies that only one of the two
+        // images finds: image j's stored hash is near image i turned, while j
+        // turned is nowhere near i.
+        let mut state = 0x2545_F491_4F6C_DD1Du64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let mut hashes: Vec<[u64; 8]> = (0..200).map(|_| [0; 8].map(|_| next())).collect();
+        for k in 0..60 {
+            let mut copy = [0; 8].map(|_| next());
+            copy[0] = hashes[k][k % 8] ^ (1 << (k % 64)) ^ (1 << ((k * 5) % 64));
+            hashes.push(copy);
+        }
+        for max in [0, 1, 2, 4] {
+            let mut brute = Vec::new();
+            for i in 0..hashes.len() {
+                for j in i + 1..hashes.len() {
+                    let dists = (0..8).flat_map(|k| {
+                        [(i, j), (j, i)].map(|(a, b)| {
+                            let d = (hashes[a][k] ^ hashes[b][0]).count_ones();
+                            (d, TURNS[k] != Turn::Same)
+                        })
+                    });
+                    if let Some(best) = dists.filter(|&(d, _)| d <= max).min() {
+                        brute.push((i, j, best));
+                    }
+                }
+            }
+            let found: Vec<(usize, usize, (u32, bool))> = turned_pairs(&hashes, max)
+                .into_iter()
+                .map(|c| (c.a.min(c.b), c.a.max(c.b), (c.dist, c.turn != Turn::Same)))
+                .collect();
+            // The copies are two bits away, or none for a few.
+            assert!(max < 2 || brute.len() >= 60, "max_dist {max}");
+            assert_eq!(found, brute, "max_dist {max}");
         }
     }
 
@@ -947,6 +1269,92 @@ mod tests {
         })
     }
 
+    /// A 28 x 28 black image with a white stroke from (`x0`, `y0`) to
+    /// (`x1`, `y1`), `width` pixels wide and bent sideways by `bend` pixels
+    /// in the middle: a handwritten `1`.
+    fn stroke(x0: f64, y0: f64, x1: f64, y1: f64, width: f64, bend: f64) -> GrayImage {
+        GrayImage::from_fn(28, 28, |x, y| {
+            let (px, py) = (f64::from(x) + 0.5, f64::from(y) + 0.5);
+            let t = ((py - y0) / (y1 - y0)).clamp(0.0, 1.0);
+            let centre = x0 + (x1 - x0) * t + bend * 4.0 * t * (1.0 - t);
+            let along = (y0 - width / 2.0..=y1 + width / 2.0).contains(&py);
+            let ink = (width / 2.0 + 0.5 - (px - centre).abs()).clamp(0.0, 1.0);
+            image::Luma([if along { (ink * 255.0) as u8 } else { 0 }])
+        })
+    }
+
+    #[test]
+    fn different_strokes_on_black_are_not_copies() {
+        // Two `1`s by different hands. Their middles look alike on the shared
+        // black ground: the check of the middles alone took them for copies.
+        let a = print(&stroke(13.0, 4.0, 14.0, 24.0, 2.5, 0.0));
+        let b = print(&stroke(12.0, 4.0, 15.0, 24.0, 3.0, 0.0));
+        assert!(a.even.is_some() && b.even.is_some());
+        assert!(grey_correlation(&a, &b, Turn::Same) >= MIN_CORRELATION);
+        assert!(detail_correlation(&a.detail, &b.detail, Turn::Same) >= MIN_DETAIL);
+        for turn in TURNS {
+            assert_eq!(pixel_match(&a, &b, turn), None, "{turn:?}");
+        }
+    }
+
+    #[test]
+    fn a_mirrored_copy_of_a_symmetric_scan_is_found() {
+        // A brain scan seen from above: an oval, brighter towards the middle
+        // and the same on both sides, with a small bright spot on the left.
+        // It hashes alike mirrored or not, so the pair is found unturned; only
+        // the pixels show that the copy is mirrored.
+        let img = GrayImage::from_fn(96, 96, |x, y| {
+            let (dx, dy) = ((f64::from(x) - 47.5) / 34.0, (f64::from(y) - 47.5) / 42.0);
+            let d = dx * dx + dy * dy;
+            let oval = if d < 1.0 {
+                60.0 + 120.0 * (1.0 - d)
+            } else {
+                0.0
+            };
+            let (sx, sy) = (f64::from(x) - 30.0, f64::from(y) - 40.0);
+            let spot = if sx * sx + sy * sy < 9.0 { 60.0 } else { 0.0 };
+            image::Luma([(oval + spot) as u8])
+        });
+        let original = print(&img);
+        let copy = print(&image::imageops::flip_horizontal(&img));
+        let prints = [&copy, &original];
+        let found = candidates(&prints, 4);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].turn, Turn::Same);
+        assert_eq!(pixel_match(&copy, &original, Turn::Same), None);
+        let (c, _) = confirm_pair(&prints, &found[0], 4).expect("the mirrored copy is confirmed");
+        assert_eq!(c.turn, Turn::Mirror);
+    }
+
+    #[test]
+    fn copies_of_strokes_on_black_are_found() {
+        // The hashes of the fast thumbnails put the mirrored and the JPEG
+        // copy 7 and 8 bits away from the original.
+        use image::codecs::jpeg::JpegEncoder;
+        let img = stroke(12.0, 4.0, 15.0, 24.0, 2.5, 2.0);
+        let original = print(&img);
+        let mut buf = Vec::new();
+        JpegEncoder::new_with_quality(&mut buf, 70)
+            .encode_image(&image::DynamicImage::ImageLuma8(img.clone()))
+            .unwrap();
+        let jpeg = image::load_from_memory(&buf).unwrap().to_luma8();
+        let copies = [
+            (image::imageops::flip_horizontal(&img), Turn::Mirror),
+            (
+                image::imageops::resize(&img, 56, 56, FilterType::CatmullRom),
+                Turn::Same,
+            ),
+            (jpeg, Turn::Same),
+        ];
+        for (copy, turn) in &copies {
+            let copy = print(copy);
+            let found = candidates(&[&copy, &original], 4);
+            assert_eq!(found.len(), 1, "{turn:?}");
+            assert_eq!(found[0].turn, *turn);
+            assert!(pixel_match(&copy, &original, *turn).is_some(), "{turn:?}");
+        }
+    }
+
     #[test]
     fn a_shared_frame_is_not_a_copy() {
         // Two different pictures inside the same black frame, as rotation
@@ -1012,9 +1420,14 @@ mod tests {
         hashes: &[u64],
         splits: &[&str],
         max: u32,
-        confirm: impl Fn(&Candidate) -> Option<f64>,
+        confirm: impl Fn(&Candidate) -> Option<f64> + Sync,
     ) -> Vec<Option<(usize, u32, bool)>> {
-        matches(&cands(hashes, max), splits, confirm)
+        let all = cands(hashes, max);
+        let of = |x: usize| -> Vec<Candidate> {
+            let mine = all.iter().filter(|c| c.a == x || c.b == x);
+            mine.copied().collect()
+        };
+        matches(splits, of, |c| confirm(c).map(|r| (*c, r)))
             .into_iter()
             .map(|x| x.map(|m| (m.other, m.dist, m.leak)))
             .collect()
