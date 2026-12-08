@@ -6,12 +6,22 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `--deep` reports `conflicting-labels` when copies of an image in a
+  classification dataset are in folders of different classes, and names both
+  classes. One of the two labels is wrong, and the model learns it or is
+  scored against it. In Imagewoof (imagewoof2-320), six photos are in two
+  breed folders each, three of them across train and val: a puppy is a
+  Shih-Tzu in val and a Border terrier in train.
+
 ### Fixed
 
 - `--deep` no longer takes different handwritten digits, sketches and other
   strokes on a dark ground for copies of each other. On MNIST, 0.7.0
   reported 2,689 test images as leaked from train and 13,012 duplicates,
-  nearly all of them `1`s by different hands; there are none now. Images
+  different digits by different hands, `1`s in nearly half of them; there
+  are none now. Images
   that are half dark or more are hashed and compared on thumbnails made with
   a symmetric filter, and a pair of them counts as copies only when their
   strokes correlate 0.99 or more, which also finds their mirrored and

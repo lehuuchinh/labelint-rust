@@ -25,7 +25,7 @@ use image::GrayImage;
 use image::imageops::FilterType;
 use rayon::prelude::*;
 
-use crate::model::Dataset;
+use crate::model::{Dataset, Item};
 use crate::rules::{Issue, Rule};
 
 /// Computes the 64-bit difference hash of the image at `path`, as stored.
@@ -541,6 +541,39 @@ pub fn near_duplicate_pairs(hashes: &[u64], max_dist: u32) -> Vec<(usize, usize,
     out
 }
 
+/// The classes of two images of a classification dataset, as messages show
+/// them, when they differ: one of the labels of a copy is wrong, or the image
+/// fits more than one class.
+fn different_classes(
+    ds: &Dataset,
+    class_index: &HashMap<i64, usize>,
+    a: &Item,
+    b: &Item,
+) -> Option<(String, String)> {
+    let sorted = |item: &Item| {
+        let mut ids = item.labels.clone();
+        ids.sort_unstable();
+        ids.dedup();
+        ids
+    };
+    let (ia, ib) = (sorted(a), sorted(b));
+    if !ds.format.is_classification() || ia.is_empty() || ib.is_empty() || ia == ib {
+        return None;
+    }
+    let show = |ids: &[i64]| {
+        let names: Vec<String> = ids
+            .iter()
+            .map(|id| match class_index.get(id) {
+                Some(&i) => format!("`{}`", ds.classes[i].name),
+                None => id.to_string(),
+            })
+            .collect();
+        let noun = if names.len() == 1 { "class" } else { "classes" };
+        format!("{noun} {}", names.join(", "))
+    };
+    Some((show(&ia), show(&ib)))
+}
+
 /// The closer way of pairing images `x` and `y`, whose hashes are `hx` and
 /// `hy`: `x` turned to look like `y`, or `y` turned to look like `x`, at the
 /// smallest distance, unturned on a tie. `None` when no turn is within
@@ -895,6 +928,7 @@ pub fn find_duplicates(ds: &Dataset, max_dist: u32, probed: bool) -> Vec<Issue> 
         |c| confirm_pair(&refs, c, max_dist),
     );
     let mut leaked = vec![false; owners.len()];
+    let class_index = ds.class_index();
     for (k, m) in found.iter().enumerate() {
         let Some(m) = m else { continue };
         leaked[k] = m.leak;
@@ -940,6 +974,20 @@ pub fn find_duplicates(ds: &Dataset, max_dist: u32, probed: bool) -> Vec<Issue> 
                 .on(owners[k])
                 .other(owners[m.other]),
         );
+        if let Some((mine, theirs)) = different_classes(ds, &class_index, item, other) {
+            issues.push(
+                Issue::new(
+                    Rule::ConflictingLabels,
+                    format!(
+                        "image of {mine} is {what} `{}` of {theirs}{how}",
+                        other.image_display()
+                    ),
+                )
+                .file(item.image_display())
+                .on(owners[k])
+                .other(owners[m.other]),
+            );
+        }
     }
 
     // Copies of one Roboflow source, tilted beyond what a hash survives.

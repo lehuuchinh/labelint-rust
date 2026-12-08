@@ -215,7 +215,9 @@ impl Rule {
             Rule::MissingLabel => "Image has no label file (trainers treat it as background).",
             Rule::EmptyLabel => "Label file is empty (background image).",
             Rule::DuplicateBox => "Two boxes of the same class cover the same object.",
-            Rule::ConflictingLabels => "Two boxes of different classes cover the same object.",
+            Rule::ConflictingLabels => {
+                "Two boxes of different classes cover the same object, or copies of an image are in different classes (--deep)."
+            }
             Rule::TinyBox => "Box is smaller than --min-box pixels in width or height.",
             Rule::ExtremeAspectRatio => "Box aspect ratio is above --max-aspect.",
             Rule::UnusedClass => "Class is defined but has no annotations.",
@@ -291,7 +293,7 @@ impl Rule {
                 "Remove the extra box. `labelint fix` removes the second copy of a box, and of a polygon or pose object when it is an exact copy."
             }
             Rule::ConflictingLabels => {
-                "Look at the object, decide which class is right and remove the other box. If an object can belong to two classes, allow the rule."
+                "Look at the object, decide which class is right and remove the other box. In a classification dataset, copies of one image are in folders of different classes: look at the image, keep one copy in the folder of the right class and delete the others. If an object can belong to two classes, allow the rule."
             }
             Rule::TinyBox => {
                 "Check whether there is an object. Boxes this small are often slips of the mouse: remove them, or draw the object again."
