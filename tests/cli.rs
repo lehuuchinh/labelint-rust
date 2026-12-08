@@ -2071,14 +2071,32 @@ fn class_folders_are_a_classification_dataset() {
     dir.write("train/bird/readme.txt", "no pictures yet\n");
     dir.noise("train/.ipynb_checkpoints/x.png", 64, 48, 6);
     dir.noise("val/cat/d.png", 64, 48, 4);
-    // The same picture as train/dog/c.png.
+    // The same picture as train/dog/c.png, once as a dog and once as a cat.
     dir.noise("val/dog/e.png", 64, 48, 3);
+    dir.noise("val/cat/f.png", 64, 48, 3);
     dir.noise("val/stray.png", 64, 48, 5);
 
     let (code, v) = json_lint(&[s(dir.path()), "--deep"]);
     assert_eq!(code, 1, "{v:#}");
     assert_eq!(v["summary"]["format"], "imagefolder");
-    assert_eq!(v["summary"]["images"], 6);
+    assert_eq!(v["summary"]["images"], 7);
+    let conflicts: Vec<&Value> = v["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|i| i["rule"] == "conflicting-labels")
+        .collect();
+    assert_eq!(conflicts.len(), 1, "{v:#}");
+    let message = conflicts[0]["message"].as_str().unwrap();
+    assert!(
+        conflicts[0]["file"].as_str().unwrap().ends_with("f.png"),
+        "{message}"
+    );
+    assert!(
+        message.starts_with("image of class `cat` is a copy of `")
+            && message.ends_with("c.png` of class `dog`"),
+        "{message}"
+    );
     assert_eq!(v["summary"]["classes"], 3);
     let missing = find(&v, "missing-label");
     assert_eq!(missing["split"], "val");
@@ -2105,7 +2123,7 @@ fn class_folders_are_a_classification_dataset() {
 
     let (_, stdout, _) = labelint(&["lint", s(dir.path())]);
     assert!(
-        stdout.contains("6 images in 3 classes (imagefolder)"),
+        stdout.contains("7 images in 3 classes (imagefolder)"),
         "{stdout}"
     );
 
@@ -2116,14 +2134,14 @@ fn class_folders_are_a_classification_dataset() {
     assert_eq!(st["background_images"], 1);
     let cat = &st["classes"][1];
     assert_eq!(cat["name"], "cat");
-    assert_eq!(cat["images"], 3);
+    assert_eq!(cat["images"], 4);
     assert_eq!(cat["images_per_split"]["train"], 2);
-    assert_eq!(cat["images_per_split"]["val"], 1);
+    assert_eq!(cat["images_per_split"]["val"], 2);
 
     let (code, stdout, _) = labelint(&["stats", s(dir.path())]);
     assert_eq!(code, 0);
     assert!(
-        stdout.contains("imagefolder dataset: 6 images, 3 classes"),
+        stdout.contains("imagefolder dataset: 7 images, 3 classes"),
         "{stdout}"
     );
     assert!(stdout.contains("images outside class folders (no class): 1"));

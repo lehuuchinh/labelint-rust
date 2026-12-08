@@ -309,7 +309,7 @@ The format is detected from the path. You can force it with `--format`.
 | `box-out-of-bounds` | warning | Box extends beyond the image border. |
 | `missing-label` | warning | Image has no label file (trainers treat it as background). |
 | `duplicate-box` | warning | Two boxes of the same class cover the same object (IoU ≥ 0.95). |
-| `conflicting-labels` | warning | Two boxes of different classes cover the same object. |
+| `conflicting-labels` | warning | Two boxes of different classes cover the same object, or copies of an image are in different classes (`--deep`). |
 | `tiny-box` | warning | Box is smaller than `--min-box` pixels (default 2) in width or height. |
 | `extreme-aspect-ratio` | warning | Box aspect ratio is above `--max-aspect` (default 20). |
 | `unused-class` | warning | Class is defined but has no annotations. |
