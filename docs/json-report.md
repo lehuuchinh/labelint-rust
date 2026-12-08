@@ -8,7 +8,7 @@ raises `schema` and is listed in the changelog. Rule codes never change.
 ```json
 {
   "schema": 1,
-  "labelint": "0.6.0",
+  "labelint": "0.7.0",
   "summary": {
     "format": "yolo",
     "images": 3,
@@ -102,7 +102,7 @@ one object with a `schema` version, currently 1, whose fields are only added.
 ```json
 {
   "schema": 1,
-  "labelint": "0.6.0",
+  "labelint": "0.7.0",
   "written": false,
   "summary": {
     "files": 2,
