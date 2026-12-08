@@ -101,6 +101,25 @@ const MIN_STROKES: f64 = 0.99;
 const SPARSE_MARGIN: u8 = 4;
 /// See [`SPARSE_SHARE`].
 const EVEN_BASE: u32 = 4 * GRID;
+/// Objects on a white ground (product photos, clip art) share their outline
+/// in the middle of the image the way strokes on a dark ground do: in
+/// CIFAR-100, a pear and a fir tree, each on white, passed the copy test at
+/// 0.94. Images with half or more of their PIX x PIX thumbnail at or above
+/// this grey level are compared like mostly dark ones (see
+/// [`SPARSE_SHARE`]), on their negative.
+const LIGHT: u8 = 255 - DARK;
+/// Two mostly light images (see [`LIGHT`]) are copies when their ink, the
+/// pixels where either is darker than [`LIGHT`], correlates at least this
+/// well. Objects are solid where strokes are thin, so the bar is lower than
+/// [`MIN_STROKES`]: in CIFAR-100, different bottles on white reached 0.85,
+/// and copies of objects on white, enlarged, blurred, made 30% brighter or
+/// re-encoded as JPEG quality 30, 0.91 or more. Different insects on white
+/// with their legs spread the same way can still pass, at 0.92 to 0.95.
+const MIN_INK: f64 = 0.9;
+/// The same for a pair found by turning one image. In CIFAR-100, different
+/// cockroaches on white matched mirrored or turned at 0.93 to 0.95; mirrored
+/// and turned copies reached 0.96 or more.
+const MIN_TURNED_INK: f64 = 0.96;
 /// Copies of one Roboflow source in different splits count as leaked when the
 /// centres of their thumbnails correlate at least this well at the best turn
 /// and tilt. Different photos that share a source name stay below it.
@@ -205,17 +224,21 @@ struct Fingerprint {
     detail: [i8; (DETAIL * DETAIL) as usize],
     /// How many pixels of the PIX x PIX thumbnail are at or below [`DARK`].
     dark: u16,
-    /// The same made with a symmetric filter, for mostly dark images only
-    /// (see [`SPARSE_SHARE`]).
+    /// The same made with a symmetric filter, for mostly dark images and,
+    /// on their negative, mostly light ones only (see [`SPARSE_SHARE`] and
+    /// [`LIGHT`]).
     even: Option<Box<Even>>,
     /// The GRID x GRID thumbnail, kept only for images that may have tilted
     /// copies in another split (see [`MIN_SOURCE_CORRELATION`]).
     grid: Option<GrayImage>,
 }
 
-/// What a mostly dark image keeps besides, made with a symmetric filter.
+/// What a mostly dark or mostly light image keeps besides, made with a
+/// symmetric filter. A mostly light image keeps these of its negative.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Even {
+    /// Whether these are of the negative of a mostly light image.
+    negative: bool,
     /// Hashes as [`Fingerprint::hashes`], with [`SPARSE_MARGIN`].
     hashes: [u64; 8],
     /// The whole PIX x PIX thumbnail, row by row.
@@ -232,22 +255,29 @@ fn fingerprint_of(img: &image::DynamicImage, keep_grid: bool) -> Fingerprint {
     let grid = img.thumbnail_exact(GRID, GRID).to_luma8();
     let pixels = image::imageops::thumbnail(&grid, PIX, PIX);
     let dark = pixels.pixels().filter(|p| p[0] <= DARK).count() as u16;
+    let light = pixels.pixels().filter(|p| p[0] >= LIGHT).count() as u32;
+    let mostly = |n: u32| n * SPARSE_SHARE >= PIX * PIX;
+    let negative = !mostly(u32::from(dark)) && mostly(light);
     let hashes = turned_hashes(
         &img.thumbnail_exact(9, 8).to_luma8(),
         &img.thumbnail_exact(8, 9).to_luma8(),
         0,
     );
-    let even = (u32::from(dark) * SPARSE_SHARE >= PIX * PIX).then(|| {
+    let even = (mostly(u32::from(dark)) || negative).then(|| {
         // Filtering a large image is slow, so it is first shrunk the fast
         // way to EVEN_BASE: what that moves is a fraction of a GRID pixel.
-        let base = if img.width().min(img.height()) > EVEN_BASE {
+        let mut base = if img.width().min(img.height()) > EVEN_BASE {
             img.thumbnail(EVEN_BASE, EVEN_BASE).to_luma8()
         } else {
             img.to_luma8()
         };
+        if negative {
+            image::imageops::invert(&mut base);
+        }
         let even = |g: &GrayImage, w, h| image::imageops::resize(g, w, h, FilterType::Triangle);
         let grid = even(&base, GRID, GRID);
         Box::new(Even {
+            negative,
             hashes: turned_hashes(&even(&grid, 9, 8), &even(&grid, 8, 9), SPARSE_MARGIN),
             pixels: even(&grid, PIX, PIX).into_raw().into_boxed_slice(),
             detail: fine_detail(&grid).into_boxed_slice(),
@@ -360,8 +390,17 @@ fn pixel_match(a: &Fingerprint, b: &Fingerprint, turn: Turn) -> Option<f64> {
         (MIN_TURNED_CORRELATION, MIN_TURNED_DETAIL)
     };
     if let (Some(ea), Some(eb)) = (&a.even, &b.even) {
+        if ea.negative != eb.negative {
+            // One is mostly dark and the other mostly light.
+            return None;
+        }
         let strokes = strokes_correlation(&ea.pixels, &eb.pixels, turn);
-        let fits = strokes >= MIN_STROKES
+        let min_strokes = match (ea.negative, turn == Turn::Same) {
+            (false, _) => MIN_STROKES,
+            (true, true) => MIN_INK,
+            (true, false) => MIN_TURNED_INK,
+        };
+        let fits = strokes >= min_strokes
             && detail_correlation(&ea.detail, &eb.detail, turn) >= min_detail;
         return fits.then_some(strokes);
     }
@@ -681,17 +720,18 @@ impl HashIndex {
     }
 }
 
-/// Looks up the images that may be copies of one image. Two mostly dark
-/// images are compared with their even hashes, any other two with their
-/// hashes: on a dark ground, the hashes of the fast thumbnails drift.
+/// Looks up the images that may be copies of one image. Two images that are
+/// mostly dark or mostly light are compared with their even hashes, any
+/// other two with their hashes: on a plain ground, the hashes of the fast
+/// thumbnails drift.
 struct Lookup<'a> {
     prints: &'a [&'a Fingerprint],
     max_dist: u32,
-    /// The images that are not mostly dark.
+    /// The images that are neither mostly dark nor mostly light.
     bright: HashIndex,
-    /// The mostly dark images, by their hashes.
+    /// The mostly dark and mostly light images, by their hashes.
     dark: HashIndex,
-    /// The mostly dark images, by their even hashes.
+    /// The mostly dark and mostly light images, by their even hashes.
     even: HashIndex,
 }
 
@@ -1260,6 +1300,27 @@ mod tests {
         })
     }
 
+    /// A 32 x 32 white image with a bottle in the middle, `left` grey on its
+    /// left edge shading to `right` on its right edge, and a label of grey
+    /// `label` on its rows `band`.
+    fn bottle(left: f64, right: f64, band: std::ops::Range<f64>, label: f64) -> GrayImage {
+        GrayImage::from_fn(32, 32, |x, y| {
+            let (px, py) = (f64::from(x) + 0.5 - 16.0, f64::from(y) + 0.5);
+            let half = match py {
+                py if !(4.0..=29.0).contains(&py) => -1.0,
+                py if py < 11.0 => 2.0,
+                py if py < 14.0 => 2.0 + 3.0 * (py - 11.0) / 3.0,
+                _ => 5.0,
+            };
+            if px.abs() > half {
+                return image::Luma([255]);
+            }
+            let t = (px + half) / (2.0 * half);
+            let glass = left + (right - left) * t;
+            image::Luma([if band.contains(&py) { label } else { glass } as u8])
+        })
+    }
+
     fn print(img: &GrayImage) -> Fingerprint {
         fingerprint_of(&image::DynamicImage::ImageLuma8(img.clone()), true)
     }
@@ -1400,6 +1461,53 @@ mod tests {
             assert_eq!(found.len(), 1, "{turn:?}");
             assert_eq!(found[0].turn, *turn);
             assert!(pixel_match(&copy, &original, *turn).is_some(), "{turn:?}");
+        }
+    }
+
+    #[test]
+    fn different_bottles_on_white_are_not_copies() {
+        // A brown bottle and a clear one with a white cap, the same shape.
+        // Their middles look alike on the shared white ground: the check of
+        // the middles alone took them for copies, as it took different
+        // bottles in CIFAR-100.
+        let a = print(&bottle(40.0, 10.0, 0.0..0.0, 0.0));
+        let b = print(&bottle(30.0, 150.0, 4.0..8.0, 230.0));
+        assert!(a.even.as_ref().is_some_and(|e| e.negative));
+        assert!(b.even.as_ref().is_some_and(|e| e.negative));
+        assert!(grey_correlation(&a, &b, Turn::Same) >= MIN_CORRELATION);
+        assert!(detail_correlation(&a.detail, &b.detail, Turn::Same) >= MIN_DETAIL);
+        for turn in TURNS {
+            assert_eq!(pixel_match(&a, &b, turn), None, "{turn:?}");
+        }
+    }
+
+    #[test]
+    fn copies_of_a_bottle_on_white_are_found() {
+        // The hashes of the fast thumbnails put the mirrored, the enlarged
+        // and the JPEG copy 5, 6 and 10 bits away from the original.
+        use image::codecs::jpeg::JpegEncoder;
+        let img = bottle(40.0, 10.0, 25.0..29.0, 220.0);
+        let original = print(&img);
+        let mut buf = Vec::new();
+        JpegEncoder::new_with_quality(&mut buf, 70)
+            .encode_image(&image::DynamicImage::ImageLuma8(img.clone()))
+            .unwrap();
+        let jpeg = image::load_from_memory(&buf).unwrap().to_luma8();
+        let brighter = GrayImage::from_fn(32, 32, |x, y| {
+            image::Luma([(f64::from(img.get_pixel(x, y)[0]) * 1.3).min(255.0) as u8])
+        });
+        let copies = [
+            image::imageops::flip_horizontal(&img),
+            image::imageops::resize(&img, 64, 64, FilterType::CatmullRom),
+            jpeg,
+            brighter,
+        ];
+        for (k, copy) in copies.iter().enumerate() {
+            let copy = print(copy);
+            let prints = [&copy, &original];
+            let found = candidates(&prints, 4);
+            assert_eq!(found.len(), 1, "copy {k}");
+            assert!(confirm_pair(&prints, &found[0], 4).is_some(), "copy {k}");
         }
     }
 
