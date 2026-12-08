@@ -6,6 +6,32 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- `--deep` no longer takes different handwritten digits, sketches and other
+  strokes on a dark ground for copies of each other. On MNIST, 0.7.0
+  reported 2,689 test images as leaked from train and 13,012 duplicates,
+  nearly all of them `1`s by different hands; there are none now. Images
+  that are half dark or more are hashed and compared on thumbnails made with
+  a symmetric filter, and a pair of them counts as copies only when their
+  strokes correlate 0.99 or more, which also finds their mirrored and
+  re-encoded copies: of 40 copies planted in MNIST, 0.7.0 found 22 with 6
+  false alarms, and labelint now finds all 40 with none. On brain MRI scans,
+  neighbouring slices of one scan are no longer reported as copies. Copies of
+  such images tilted by 3 degrees are missed now, as they mostly are on
+  other images.
+- A copy of a nearly symmetric image, such as a brain scan, mirrored or
+  turned, is found even when its hashes match better unturned: the pixels
+  are checked at every turn the hashes allow.
+
+### Changed
+
+- `--deep` is faster and needs far less memory on large sets of look-alike
+  images. On MNIST (70,000 images) it takes 45 s instead of 207 s and peaks
+  at 462 MB instead of 2.1 GB; on Fashion-MNIST, 59 s and 388 MB instead of
+  84 s and 1.1 GB. Each image now looks up and confirms its own candidate
+  copies, in parallel, without a table of all candidate pairs.
+
 ## [0.7.0] - 2026-12-08
 
 ### Added
