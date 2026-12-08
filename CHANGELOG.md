@@ -13,7 +13,8 @@ All notable changes to this project are documented here. The format follows
   classes. One of the two labels is wrong, and the model learns it or is
   scored against it. In Imagewoof (imagewoof2-320), six photos are in two
   breed folders each, three of them across train and val: a puppy is a
-  Shih-Tzu in val and a Border terrier in train.
+  Shih-Tzu in val and a Border terrier in train. @yztutu wrote the first
+  version of this check in #73 (closes #67).
 
 ### Fixed
 
