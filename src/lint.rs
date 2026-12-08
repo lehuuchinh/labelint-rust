@@ -93,8 +93,14 @@ fn probe_one(item: &mut Item) -> Option<Issue> {
     }
     match imagesize::size(&item.image_path) {
         Ok(s) if s.width > 0 && s.height > 0 => {
-            let w = u32::try_from(s.width).unwrap_or(u32::MAX);
-            let h = u32::try_from(s.height).unwrap_or(u32::MAX);
+            let mut w = u32::try_from(s.width).unwrap_or(u32::MAX);
+            let mut h = u32::try_from(s.height).unwrap_or(u32::MAX);
+            // Trainers display the image as the EXIF orientation tag says, so
+            // for orientations 5-8 (width and height swapped) the dimensions
+            // the annotations refer to are the swapped ones.
+            if matches!(jpeg_exif_orientation(&item.image_path), Some(5..=8)) {
+                std::mem::swap(&mut w, &mut h);
+            }
             item.actual_size = Some((w, h));
             if is_truncated_jpeg(&item.image_path) {
                 Some(
@@ -122,6 +128,81 @@ fn probe_one(item: &mut Item) -> Option<Issue> {
                 .file(item.image_display()),
         ),
     }
+}
+
+/// Reads the EXIF orientation tag (0x0112) from a JPEG's APP1 segment.
+/// Only the first 64 KiB of the file are read. Returns `None` when the file is
+/// not a JPEG, has no EXIF block, or carries no orientation tag.
+fn jpeg_exif_orientation(path: &Path) -> Option<u8> {
+    const HEAD: usize = 64 * 1024;
+    let mut data = vec![0u8; HEAD];
+    let mut f = std::fs::File::open(path).ok()?;
+    let n = f.read(&mut data).ok()?;
+    let data = &data[..n];
+    if data.len() < 4 || data[..2] != [0xFF, 0xD8] {
+        return None;
+    }
+    // Walk the marker segments looking for an APP1 "Exif" payload.
+    let mut pos = 2;
+    while pos + 4 <= data.len() && data[pos] == 0xFF {
+        let marker = data[pos + 1];
+        let len = u16::from_be_bytes([data[pos + 2], data[pos + 3]]) as usize;
+        if marker == 0xDA {
+            return None; // start of scan: no EXIF after this
+        }
+        let body_start = pos + 4;
+        let body_end = pos + 2 + len;
+        if body_end > data.len() || len < 2 {
+            return None;
+        }
+        if marker == 0xE1 && data[body_start..body_end].starts_with(b"Exif\0\0") {
+            return tiff_orientation(&data[body_start + 6..body_end]);
+        }
+        pos = body_end;
+    }
+    None
+}
+
+/// Reads the orientation tag (0x0112) from the first IFD of a TIFF header.
+fn tiff_orientation(tiff: &[u8]) -> Option<u8> {
+    if tiff.len() < 8 {
+        return None;
+    }
+    let le = match &tiff[..2] {
+        b"II" => true,
+        b"MM" => false,
+        _ => return None,
+    };
+    let u16_at = |d: &[u8], at: usize| -> Option<u16> {
+        let b = d.get(at..at + 2)?;
+        Some(if le {
+            u16::from_le_bytes([b[0], b[1]])
+        } else {
+            u16::from_be_bytes([b[0], b[1]])
+        })
+    };
+    let u32_at = |d: &[u8], at: usize| -> Option<u32> {
+        let b = d.get(at..at + 4)?;
+        Some(if le {
+            u32::from_le_bytes([b[0], b[1], b[2], b[3]])
+        } else {
+            u32::from_be_bytes([b[0], b[1], b[2], b[3]])
+        })
+    };
+    if u16_at(tiff, 2)? != 42 {
+        return None;
+    }
+    let ifd = u32_at(tiff, 4)? as usize;
+    let count = u16_at(tiff, ifd)? as usize;
+    for i in 0..count {
+        let entry = ifd + 2 + i * 12;
+        if u16_at(tiff, entry)? == 0x0112 && u16_at(tiff, entry + 2)? == 3 {
+            // SHORT values sit in the first two bytes of the value field.
+            let v = u16_at(tiff, entry + 8)?;
+            return u8::try_from(v).ok().filter(|v| (1..=8).contains(v));
+        }
+    }
+    None
 }
 
 /// Message for an image that is a Git LFS pointer file.
@@ -866,5 +947,54 @@ mod tests {
         assert_eq!(fmt_num(1.0), "1");
         assert_eq!(fmt_num(1.25), "1.25");
         assert_eq!(fmt_num(-0.001), "0");
+    }
+
+    /// Builds a minimal JPEG (SOF0 header only, 3x2) with an optional EXIF
+    /// orientation tag in an APP1 segment.
+    fn tiny_jpeg(orientation: Option<u8>) -> Vec<u8> {
+        let mut jpg = vec![0xFF, 0xD8];
+        if let Some(o) = orientation {
+            // APP1 segment holding a TIFF header (little-endian) whose first
+            // IFD has one entry: orientation (0x0112), type SHORT.
+            jpg.extend_from_slice(&[0xFF, 0xE1, 0x00, 0x22]);
+            jpg.extend_from_slice(b"Exif\0\0");
+            jpg.extend_from_slice(&[b'I', b'I', 42, 0, 8, 0, 0, 0, 1, 0]);
+            jpg.extend_from_slice(&[0x12, 0x01, 3, 0, 1, 0, 0, 0, o, 0, 0, 0]);
+            jpg.extend_from_slice(&[0, 0, 0, 0]);
+        }
+        jpg.extend_from_slice(&[
+            0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x00, 0x02, 0x00, 0x03, 0x01, 0x01, 0x11, 0x00,
+        ]);
+        jpg.extend_from_slice(&[0xFF, 0xD9]);
+        jpg
+    }
+
+    #[test]
+    fn exif_orientation_five_to_eight_swap_width_and_height() {
+        let probe = |orientation: Option<u8>| {
+            let path = std::env::temp_dir().join(format!(
+                "labelint-exif-{}-{orientation:?}.jpg",
+                std::process::id()
+            ));
+            std::fs::write(&path, tiny_jpeg(orientation)).unwrap();
+            let item = Item {
+                image_exists: true,
+                image_path: path.clone(),
+                ..Item::default()
+            };
+            let mut ds = dataset(Format::Yolo, vec![item]);
+            probe_sizes(&mut ds);
+            std::fs::remove_file(&path).unwrap();
+            ds.items[0].actual_size
+        };
+        // Orientations 5-8 display the image with width and height swapped.
+        assert_eq!(probe(Some(5)), Some((2, 3)));
+        assert_eq!(probe(Some(6)), Some((2, 3)));
+        assert_eq!(probe(Some(7)), Some((2, 3)));
+        assert_eq!(probe(Some(8)), Some((2, 3)));
+        // 1-4 and a missing tag keep the raw header size.
+        assert_eq!(probe(Some(1)), Some((3, 2)));
+        assert_eq!(probe(Some(3)), Some((3, 2)));
+        assert_eq!(probe(None), Some((3, 2)));
     }
 }
