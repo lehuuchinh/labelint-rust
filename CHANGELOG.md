@@ -31,6 +31,17 @@ All notable changes to this project are documented here. The format follows
   neighbouring slices of one scan are no longer reported as copies. Copies of
   such images tilted by 3 degrees are missed now, as they mostly are on
   other images.
+- `--deep` compares images that are half white or more, such as product
+  photos and clip art on a white background, the way it compares strokes on
+  a dark ground: on their negative, hashed with a symmetric filter and
+  confirmed on their ink, the pixels that are not white. Objects of the same
+  outline, such as bottles, were taken for copies on the shared white
+  around them. In CIFAR-100, judged by eye, 10 such pairs are gone and about
+  20 real copies are found that were missed; 5 copies moved by a pixel or
+  two are missed now, and different cockroaches with their legs spread the
+  same way can still pass. In CIFAR-10, 8 copies are new and 2 are missed.
+  Of 456 copies of 76 objects on white, mirrored, enlarged, blurred, made
+  30% brighter or re-encoded as JPEG, labelint found 241 before and 421 now.
 - A copy of a nearly symmetric image, such as a brain scan, mirrored or
   turned, is found even when its hashes match better unturned: the pixels
   are checked at every turn the hashes allow.
