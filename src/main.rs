@@ -62,6 +62,8 @@ enum Command {
     Show(ShowArgs),
     /// List every lint rule, or explain one and how to fix it
     Rules(RulesArgs),
+    /// Write a starter labelint.toml with every setting commented out
+    Init(InitArgs),
     /// Serve labelint's commands to coding agents over the Model Context
     /// Protocol, on standard input and output
     #[cfg(feature = "mcp")]
@@ -238,6 +240,13 @@ struct RulesArgs {
     output: StatsOutput,
 }
 
+#[derive(Args)]
+struct InitArgs {
+    /// Directory to write labelint.toml into [default: current directory]
+    #[arg(default_value = ".")]
+    dir: PathBuf,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
 enum StatsOutput {
     Text,
@@ -400,6 +409,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Fix(args) => fix(args, &palette(false)),
         Command::Show(args) => show(args),
         Command::Rules(args) => rules(args),
+        Command::Init(args) => init(args),
         #[cfg(feature = "mcp")]
         Command::Mcp => mcp::serve().map(|()| ExitCode::SUCCESS),
     }
@@ -1176,5 +1186,18 @@ fn rules(args: RulesArgs) -> Result<ExitCode> {
             rule.summary()
         )?;
     }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn init(args: InitArgs) -> Result<ExitCode> {
+    let path = args.dir.join(labelint::config::FILE_NAME);
+    if path.exists() {
+        bail!("{} already exists", path.display());
+    }
+    std::fs::create_dir_all(&args.dir)
+        .with_context(|| format!("cannot create `{}`", args.dir.display()))?;
+    std::fs::write(&path, labelint::config::starter_toml())
+        .with_context(|| format!("cannot write `{}`", path.display()))?;
+    println!("Wrote {}", labelint::model::display_path(&path));
     Ok(ExitCode::SUCCESS)
 }
