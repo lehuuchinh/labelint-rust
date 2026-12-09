@@ -24,7 +24,7 @@ kind in images that had no issue, lints the copy with `--deep`, and matches
 the issues against what it planted. Issues that were already there do not
 count; any other new issue is a false alarm.
 
-labelint 0.6.0, with Ultralytics' african-wildlife (1,504 images) and
+labelint 0.8.0, with Ultralytics' african-wildlife (1,504 images) and
 HomeObjects-3K (2,689 images) as the base, seed 0:
 
 | Planted problem | Rule | african-wildlife | HomeObjects-3K |
