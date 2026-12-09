@@ -173,6 +173,31 @@ pub fn group_digits(n: usize) -> String {
     out
 }
 
+/// Long `unused-class` messages (for example a long list of class names) are
+/// shortened in the text report at a list separator; the JSON report keeps the
+/// full text. Other rules are never shortened.
+pub(crate) fn shorten_message(msg: &str) -> String {
+    const MAX_CHARS: usize = 200;
+    if msg.chars().count() <= MAX_CHARS {
+        return msg.to_string();
+    }
+    let mut cut = 0;
+    for (i, _) in msg.char_indices().take(MAX_CHARS) {
+        if msg[i..].starts_with(", ") {
+            cut = i;
+        }
+    }
+    if cut == 0 {
+        cut = msg
+            .char_indices()
+            .nth(MAX_CHARS)
+            .map_or(msg.len(), |(i, _)| i);
+        format!("{}…", &msg[..cut])
+    } else {
+        format!("{}, …", &msg[..cut])
+    }
+}
+
 /// Human-readable report. At most `max_per_rule` issues of each rule are
 /// printed (0 = all); the rest are counted.
 pub fn write_text(
@@ -191,10 +216,18 @@ pub fn write_text(
             continue;
         }
         let s = p.severity(issue.severity);
+        // Only `unused-class` carries a potentially huge class list, so only
+        // its message is shortened; every other message keeps its full
+        // evidence.
+        let msg = if issue.rule == Rule::UnusedClass {
+            shorten_message(&issue.message)
+        } else {
+            issue.message.clone()
+        };
         writeln!(
             w,
             "{s}{}[{}]{s:#}{bold}: {}{bold:#}",
-            issue.severity, issue.rule, issue.message
+            issue.severity, issue.rule, msg
         )?;
         if let Some(file) = &issue.file {
             match issue.line {
@@ -456,5 +489,52 @@ mod tests {
         assert!(v["issues"][1].get("image").is_none());
         assert_eq!(v["summary"]["images"], 1200);
         assert!(v["summary"].get("baseline").is_none());
+    }
+
+    #[test]
+    fn long_messages_are_shortened_at_a_list_separator() {
+        let list: Vec<String> = (0..60).map(|i| format!("class{i} ({i})")).collect();
+        let long = format!("2 of 60 classes have no annotations: {}", list.join(", "));
+        let short = shorten_message(&long);
+        assert!(short.len() < long.len());
+        assert!(short.ends_with(", …"));
+        assert!(short.starts_with("2 of 60 classes have no annotations: class0 (0)"));
+        // Short messages are kept as they are.
+        assert_eq!(shorten_message("class 1 (`dog`)"), "class 1 (`dog`)");
+    }
+
+    #[test]
+    fn long_messages_of_other_rules_stay_whole() {
+        // A long `split-leakage` message carries path evidence that must not
+        // be cut in the middle (#76 review).
+        let long = format!(
+            "2 images leak between splits: {} and {} (hash distance 3, pixel correlation 0.94)",
+            "images/train/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.jpg",
+            "images/val/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.jpg"
+        );
+        assert!(long.chars().count() > 200);
+        let issues = vec![Issue::new(Rule::SplitLeakage, long.clone())];
+        let mut out = Vec::new();
+        write_text(&mut out, &issues, &summary(), 0, &Palette::plain()).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.contains(&long), "message was cut: {text}");
+        // The `unused-class` message is still shortened in the same report.
+        let list: Vec<String> = (0..60).map(|i| format!("class{i} ({i})")).collect();
+        let uc = format!("2 of 60 classes have no annotations: {}", list.join(", "));
+        let issues = vec![
+            Issue::new(Rule::SplitLeakage, long.clone()),
+            Issue::new(Rule::UnusedClass, uc.clone()),
+        ];
+        let mut out = Vec::new();
+        write_text(&mut out, &issues, &summary(), 0, &Palette::plain()).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert!(
+            text.contains(&long),
+            "split-leakage message was cut: {text}"
+        );
+        assert!(
+            !text.contains(&uc),
+            "unused-class message was not shortened"
+        );
     }
 }
