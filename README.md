@@ -327,6 +327,7 @@ The format is detected from the path. You can force it with `--format`.
 | `extreme-aspect-ratio` | warning | Box aspect ratio is above `--max-aspect` (default 20). |
 | `unused-class` | warning | Class is defined but has no annotations. |
 | `hidden-class-folder` | warning | Hidden folder in a split is a class for torchvision's ImageFolder. |
+| `ignored-image-file` | warning | Picture file in a class folder has an extension torchvision's ImageFolder skips. |
 | `class-missing-in-split` | warning | Class has boxes in training but none in a validation or test split. |
 | `duplicate-image` | warning | Near-identical images inside one split (`--deep`). |
 | `unlabeled-object` | warning | A model finds an object where no box is labelled (`--predictions`). |

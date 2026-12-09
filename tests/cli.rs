@@ -943,7 +943,7 @@ fn stats_and_rules_commands() {
 
     let (code, stdout, _) = labelint(&["rules"]);
     assert_eq!(code, 0);
-    assert_eq!(stdout.lines().count(), 30);
+    assert_eq!(stdout.lines().count(), 31);
     assert!(stdout.contains("split-leakage") && stdout.contains("wrong-class"));
 }
 
@@ -2080,6 +2080,7 @@ fn class_folders_are_a_classification_dataset() {
     dir.noise("train/cat/nested/b.png", 64, 48, 2);
     dir.noise("train/dog/c.png", 64, 48, 3);
     dir.write("train/bird/readme.txt", "no pictures yet\n");
+    dir.write("train/bird/anim.gif", "GIF89a");
     dir.noise("train/.ipynb_checkpoints/x.png", 64, 48, 6);
     dir.noise("val/cat/d.png", 64, 48, 4);
     // The same picture as train/dog/c.png, once as a dog and once as a cat.
@@ -2134,6 +2135,12 @@ fn class_folders_are_a_classification_dataset() {
             .as_str()
             .unwrap()
             .contains("class folder `train/bird` has no images")
+    );
+    assert!(
+        find(&v, "ignored-image-file")["message"]
+            .as_str()
+            .unwrap()
+            .contains("`.gif`")
     );
     assert!(rules_of(&v).contains(&"split-leakage".to_string()), "{v:#}");
 
