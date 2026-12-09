@@ -17,6 +17,9 @@ All notable changes to this project are documented here. The format follows
 - `labelint rules --output json` prints the rule list (or a single rule when
   named) as JSON with `code`, `severity`, `summary`, `advice` and `fixable`
   (#80).
+- `labelint stats` now reports class balance (`class balance: largest ...`) in
+  text output and `class_balance` (`largest`, `smallest`, `ratio`) in JSON
+  (#81).
 - New rule `class-missing-in-split` (warning): a class that has boxes in one
   split but none in a validation or test split cannot be evaluated there, as
   its AP is undefined and mAP silently leaves it out. Splits with no label

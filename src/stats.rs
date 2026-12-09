@@ -26,6 +26,10 @@ pub struct Stats {
     pub splits: Vec<SplitStats>,
     /// Per-class counts; ids used but not defined come last.
     pub classes: Vec<ClassStats>,
+    /// Largest and smallest defined classes by image count, when at least two
+    /// have images.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub class_balance: Option<ClassBalance>,
     /// Annotations per image.
     pub boxes_per_image: Distribution,
     /// Box sizes in COCO area buckets.
@@ -63,6 +67,28 @@ pub struct ClassStats {
     pub images: usize,
     /// Those images per split, by split name.
     pub images_per_split: BTreeMap<String, usize>,
+}
+
+/// Largest and smallest defined classes by image count.
+#[derive(Debug, Clone, Serialize)]
+pub struct ClassBalance {
+    /// Class with the most images.
+    pub largest: ClassCount,
+    /// Class with the fewest images (among classes with at least one image).
+    pub smallest: ClassCount,
+    /// `largest.images / smallest.images`.
+    pub ratio: f64,
+}
+
+/// A class and its image count, used in [`ClassBalance`].
+#[derive(Debug, Clone, Serialize)]
+pub struct ClassCount {
+    /// Class id.
+    pub id: i64,
+    /// Class name.
+    pub name: String,
+    /// Number of images with this class.
+    pub images: usize,
 }
 
 /// A small summary of a distribution.
@@ -182,6 +208,7 @@ pub fn compute(ds: &Dataset) -> Stats {
 
     let mut classes: Vec<ClassStats> = classes.into_values().collect();
     classes.sort_by_key(|c| (!c.defined, c.id));
+    let class_balance = compute_class_balance(&classes);
     let mut image_sizes: Vec<ImageSizeCount> = image_sizes
         .into_iter()
         .map(|((width, height), count)| ImageSizeCount {
@@ -214,10 +241,36 @@ pub fn compute(ds: &Dataset) -> Stats {
             .count(),
         splits,
         classes,
+        class_balance,
         boxes_per_image: distribution(&mut per_image),
         box_sizes: sizes,
         image_sizes,
     }
+}
+
+fn compute_class_balance(classes: &[ClassStats]) -> Option<ClassBalance> {
+    let active: Vec<&ClassStats> = classes
+        .iter()
+        .filter(|c| c.defined && c.images > 0)
+        .collect();
+    if active.len() < 2 {
+        return None;
+    }
+    let largest = active.iter().copied().max_by_key(|c| (c.images, c.id))?;
+    let smallest = active.iter().copied().min_by_key(|c| (c.images, c.id))?;
+    Some(ClassBalance {
+        largest: ClassCount {
+            id: largest.id,
+            name: largest.name.clone(),
+            images: largest.images,
+        },
+        smallest: ClassCount {
+            id: smallest.id,
+            name: smallest.name.clone(),
+            images: smallest.images,
+        },
+        ratio: largest.images as f64 / smallest.images as f64,
+    })
 }
 
 fn distribution(values: &mut [usize]) -> Distribution {
@@ -295,5 +348,34 @@ mod tests {
         assert!(!s.classes[2].defined);
         assert_eq!(s.boxes_per_image.median, 1.5);
         assert_eq!(s.image_sizes[0].count, 2);
+        assert!(s.class_balance.is_none());
+
+        // Adding a second defined class with images computes class_balance,
+        // counting images rather than boxes and ignoring unused/undefined ones.
+        ds.classes.push(Class {
+            id: 3,
+            name: "c".into(),
+        });
+        ds.items.push(Item {
+            split: "train".into(),
+            image_exists: true,
+            declared_size: Some((640, 480)),
+            annotations: vec![a(3, 10.0)],
+            ..Item::default()
+        });
+        ds.items.push(Item {
+            split: "train".into(),
+            image_exists: true,
+            declared_size: Some((640, 480)),
+            annotations: vec![a(3, 10.0)],
+            ..Item::default()
+        });
+        let s = compute(&ds);
+        let b = s.class_balance.expect("class_balance");
+        assert_eq!(b.largest.name, "c");
+        assert_eq!(b.largest.images, 2);
+        assert_eq!(b.smallest.name, "a");
+        assert_eq!(b.smallest.images, 1);
+        assert!((b.ratio - 2.0).abs() < 1e-12);
     }
 }

@@ -742,6 +742,7 @@ fn stats(args: StatsArgs, p: &Palette) -> Result<ExitCode> {
             share
         )?;
     }
+    write_class_balance(&mut out, &s)?;
     let b = &s.boxes_per_image;
     writeln!(
         out,
@@ -833,6 +834,7 @@ fn write_class_stats(out: &mut dyn Write, s: &labelint::stats::Stats, p: &Palett
         }
         writeln!(out)?;
     }
+    write_class_balance(out, s)?;
     if !s.image_sizes.is_empty() {
         let sizes: Vec<String> = s
             .image_sizes
@@ -846,6 +848,29 @@ fn write_class_stats(out: &mut dyn Write, s: &labelint::stats::Stats, p: &Palett
             sizes.join(", ")
         )?;
     }
+    Ok(())
+}
+
+fn write_class_balance(out: &mut dyn Write, s: &labelint::stats::Stats) -> Result<()> {
+    let Some(b) = &s.class_balance else {
+        return Ok(());
+    };
+    let ratio = if b.ratio >= 10.0 || b.ratio.fract() < 0.05 {
+        format!("{:.0}x", b.ratio)
+    } else {
+        format!("{:.1}x", b.ratio)
+    };
+    let noun = |n: usize| if n == 1 { "image" } else { "images" };
+    writeln!(
+        out,
+        "\nclass balance: largest `{}` {} {}, smallest `{}` {} {} ({ratio})",
+        b.largest.name,
+        group_digits(b.largest.images),
+        noun(b.largest.images),
+        b.smallest.name,
+        group_digits(b.smallest.images),
+        noun(b.smallest.images),
+    )?;
     Ok(())
 }
 

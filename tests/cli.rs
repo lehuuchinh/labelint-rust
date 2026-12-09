@@ -911,11 +911,20 @@ fn stats_and_rules_commands() {
     assert_eq!(v["annotations"], 8);
     assert_eq!(v["classes"][1]["name"], "dog");
     assert_eq!(v["image_sizes"][0]["width"], 64);
+    assert_eq!(v["class_balance"]["largest"]["name"], "dog");
+    assert_eq!(v["class_balance"]["largest"]["images"], 4);
+    assert_eq!(v["class_balance"]["smallest"]["name"], "cat");
+    assert_eq!(v["class_balance"]["smallest"]["images"], 4);
+    assert_eq!(v["class_balance"]["ratio"], 1.0);
 
     let (code, stdout, _) = labelint(&["stats", s(dir.path())]);
     assert_eq!(code, 0);
     assert!(
         stdout.contains("yolo dataset: 4 images, 8 boxes"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("class balance: largest `dog` 4 images, smallest `cat` 4 images (1x)"),
         "{stdout}"
     );
 
@@ -2184,11 +2193,20 @@ fn class_folders_are_a_classification_dataset() {
     assert_eq!(cat["images"], 4);
     assert_eq!(cat["images_per_split"]["train"], 2);
     assert_eq!(cat["images_per_split"]["val"], 2);
+    assert_eq!(st["class_balance"]["largest"]["name"], "cat");
+    assert_eq!(st["class_balance"]["largest"]["images"], 4);
+    assert_eq!(st["class_balance"]["smallest"]["name"], "dog");
+    assert_eq!(st["class_balance"]["smallest"]["images"], 2);
+    assert_eq!(st["class_balance"]["ratio"], 2.0);
 
     let (code, stdout, _) = labelint(&["stats", s(dir.path())]);
     assert_eq!(code, 0);
     assert!(
         stdout.contains("imagefolder dataset: 7 images, 3 classes"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("class balance: largest `cat` 4 images, smallest `dog` 2 images (2x)"),
         "{stdout}"
     );
     assert!(stdout.contains("images outside class folders (no class): 1"));

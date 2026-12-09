@@ -93,6 +93,9 @@ only when it is greater than 0. Each entry of `classes` has `images_per_split`,
 the images with the class in each split, by split name. For a classification
 dataset, `images` is the number of images of the class and `annotations` is 0,
 and `background_images` counts the images that are not in a class folder.
+When at least two defined classes have images, `class_balance` gives
+`largest` and `smallest` (each with `id`, `name` and `images`) and `ratio`
+(`largest.images / smallest.images`).
 
 ## `labelint fix --output json`
 
