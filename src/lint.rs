@@ -130,37 +130,61 @@ fn probe_one(item: &mut Item) -> Option<Issue> {
     }
 }
 
+/// Grows `data` to at least `needed` bytes, reading from `f`. Returns `None`
+/// when the file ends first.
+fn fill_to(f: &mut std::fs::File, data: &mut Vec<u8>, needed: usize) -> Option<()> {
+    while data.len() < needed {
+        let mut more = Vec::new();
+        (&mut *f)
+            .take((needed - data.len()) as u64)
+            .read_to_end(&mut more)
+            .ok()?;
+        if more.is_empty() {
+            return None;
+        }
+        data.extend_from_slice(&more);
+    }
+    Some(())
+}
+
 /// Reads the EXIF orientation tag (0x0112) from a JPEG's APP1 segment.
-/// Only the first 64 KiB of the file are read. Returns `None` when the file is
-/// not a JPEG, has no EXIF block, or carries no orientation tag.
+/// Only 4 KiB are read up front (the tag sits in IFD0, almost always within
+/// the first few hundred bytes of the APP1 payload); the read is extended
+/// only as far as a segment's own length says it runs. Returns `None` when
+/// the file is not a JPEG, has no EXIF block, or carries no orientation tag.
 fn jpeg_exif_orientation(path: &Path) -> Option<u8> {
-    const HEAD: usize = 64 * 1024;
-    let mut data = vec![0u8; HEAD];
+    const CHUNK: usize = 4 * 1024;
     let mut f = std::fs::File::open(path).ok()?;
-    let n = f.read(&mut data).ok()?;
-    let data = &data[..n];
+    let mut data = Vec::with_capacity(CHUNK);
+    (&mut f).take(CHUNK as u64).read_to_end(&mut data).ok()?;
     if data.len() < 4 || data[..2] != [0xFF, 0xD8] {
         return None;
     }
     // Walk the marker segments looking for an APP1 "Exif" payload.
     let mut pos = 2;
-    while pos + 4 <= data.len() && data[pos] == 0xFF {
+    loop {
+        fill_to(&mut f, &mut data, pos + 4)?;
+        if data[pos] != 0xFF {
+            return None;
+        }
         let marker = data[pos + 1];
         let len = u16::from_be_bytes([data[pos + 2], data[pos + 3]]) as usize;
         if marker == 0xDA {
             return None; // start of scan: no EXIF after this
         }
-        let body_start = pos + 4;
-        let body_end = pos + 2 + len;
-        if body_end > data.len() || len < 2 {
+        if len < 2 {
             return None;
         }
+        let body_start = pos + 4;
+        let body_end = pos + 2 + len;
+        // The segment length tells how far the segment runs, so read exactly
+        // as far as it goes instead of a fixed-size head.
+        fill_to(&mut f, &mut data, body_end)?;
         if marker == 0xE1 && data[body_start..body_end].starts_with(b"Exif\0\0") {
             return tiff_orientation(&data[body_start + 6..body_end]);
         }
         pos = body_end;
     }
-    None
 }
 
 /// Reads the orientation tag (0x0112) from the first IFD of a TIFF header.
@@ -996,5 +1020,35 @@ mod tests {
         assert_eq!(probe(Some(1)), Some((3, 2)));
         assert_eq!(probe(Some(3)), Some((3, 2)));
         assert_eq!(probe(None), Some((3, 2)));
+    }
+
+    /// Builds a JPEG whose EXIF APP1 segment starts past the first 4 KiB,
+    /// behind a large padding APP0 segment.
+    fn padded_jpeg(orientation: u8) -> Vec<u8> {
+        let mut jpg = vec![0xFF, 0xD8];
+        // APP0 padding: length field 0x1402 covers 5120 payload bytes.
+        jpg.extend_from_slice(&[0xFF, 0xE0, 0x14, 0x02]);
+        jpg.extend_from_slice(&vec![0u8; 5120]);
+        // The same one-entry EXIF APP1 as tiny_jpeg.
+        jpg.extend_from_slice(&[0xFF, 0xE1, 0x00, 0x22]);
+        jpg.extend_from_slice(b"Exif\0\0");
+        jpg.extend_from_slice(&[b'I', b'I', 42, 0, 8, 0, 0, 0, 1, 0]);
+        jpg.extend_from_slice(&[0x12, 0x01, 3, 0, 1, 0, 0, 0, orientation, 0, 0, 0]);
+        jpg.extend_from_slice(&[0, 0, 0, 0]);
+        jpg.extend_from_slice(&[
+            0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x00, 0x02, 0x00, 0x03, 0x01, 0x01, 0x11, 0x00,
+        ]);
+        jpg.extend_from_slice(&[0xFF, 0xD9]);
+        jpg
+    }
+
+    #[test]
+    fn exif_orientation_is_read_past_the_first_four_kib() {
+        let path =
+            std::env::temp_dir().join(format!("labelint-exif-pad-{}.jpg", std::process::id()));
+        std::fs::write(&path, padded_jpeg(6)).unwrap();
+        let got = jpeg_exif_orientation(&path);
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(got, Some(6));
     }
 }
