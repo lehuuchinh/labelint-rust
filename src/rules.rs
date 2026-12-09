@@ -83,6 +83,8 @@ pub enum Rule {
     UnusedClass,
     /// A hidden folder inside a split is a class for torchvision's ImageFolder.
     HiddenClassFolder,
+    /// A picture file in a class folder has an extension torchvision's ImageFolder skips.
+    IgnoredImageFile,
     /// A class folder holds no images, so torchvision's ImageFolder refuses
     /// to load the split.
     EmptyClassFolder,
@@ -106,7 +108,7 @@ pub enum Rule {
 
 impl Rule {
     /// All rules, in documentation order.
-    pub const ALL: [Rule; 30] = [
+    pub const ALL: [Rule; 31] = [
         Rule::ParseError,
         Rule::MixedLabelRows,
         Rule::ClassCountMismatch,
@@ -128,6 +130,7 @@ impl Rule {
         Rule::ExtremeAspectRatio,
         Rule::UnusedClass,
         Rule::HiddenClassFolder,
+        Rule::IgnoredImageFile,
         Rule::EmptyClassFolder,
         Rule::ClassMissingInSplit,
         Rule::NoClassNames,
@@ -163,6 +166,7 @@ impl Rule {
             Rule::ExtremeAspectRatio => "extreme-aspect-ratio",
             Rule::UnusedClass => "unused-class",
             Rule::HiddenClassFolder => "hidden-class-folder",
+            Rule::IgnoredImageFile => "ignored-image-file",
             Rule::EmptyClassFolder => "empty-class-folder",
             Rule::ClassMissingInSplit => "class-missing-in-split",
             Rule::NoClassNames => "no-class-names",
@@ -200,6 +204,7 @@ impl Rule {
             | Rule::ExtremeAspectRatio
             | Rule::UnusedClass
             | Rule::HiddenClassFolder
+            | Rule::IgnoredImageFile
             | Rule::ClassMissingInSplit
             | Rule::DuplicateImage
             | Rule::UnlabeledObject
@@ -242,6 +247,9 @@ impl Rule {
             Rule::UnusedClass => "Class is defined but has no annotations.",
             Rule::HiddenClassFolder => {
                 "Hidden folder in a split is a class for torchvision's ImageFolder."
+            }
+            Rule::IgnoredImageFile => {
+                "Picture file in a class folder has an extension torchvision's ImageFolder skips."
             }
             Rule::EmptyClassFolder => {
                 "Class folder has no images; torchvision's ImageFolder refuses to load the split."
@@ -334,6 +342,9 @@ impl Rule {
             }
             Rule::HiddenClassFolder => {
                 "Delete the hidden folder or move it out of the dataset. torchvision's ImageFolder takes every subfolder of a split as a class, hidden ones included, so `.ipynb_checkpoints` becomes class 0 and shifts every real class by one."
+            }
+            Rule::IgnoredImageFile => {
+                "Convert the file to JPEG or PNG (or another extension torchvision's ImageFolder reads: .jpg, .jpeg, .png, .ppm, .bmp, .pgm, .tif, .tiff, .webp), or remove it if it is not meant to be trained on."
             }
             Rule::EmptyClassFolder => {
                 "Add images of that class to the folder, or remove the folder. A folder whose files are all non-images counts as empty."

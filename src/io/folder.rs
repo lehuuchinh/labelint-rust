@@ -34,6 +34,28 @@ const MARKER_DIRS: [&str; 3] = ["labels", "annotations", "jpegimages"];
 /// class folders.
 const MARKER_SCAN: usize = 500;
 
+/// Extensions torchvision's `ImageFolder` loads (case-insensitive).
+const TORCHVISION_EXTENSIONS: [&str; 9] = [
+    "jpg", "jpeg", "png", "ppm", "bmp", "pgm", "tif", "tiff", "webp",
+];
+
+/// Picture extensions that torchvision skips and `is_image` does not list.
+const EXTRA_PICTURE_EXTENSIONS: [&str; 4] = ["gif", "avif", "heif", "jfif"];
+
+/// Returns the lowercase extension if `path` is a picture file that
+/// torchvision's `ImageFolder` skips.
+fn ignored_picture_ext(path: &Path) -> Option<String> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    if TORCHVISION_EXTENSIONS.contains(&ext.as_str()) {
+        return None;
+    }
+    if is_image(path) || EXTRA_PICTURE_EXTENSIONS.contains(&ext.as_str()) {
+        Some(ext)
+    } else {
+        None
+    }
+}
+
 pub(crate) fn load(root: &Path, opts: &LoadOptions) -> Result<Dataset> {
     if opts.classes_file.is_some() {
         return Err(Error::Invalid(String::from(
@@ -96,10 +118,21 @@ pub(crate) fn load(root: &Path, opts: &LoadOptions) -> Result<Dataset> {
         }
         for class_dir in subdirs(dir) {
             let id = id_of(&dir_name(&class_dir));
-            let images: Vec<PathBuf> = walk_files(&class_dir)
-                .into_iter()
-                .filter(|p| is_image(p))
-                .collect();
+            let files = walk_files(&class_dir);
+            for path in &files {
+                if let Some(ext) = ignored_picture_ext(path) {
+                    ds.issues.push(
+                        Issue::new(
+                            Rule::IgnoredImageFile,
+                            format!(
+                                "torchvision's ImageFolder skips `.{ext}` files; convert it to JPEG or PNG"
+                            ),
+                        )
+                        .file(display_path(path)),
+                    );
+                }
+            }
+            let images: Vec<PathBuf> = files.into_iter().filter(|p| is_image(p)).collect();
             if images.is_empty() {
                 let rel = class_dir.strip_prefix(root).unwrap_or(&class_dir);
                 ds.issues.push(
@@ -476,6 +509,53 @@ mod tests {
             ds.issues[0]
                 .message
                 .contains("class folder `dog` has no images")
+        );
+    }
+
+    #[test]
+    fn ignored_image_files_are_warned() {
+        let t = Tmp::new("ignored-img");
+        t.touch("train/cat/a.jpg");
+        t.touch("train/cat/b.PNG");
+        t.touch("train/cat/c.ppm");
+        t.touch("train/cat/d.pgm");
+        t.touch("train/cat/notes.txt");
+        t.touch("train/cat/photo.HEIC");
+        t.touch("train/cat/anim.gif");
+        t.touch("train/cat/modern.avif");
+        t.touch("train/cat/apple.heif");
+        t.touch("train/cat/web.jfif");
+        t.touch("val/cat/v.jpg");
+
+        let ds = load(&t.0, &LoadOptions::default()).unwrap();
+        let found: Vec<(&str, &str)> = ds
+            .issues
+            .iter()
+            .filter(|i| i.rule == Rule::IgnoredImageFile)
+            .map(|i| (i.file.as_deref().unwrap(), i.message.as_str()))
+            .collect();
+        assert_eq!(found.len(), 5, "{found:?}");
+        assert!(found.iter().any(|(f, m)| f.ends_with("photo.HEIC")
+            && m.contains("skips `.heic` files; convert it to JPEG or PNG")));
+        assert!(
+            found
+                .iter()
+                .any(|(f, m)| f.ends_with("anim.gif") && m.contains("`.gif`"))
+        );
+        assert!(
+            found
+                .iter()
+                .any(|(f, m)| f.ends_with("modern.avif") && m.contains("`.avif`"))
+        );
+        assert!(
+            found
+                .iter()
+                .any(|(f, m)| f.ends_with("apple.heif") && m.contains("`.heif`"))
+        );
+        assert!(
+            found
+                .iter()
+                .any(|(f, m)| f.ends_with("web.jfif") && m.contains("`.jfif`"))
         );
     }
 }
