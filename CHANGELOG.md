@@ -8,6 +8,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- New rule `class-count-mismatch` (error): `nc` in `data.yaml` disagrees with
+  the number of classes in `names`, which Ultralytics refuses before training
+  (#78).
 - New rule `class-missing-in-split` (warning): a class that has boxes in one
   split but none in a validation or test split cannot be evaluated there, as
   its AP is undefined and mAP silently leaves it out. Splits with no label

@@ -85,16 +85,17 @@ fn load_yaml(yaml_path: &Path, opts: &LoadOptions) -> Result<Dataset> {
         )));
     }
 
+    let yaml_disp = display_path(yaml_path);
     let mut ds = Dataset::new(Format::Yolo, root.clone());
     ds.kpt_shape = parse_kpt_shape(&doc["kpt_shape"]);
     if let Some(file) = &opts.classes_file {
         set_class_names(&mut ds, read_class_names(file)?);
     } else if let Some(classes) = parse_names(&doc) {
+        check_nc_mismatch(&doc, &classes, yaml_path, &yaml_disp, &mut ds.issues);
         ds.classes = classes;
         ds.classes_known = true;
     }
 
-    let yaml_disp = display_path(yaml_path);
     let mut found_split = false;
     // Each source once: the split that read it first and its image count.
     let mut seen: HashMap<PathBuf, (&str, usize)> = HashMap::new();
@@ -259,6 +260,44 @@ fn parse_names(doc: &Yaml) -> Option<Vec<Class>> {
                 .collect()
         }),
     }
+}
+
+/// Reports an error when `data.yaml` gives both `nc` and `names` and they disagree.
+fn check_nc_mismatch(
+    doc: &Yaml,
+    classes: &[Class],
+    yaml_path: &Path,
+    yaml_disp: &str,
+    issues: &mut Vec<Issue>,
+) {
+    if !matches!(&doc["names"], Yaml::Array(_) | Yaml::Hash(_)) {
+        return;
+    }
+    let Some(nc) = doc["nc"].as_i64() else {
+        return;
+    };
+    if nc == classes.len() as i64 {
+        return;
+    }
+    let file_name = yaml_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("data.yaml");
+    let noun = if classes.len() == 1 {
+        "class"
+    } else {
+        "classes"
+    };
+    issues.push(
+        Issue::new(
+            Rule::ClassCountMismatch,
+            format!(
+                "`nc: {nc}` in `{file_name}`, but `names` lists {} {noun}; Ultralytics refuses this file",
+                classes.len()
+            ),
+        )
+        .file(yaml_disp.to_string()),
+    );
 }
 
 fn yaml_scalar(v: &Yaml) -> String {
