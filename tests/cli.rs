@@ -2255,3 +2255,28 @@ fn data_yaml_nc_mismatch_is_an_error() {
     let v: Value = serde_json::from_str(&stdout).unwrap();
     assert!(!rules_of(&v).contains(&"class-count-mismatch".to_string()));
 }
+
+#[test]
+fn init_writes_starter_config_and_refuses_overwrite() {
+    let dir = TempDir::new("init");
+    clean_yolo(&dir);
+
+    let (code, stdout, stderr) = labelint(&["init", s(dir.path())]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(stdout.contains("labelint.toml"), "{stdout}");
+    let config_path = dir.path().join("labelint.toml");
+    let contents = fs::read_to_string(&config_path).unwrap();
+    assert!(contents.contains("# hash-distance = 4"), "{contents}");
+
+    // `labelint lint` runs cleanly with the generated starter config.
+    let (code, stdout, stderr) = labelint(&["lint", s(dir.path())]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(stdout.contains("No problems found"), "{stdout}");
+
+    // A second `init` fails without changing the existing file.
+    fs::write(&config_path, "# custom\n").unwrap();
+    let (code, _, stderr) = labelint(&["init", s(dir.path())]);
+    assert_ne!(code, 0);
+    assert!(stderr.contains("already exists"), "{stderr}");
+    assert_eq!(fs::read_to_string(&config_path).unwrap(), "# custom\n");
+}

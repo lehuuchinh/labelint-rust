@@ -29,6 +29,59 @@ use crate::rules::{Issue, Rule, Severity};
 /// The name of the settings file.
 pub const FILE_NAME: &str = "labelint.toml";
 
+/// Returns a starter `labelint.toml` with every setting commented out at its
+/// default value.
+pub fn starter_toml() -> String {
+    let d = crate::lint::LintOptions::default();
+    format!(
+        "\
+# Settings for labelint (`labelint lint`). Command-line flags take precedence.
+
+[lint]
+# Decode every image: find corrupt files, duplicates and train/val leakage.
+# deep = {deep}
+# Exit with status 1 on warnings too, not only on errors.
+# deny-warnings = false
+# Rules to skip.
+# allow = []
+# Do not read image headers (faster; disables pixel-based checks for YOLO).
+# no-probe = {no_probe}
+# IoU at or above which two boxes are duplicates.
+# iou = {iou}
+# Minimum box width/height in pixels.
+# min-box = {min_box}
+# Maximum box aspect ratio.
+# max-aspect = {max_aspect}
+# Pixels a box may extend past the image border.
+# bounds-tolerance = {bounds_tolerance}
+# Max Hamming distance (0-64) between image hashes counted as duplicates (--deep).
+# hash-distance = {hash_distance}
+# Max issues per rule in text output or embedded in HTML (0 = all).
+# max-per-rule = 20
+# Ignore predictions below this confidence (--predictions).
+# pred-conf = 0.5
+# Hide issues listed in this baseline file, relative to labelint.toml.
+# baseline = \"labelint-baseline.json\"
+
+# Override rule severities: error, warning, note, or off.
+# [severity]
+# missing-label = \"note\"
+
+# Drop issues in matching files (rules = all rules when left out).
+# [[ignore]]
+# rules = [\"duplicate-image\"]
+# paths = [\"images/train/frame_*\"]
+",
+        deep = d.deep,
+        no_probe = !d.probe_images,
+        iou = d.iou_threshold,
+        min_box = d.min_box_px,
+        max_aspect = d.max_aspect,
+        bounds_tolerance = d.bounds_tolerance_px,
+        hash_distance = d.hash_distance,
+    )
+}
+
 /// Settings read from a file.
 #[derive(Debug, Clone, Default)]
 pub struct Config {
@@ -378,5 +431,42 @@ paths = ["images/train/*"]
             .map(|i| (i.message.as_str(), i.severity))
             .collect();
         assert_eq!(left, vec![("a", Severity::Note), ("d", Severity::Warning)]);
+    }
+
+    #[test]
+    fn starter_toml_is_valid_when_uncommented() {
+        let starter = starter_toml();
+        let raw: RawFile = toml::from_str(&starter).unwrap();
+        assert!(raw.lint.deep.is_none());
+
+        // Uncommenting every `# key = ...` line under `[lint]` must parse cleanly.
+        let uncommented: String = starter
+            .lines()
+            .filter_map(|line| {
+                let trimmed = line.strip_prefix("# ").unwrap_or(line);
+                if trimmed.starts_with('[')
+                    || trimmed.split_once(" = ").is_some_and(|(k, _)| {
+                        !k.is_empty()
+                            && k.chars()
+                                .all(|c| c.is_ascii_lowercase() || c == '-' || c == '_')
+                    })
+                {
+                    Some(trimmed)
+                } else {
+                    None
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let parsed: RawFile = toml::from_str(&uncommented).unwrap();
+        assert_eq!(parsed.lint.hash_distance, Some(4));
+        assert_eq!(parsed.lint.iou, Some(0.95));
+        assert_eq!(parsed.lint.max_per_rule, Some(20));
+        assert_eq!(parsed.lint.pred_conf, Some(0.5));
+        assert_eq!(
+            parsed.severity.get("missing-label").map(String::as_str),
+            Some("note")
+        );
+        assert_eq!(parsed.ignore.len(), 1);
     }
 }
