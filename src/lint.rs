@@ -661,19 +661,26 @@ fn check_classes(ds: &Dataset) -> Vec<Issue> {
 }
 
 /// Classes with boxes in some split but none in an evaluation split (any
-/// split whose name does not contain `train`). A class with no boxes at all
-/// is `unused-class`, not this.
+/// split whose name does not contain `train`, in any case). A class with no
+/// boxes at all is `unused-class`, not this. A split where no image has a
+/// label file is unlabelled (a test split shipped as images only, already
+/// reported as `missing-label`) and is skipped; a split whose label files are
+/// all empty is labelled and checked.
 fn check_classes_in_splits(ds: &Dataset) -> Vec<Issue> {
     let splits = ds.splits();
     if splits.len() < 2 {
         return Vec::new();
     }
     let mut per_split: BTreeMap<&str, BTreeSet<i64>> = BTreeMap::new();
+    let mut labelled: BTreeSet<&str> = BTreeSet::new();
     for item in &ds.items {
         per_split
             .entry(&item.split)
             .or_default()
             .extend(item.annotations.iter().map(|a| a.class_id));
+        if item.label_path.is_some() {
+            labelled.insert(&item.split);
+        }
     }
     let known: BTreeSet<i64> = ds.classes.iter().map(|c| c.id).collect();
     let used: BTreeSet<i64> = per_split
@@ -689,7 +696,8 @@ fn check_classes_in_splits(ds: &Dataset) -> Vec<Issue> {
     };
     splits
         .iter()
-        .filter(|s| !s.contains("train"))
+        .filter(|s| !s.to_ascii_lowercase().contains("train"))
+        .filter(|s| labelled.contains(s.as_str()))
         .filter_map(|split| {
             let present = &per_split[split.as_str()];
             let missing: Vec<String> = used
@@ -1059,14 +1067,53 @@ mod tests {
         let mut ds = dataset(Format::Yolo, vec![item("", "a.jpg", &[0])]);
         assert!(missing(&mut ds).is_empty());
 
-        // An empty val split lists every class that has boxes.
+        // A val split of background images (label files, all empty) is
+        // labelled, so every class that has boxes is missing from it.
+        let background = |name: &str| Item {
+            label_empty: true,
+            ..item("val", name, &[])
+        };
         let mut ds = dataset(
             Format::Yolo,
-            vec![item("train", "a.jpg", &[0, 1]), item("val", "b.jpg", &[])],
+            vec![
+                item("train", "a.jpg", &[0, 1]),
+                background("b.jpg"),
+                background("c.jpg"),
+            ],
         );
         assert_eq!(
             missing(&mut ds),
             ["split `val` has no boxes of classes 0 (`cat`), 1 (`dog`)"]
+        );
+
+        // A test split with no label files at all is unlabelled: each image
+        // is already `missing-label`, so the split is not reported.
+        let unlabelled = |name: &str| Item {
+            label_path: None,
+            label_missing: true,
+            ..item("test", name, &[])
+        };
+        let mut ds = dataset(
+            Format::Yolo,
+            vec![
+                item("train", "a.jpg", &[0, 1]),
+                item("val", "b.jpg", &[0, 1]),
+                unlabelled("c.jpg"),
+                unlabelled("d.jpg"),
+            ],
+        );
+        let issues = lint(&mut ds, &opts());
+        assert!(rules(&issues).contains(&Rule::MissingLabel));
+        assert!(!rules(&issues).contains(&Rule::ClassMissingInSplit));
+
+        // Split names are matched without regard to case.
+        let mut ds = dataset(
+            Format::Yolo,
+            vec![item("Train", "a.jpg", &[0, 1]), item("Val", "b.jpg", &[0])],
+        );
+        assert_eq!(
+            missing(&mut ds),
+            ["split `Val` has no boxes of class 1 (`dog`)"]
         );
     }
 
