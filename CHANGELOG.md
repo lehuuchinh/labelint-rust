@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Image size probing now respects the EXIF orientation tag: `size-mismatch`
+  and `box-out-of-bounds` no longer fire on phone photos stored with
+  orientations 5–8 (width and height swapped) (#6).
+
 ## [0.8.0] - 2026-12-09
 
 ### Added
