@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-09
+
 ### Added
 
 - `--deep` reports `conflicting-labels` when copies of an image in a
