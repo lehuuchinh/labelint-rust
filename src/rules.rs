@@ -45,6 +45,8 @@ pub enum Rule {
     ParseError,
     /// A YOLO label file mixes box and polygon rows.
     MixedLabelRows,
+    /// `nc` in `data.yaml` does not match the number of entries in `names`.
+    ClassCountMismatch,
     /// A class id is negative or not defined in the class list.
     ClassOutOfRange,
     /// A YOLO coordinate is outside the range Ultralytics accepts (`[-0.01, 1.01]`).
@@ -104,9 +106,10 @@ pub enum Rule {
 
 impl Rule {
     /// All rules, in documentation order.
-    pub const ALL: [Rule; 29] = [
+    pub const ALL: [Rule; 30] = [
         Rule::ParseError,
         Rule::MixedLabelRows,
+        Rule::ClassCountMismatch,
         Rule::ClassOutOfRange,
         Rule::NotNormalized,
         Rule::DegenerateBox,
@@ -141,6 +144,7 @@ impl Rule {
         match self {
             Rule::ParseError => "parse-error",
             Rule::MixedLabelRows => "mixed-label-rows",
+            Rule::ClassCountMismatch => "class-count-mismatch",
             Rule::ClassOutOfRange => "class-out-of-range",
             Rule::NotNormalized => "not-normalized",
             Rule::DegenerateBox => "degenerate-box",
@@ -176,6 +180,7 @@ impl Rule {
         match self {
             Rule::ParseError
             | Rule::MixedLabelRows
+            | Rule::ClassCountMismatch
             | Rule::ClassOutOfRange
             | Rule::NotNormalized
             | Rule::DegenerateBox
@@ -210,6 +215,9 @@ impl Rule {
             Rule::ParseError => "A label line or annotation record could not be parsed.",
             Rule::MixedLabelRows => {
                 "YOLO label file mixes box and polygon rows; Ultralytics skips the image."
+            }
+            Rule::ClassCountMismatch => {
+                "`nc` in data.yaml does not match the number of names; Ultralytics refuses the file."
             }
             Rule::ClassOutOfRange => "Class id is negative or not defined in the class list.",
             Rule::NotNormalized => {
@@ -269,6 +277,9 @@ impl Rule {
             }
             Rule::MixedLabelRows => {
                 "Use one kind of row in each file: for a detection dataset, replace the polygons with their bounding boxes; for a segmentation dataset, write the boxes as four-corner polygons."
+            }
+            Rule::ClassCountMismatch => {
+                "Update `nc` in data.yaml to match the number of classes in `names`, or remove `nc` (Ultralytics infers it from `names`)."
             }
             Rule::ClassOutOfRange => {
                 "Add the class to the class list (`names` in data.yaml, classes.txt or the COCO categories), or give the object a class that exists. YOLO class ids start at 0."

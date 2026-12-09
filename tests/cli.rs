@@ -943,7 +943,7 @@ fn stats_and_rules_commands() {
 
     let (code, stdout, _) = labelint(&["rules"]);
     assert_eq!(code, 0);
-    assert_eq!(stdout.lines().count(), 29);
+    assert_eq!(stdout.lines().count(), 30);
     assert!(stdout.contains("split-leakage") && stdout.contains("wrong-class"));
 }
 
@@ -2171,4 +2171,38 @@ fn class_folders_are_a_classification_dataset() {
     assert_ne!(code, 0);
     assert!(stderr.contains("classification dataset"), "{stderr}");
     assert!(!out.exists());
+}
+
+#[test]
+fn data_yaml_nc_mismatch_is_an_error() {
+    let dir = TempDir::new("nc-mismatch");
+    dir.write("data.yaml", &format!("nc: 3\n{DATA_YAML}"));
+    dir.png("images/train/img0.png", 64, 48, 1);
+    dir.png("images/val/img1.png", 64, 48, 2);
+    dir.write("labels/train/img0.txt", "0 0.5 0.5 0.2 0.2\n");
+    dir.write("labels/val/img1.txt", "1 0.5 0.5 0.2 0.2\n");
+
+    let (code, stdout, _) = labelint(&["lint", s(dir.path()), "--output", "json"]);
+    assert_eq!(code, 1, "{stdout}");
+    let v: Value = serde_json::from_str(&stdout).unwrap();
+    let issue = find(&v, "class-count-mismatch");
+    assert_eq!(issue["severity"], "error");
+    assert!(
+        issue["message"]
+            .as_str()
+            .unwrap()
+            .contains("`nc: 3` in `data.yaml`, but `names` lists 2 classes"),
+        "{issue:#}"
+    );
+    assert!(
+        issue["file"].as_str().unwrap().ends_with("data.yaml"),
+        "{issue:#}"
+    );
+
+    // Matching nc produces no issue.
+    dir.write("data.yaml", &format!("nc: 2\n{DATA_YAML}"));
+    let (code, stdout, _) = labelint(&["lint", s(dir.path()), "--output", "json"]);
+    assert_eq!(code, 0, "{stdout}");
+    let v: Value = serde_json::from_str(&stdout).unwrap();
+    assert!(!rules_of(&v).contains(&"class-count-mismatch".to_string()));
 }
