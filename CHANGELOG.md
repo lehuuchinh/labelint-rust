@@ -100,7 +100,9 @@ All notable changes to this project are documented here. The format follows
   "68 of 80 classes have no annotations: bicycle (1), fire hydrant (10), ...",
   so one line per class no longer buries everything else in the report on
   small samples and partial exports (#19). The text report shortens long
-  class lists at a list separator; the JSON report keeps all of them.
+  class lists at a list separator; the JSON report keeps all of them. The
+  baseline key includes the message, so a baseline that holds `unused-class`
+  entries needs `--write-baseline` once after this change.
 
 ### Fixed
 
