@@ -121,6 +121,10 @@ All notable changes to this project are documented here. The format follows
   planted in Construction Site Safety; `fix` now leaves it for a person and
   says why.
 
+- When the dataset sits one folder down, as unpacked zips do, `lint` now
+  says where it is instead of only reporting that the format cannot be
+  detected (closes #68).
+
 ## [0.6.0] - 2026-12-07
 
 ### Added
