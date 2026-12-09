@@ -233,6 +233,9 @@ struct ShowArgs {
 struct RulesArgs {
     /// The rule to explain
     rule: Option<Rule>,
+    /// Output format
+    #[arg(long, short, value_enum, default_value = "text")]
+    output: StatsOutput,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -1094,8 +1097,39 @@ fn show(args: ShowArgs) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
+#[derive(serde::Serialize)]
+struct RuleInfo {
+    code: &'static str,
+    severity: labelint::Severity,
+    summary: &'static str,
+    advice: &'static str,
+    fixable: bool,
+}
+
+impl RuleInfo {
+    fn from_rule(rule: Rule) -> Self {
+        Self {
+            code: rule.code(),
+            severity: rule.severity(),
+            summary: rule.summary(),
+            advice: rule.advice(),
+            fixable: labelint::fix::FIXABLE.contains(&rule),
+        }
+    }
+}
+
 fn rules(args: RulesArgs) -> Result<ExitCode> {
     let mut out = std::io::stdout().lock();
+    if args.output == StatsOutput::Json {
+        if let Some(rule) = args.rule {
+            serde_json::to_writer_pretty(&mut out, &RuleInfo::from_rule(rule))?;
+        } else {
+            let infos: Vec<RuleInfo> = Rule::ALL.into_iter().map(RuleInfo::from_rule).collect();
+            serde_json::to_writer_pretty(&mut out, &infos)?;
+        }
+        writeln!(out)?;
+        return Ok(ExitCode::SUCCESS);
+    }
     if let Some(rule) = args.rule {
         writeln!(out, "{rule} ({})", rule.severity())?;
         writeln!(out, "{}", rule.summary())?;

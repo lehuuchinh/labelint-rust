@@ -943,8 +943,32 @@ fn stats_and_rules_commands() {
 
     let (code, stdout, _) = labelint(&["rules"]);
     assert_eq!(code, 0);
-    assert_eq!(stdout.lines().count(), 31);
+    let line_count = stdout.lines().count();
+    assert_eq!(line_count, 31);
     assert!(stdout.contains("split-leakage") && stdout.contains("wrong-class"));
+
+    let (code, stdout, _) = labelint(&["rules", "--output", "json"]);
+    assert_eq!(code, 0);
+    let rules_json: Value = serde_json::from_str(&stdout).unwrap();
+    let arr = rules_json.as_array().unwrap();
+    assert_eq!(arr.len(), line_count);
+    let box_oob = arr
+        .iter()
+        .find(|r| r["code"] == "box-out-of-bounds")
+        .unwrap();
+    assert_eq!(box_oob["severity"], "warning");
+    assert_eq!(box_oob["fixable"], true);
+    assert!(!box_oob["summary"].as_str().unwrap().is_empty());
+    assert!(!box_oob["advice"].as_str().unwrap().is_empty());
+
+    let (code, stdout, _) = labelint(&["rules", "split-leakage", "--output", "json"]);
+    assert_eq!(code, 0);
+    let single: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(single["code"], "split-leakage");
+    assert_eq!(single["severity"], "error");
+    assert_eq!(single["fixable"], false);
+    assert!(!single["summary"].as_str().unwrap().is_empty());
+    assert!(!single["advice"].as_str().unwrap().is_empty());
 }
 
 #[test]

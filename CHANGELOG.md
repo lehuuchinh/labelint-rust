@@ -14,6 +14,9 @@ All notable changes to this project are documented here. The format follows
 - New rule `ignored-image-file` (warning): in a class-folder dataset, warns
   about picture files that torchvision's `ImageFolder` skips (`.heic`, `.avif`,
   `.gif`, `.heif`, `.jfif`, `.dng`, `.mpo`, `.pfm`) (#79).
+- `labelint rules --output json` prints the rule list (or a single rule when
+  named) as JSON with `code`, `severity`, `summary`, `advice` and `fixable`
+  (#80).
 - New rule `class-missing-in-split` (warning): a class that has boxes in one
   split but none in a validation or test split cannot be evaluated there, as
   its AP is undefined and mAP silently leaves it out. Splits with no label
