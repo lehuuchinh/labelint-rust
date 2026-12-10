@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- A class-folder dataset guide with a runnable example of classification lint and stats.
+
 ## [0.9.0] - 2026-12-10
 
 ### Added
