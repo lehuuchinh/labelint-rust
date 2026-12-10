@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-10
+
 ### Added
 
 - New rule `class-count-mismatch` (error): `nc` in `data.yaml` disagrees with
@@ -28,27 +30,29 @@ All notable changes to this project are documented here. The format follows
   split but none in a validation or test split cannot be evaluated there, as
   its AP is undefined and mAP silently leaves it out. Splits with no label
   files at all, such as a test split shipped as images only, are skipped
-  (#1).
+  (#61, by @ngovanquang; closes #1).
 
 ### Changed
 
 - `unused-class` is reported once per dataset instead of once per class:
   "68 of 80 classes have no annotations: bicycle (1), fire hydrant (10), ...",
   so one line per class no longer buries everything else in the report on
-  small samples and partial exports (#19). The text report shortens long
-  class lists at a list separator; the JSON report keeps all of them. The
-  baseline key includes the message, so a baseline that holds `unused-class`
-  entries needs `--write-baseline` once after this change.
+  small samples and partial exports (#76, by @viwe-monai; closes #19). The
+  text report shortens long class lists at a list separator; the JSON report
+  keeps all of them. The baseline key includes the message, so a baseline
+  that holds `unused-class` entries needs `--write-baseline` once after this
+  change.
 
 ### Fixed
 
 - `empty-class-folder` also reports a class folder that holds only pictures
   torchvision's `ImageFolder` skips, such as `.heic` photos: torchvision finds
   no file to load in it and refuses the split. labelint counted them as
-  images and said nothing.
+  images and said nothing (#98).
 - Image size probing now respects the EXIF orientation tag: `size-mismatch`
   and `box-out-of-bounds` no longer fire on phone photos stored with
-  orientations 5–8 (width and height swapped) (#6).
+  orientations 5–8 (width and height swapped) (#75, by @viwe-monai;
+  closes #6).
 
 ## [0.8.0] - 2026-12-09
 
