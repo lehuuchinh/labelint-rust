@@ -42,6 +42,13 @@ const TORCHVISION_EXTENSIONS: [&str; 9] = [
 /// Picture extensions that torchvision skips and `is_image` does not list.
 const EXTRA_PICTURE_EXTENSIONS: [&str; 4] = ["gif", "avif", "heif", "jfif"];
 
+/// Whether torchvision's `ImageFolder` loads `path`.
+fn torchvision_loads(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| TORCHVISION_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
+}
+
 /// Returns the lowercase extension if `path` is a picture file that
 /// torchvision's `ImageFolder` skips.
 fn ignored_picture_ext(path: &Path) -> Option<String> {
@@ -132,14 +139,22 @@ pub(crate) fn load(root: &Path, opts: &LoadOptions) -> Result<Dataset> {
                     );
                 }
             }
+            // torchvision refuses a split with a class folder it finds no
+            // file to load in, even when the folder holds pictures it skips.
+            let loadable = files.iter().any(|p| torchvision_loads(p));
             let images: Vec<PathBuf> = files.into_iter().filter(|p| is_image(p)).collect();
-            if images.is_empty() {
+            if !loadable {
                 let rel = class_dir.strip_prefix(root).unwrap_or(&class_dir);
+                let what = if images.is_empty() {
+                    "has no images"
+                } else {
+                    "has only images that torchvision's ImageFolder skips"
+                };
                 ds.issues.push(
                     Issue::new(
                         Rule::EmptyClassFolder,
                         format!(
-                            "class folder `{}` has no images; torchvision's ImageFolder refuses to load this split",
+                            "class folder `{}` {what}; torchvision's ImageFolder refuses to load this split",
                             display_path(rel)
                         ),
                     )
@@ -510,6 +525,39 @@ mod tests {
                 .message
                 .contains("class folder `dog` has no images")
         );
+    }
+
+    #[test]
+    fn a_class_folder_of_skipped_pictures_is_empty() {
+        let t = Tmp::new("skipped-only");
+        t.touch("train/cat/a.jpg");
+        t.touch("train/dog/IMG_0001.HEIC");
+        t.touch("train/dog/anim.gif");
+        t.touch("train/bird/b.JPEG");
+        t.touch("train/bird/c.heic");
+        t.touch("val/cat/v.jpg");
+
+        let ds = load(&t.0, &LoadOptions::default()).unwrap();
+        let empty: Vec<&str> = ds
+            .issues
+            .iter()
+            .filter(|i| i.rule == Rule::EmptyClassFolder)
+            .map(|i| i.message.as_str())
+            .collect();
+        assert_eq!(
+            empty,
+            [
+                "class folder `train/dog` has only images that torchvision's ImageFolder skips; torchvision's ImageFolder refuses to load this split"
+            ]
+        );
+        // The skipped pictures are still read, and each is warned about.
+        assert!(ds.items.iter().any(|i| i.rel_name == "dog/IMG_0001.HEIC"));
+        let ignored = ds
+            .issues
+            .iter()
+            .filter(|i| i.rule == Rule::IgnoredImageFile)
+            .count();
+        assert_eq!(ignored, 3);
     }
 
     #[test]
