@@ -8,7 +8,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
-- A class-folder dataset guide with a runnable example of classification lint and stats.
+- [docs/classification.md](docs/classification.md): a guide to class-folder
+  datasets, with a runnable example of `lint` and `stats` (#110, by
+  @friedman-max; closes #107).
 
 ## [0.9.0] - 2026-12-10
 

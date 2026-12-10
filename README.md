@@ -578,6 +578,8 @@ any new rule.
 - [@ngovanquang](https://github.com/ngovanquang): `class-missing-in-split`, a
   class with no boxes in a validation or test split, where its AP is undefined
   (#61).
+- [@friedman-max](https://github.com/friedman-max): the guide to class-folder
+  datasets, [docs/classification.md](docs/classification.md) (#110).
 - [@viwe-monai](https://github.com/viwe-monai): EXIF orientation when probing
   image sizes (#75), and one `unused-class` issue per dataset instead of one
   per class (#76).
