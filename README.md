@@ -398,7 +398,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - uses: lehuuchinh/labelint-rust@v0.8.0
+      - uses: lehuuchinh/labelint-rust@v0.9.0
         with:
           path: datasets/my-data/data.yaml
           args: --deep
@@ -408,7 +408,7 @@ jobs:
 | --- | --- | --- |
 | `path` | `.` | Dataset directory, `data.yaml` or COCO `.json`, relative to the repository root. |
 | `args` | | More flags for `labelint lint`, separated by spaces: `--deep -D --allow missing-label`. |
-| `version` | `latest` | The labelint release to run, such as `0.8.0`. Set it to keep the binary fixed when a new release comes out. |
+| `version` | `latest` | The labelint release to run, such as `0.9.0`. Set it to keep the binary fixed when a new release comes out. |
 
 The action works on Linux (x86_64 and ARM64), macOS (Apple silicon) and
 Windows (x86_64) runners. GitHub shows at most 10 errors and 10 warnings of a
@@ -438,7 +438,7 @@ To lint the dataset before each commit that changes it, add a hook for
 # .pre-commit-config.yaml
 repos:
   - repo: https://github.com/lehuuchinh/labelint-rust
-    rev: v0.8.0
+    rev: v0.9.0
     hooks:
       - id: labelint
         args: [datasets/my-data/data.yaml]
@@ -479,7 +479,7 @@ takes 3.4 s.
 
 [bench/](https://github.com/lehuuchinh/labelint-rust/blob/main/bench/README.md) has scripts that measure labelint on datasets where
 the answer is known. Planted in copies of two Ultralytics datasets
-(african-wildlife, HomeObjects-3K), 20 of each kind, labelint 0.8.0 finds:
+(african-wildlife, HomeObjects-3K), 20 of each kind, labelint 0.9.0 finds:
 
 - all of the label and file problems: boxes past the border, duplicate boxes,
   boxes without width, unknown class ids, pixel coordinates, labels without
@@ -551,6 +551,9 @@ on something that is fine, please open an issue with a small example.
 Pull requests are welcome, and I review them within a day. Issues labelled
 [good first issue](https://github.com/lehuuchinh/labelint-rust/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22)
 say which files to change and how to test the change. Comment on one to take it.
+Those labelled
+[no Rust needed](https://github.com/lehuuchinh/labelint-rust/issues?q=is%3Aissue+is%3Aopen+label%3A%22no+Rust+needed%22)
+are about datasets, notebooks and documentation.
 
 See [CONTRIBUTING.md](https://github.com/lehuuchinh/labelint-rust/blob/main/CONTRIBUTING.md) for the details. In short: `cargo fmt`,
 `cargo clippy --all-targets -- -D warnings`, `cargo test`, and add a test for
@@ -572,6 +575,12 @@ any new rule.
   hidden folders that torchvision reads as classes (#70) and class folders
   without images (#71), and the first version of `conflicting-labels` for
   copies filed under two classes (#73).
+- [@ngovanquang](https://github.com/ngovanquang): `class-missing-in-split`, a
+  class with no boxes in a validation or test split, where its AP is undefined
+  (#61).
+- [@viwe-monai](https://github.com/viwe-monai): EXIF orientation when probing
+  image sizes (#75), and one `unused-class` issue per dataset instead of one
+  per class (#76).
 
 ## License
 
