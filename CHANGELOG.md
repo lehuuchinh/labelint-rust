@@ -10,19 +10,20 @@ All notable changes to this project are documented here. The format follows
 
 - New rule `class-count-mismatch` (error): `nc` in `data.yaml` disagrees with
   the number of classes in `names`, which Ultralytics refuses before training
-  (#78).
+  (#93, by @sumitkhond111-del; closes #78).
 - New rule `ignored-image-file` (warning): in a class-folder dataset, warns
   about picture files that torchvision's `ImageFolder` skips (`.heic`, `.avif`,
-  `.gif`, `.heif`, `.jfif`, `.dng`, `.mpo`, `.pfm`) (#79).
+  `.gif`, `.heif`, `.jfif`, `.dng`, `.mpo`, `.pfm`) (#94, by
+  @sumitkhond111-del; closes #79).
 - `labelint rules --output json` prints the rule list (or a single rule when
   named) as JSON with `code`, `severity`, `summary`, `advice` and `fixable`
-  (#80).
+  (#95, by @sumitkhond111-del; closes #80).
 - `labelint stats` now reports class balance (`class balance: largest ...`) in
   text output and `class_balance` (`largest`, `smallest`, `ratio`) in JSON
-  (#81).
+  (#96, by @sumitkhond111-del; closes #81).
 - `labelint init [DIR]` writes a starter `labelint.toml` with every setting
   commented out at its default value, and refuses to overwrite an existing file
-  (#83).
+  (#97, by @sumitkhond111-del; closes #83).
 - New rule `class-missing-in-split` (warning): a class that has boxes in one
   split but none in a validation or test split cannot be evaluated there, as
   its AP is undefined and mAP silently leaves it out. Splits with no label
