@@ -100,6 +100,8 @@ pub enum Rule {
     DuplicateImage,
     /// The same image appears in two different splits.
     SplitLeakage,
+    /// Roboflow exports of one source photo appear in more than one split.
+    SameSourceInSplits,
     /// A model finds an object where no box is labelled (`--predictions`).
     UnlabeledObject,
     /// A model sees a labelled object as another class (`--predictions`).
@@ -112,7 +114,7 @@ pub enum Rule {
 
 impl Rule {
     /// All rules, in documentation order.
-    pub const ALL: [Rule; 33] = [
+    pub const ALL: [Rule; 34] = [
         Rule::ParseError,
         Rule::MixedLabelRows,
         Rule::ClassCountMismatch,
@@ -142,6 +144,7 @@ impl Rule {
         Rule::NoClassNames,
         Rule::DuplicateImage,
         Rule::SplitLeakage,
+        Rule::SameSourceInSplits,
         Rule::UnlabeledObject,
         Rule::WrongClass,
         Rule::MisplacedBox,
@@ -180,6 +183,7 @@ impl Rule {
             Rule::NoClassNames => "no-class-names",
             Rule::DuplicateImage => "duplicate-image",
             Rule::SplitLeakage => "split-leakage",
+            Rule::SameSourceInSplits => "same-source-in-splits",
             Rule::UnlabeledObject => "unlabeled-object",
             Rule::WrongClass => "wrong-class",
             Rule::MisplacedBox => "misplaced-box",
@@ -217,6 +221,7 @@ impl Rule {
             | Rule::IgnoredImageFile
             | Rule::ClassMissingInSplit
             | Rule::DuplicateImage
+            | Rule::SameSourceInSplits
             | Rule::UnlabeledObject
             | Rule::WrongClass
             | Rule::MisplacedBox => Severity::Warning,
@@ -277,6 +282,9 @@ impl Rule {
             Rule::DuplicateImage => "Near-identical images inside one split (--deep).",
             Rule::SplitLeakage => {
                 "The same image (or, with --deep, a near-identical one) is in two splits."
+            }
+            Rule::SameSourceInSplits => {
+                "Roboflow exports of one source photo appear in more than one split."
             }
             Rule::UnlabeledObject => {
                 "A model finds an object where no box is labelled (--predictions)."
@@ -382,6 +390,9 @@ impl Rule {
             }
             Rule::SplitLeakage => {
                 "Put both copies in the same split, or split again with `labelint split`, which keeps related images together. Until then, validation scores are too high."
+            }
+            Rule::SameSourceInSplits => {
+                "Put every copy of the same source photo in one split, or split again with `labelint split`, which keeps Roboflow source groups together. If two unrelated photos happened to share a file name before upload, allow the rule."
             }
             Rule::UnlabeledObject => {
                 "Look at the image. If the model is right, add the missing box; if it is wrong, leave the labels as they are."

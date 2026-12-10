@@ -336,6 +336,7 @@ The format is detected from the path. You can force it with `--format`.
 | `ignored-image-file` | warning | Picture file in a class folder has an extension torchvision's ImageFolder skips. |
 | `class-missing-in-split` | warning | Class has boxes in training but none in a validation or test split. |
 | `duplicate-image` | warning | Near-identical images inside one split (`--deep`). |
+| `same-source-in-splits` | warning | Roboflow exports of one source photo appear in more than one split. |
 | `unlabeled-object` | warning | A model finds an object where no box is labelled (`--predictions`). |
 | `wrong-class` | warning | A model sees a labelled object as another class (`--predictions`). |
 | `misplaced-box` | warning | A model's box for the same class only partly overlaps the label (`--predictions`). |

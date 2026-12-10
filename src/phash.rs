@@ -1145,6 +1145,7 @@ pub fn find_duplicates(ds: &Dataset, max_dist: u32, probed: bool) -> Vec<Issue> 
         })
         .collect();
     for (late, early, r) in tilted_leaks {
+        leaked[late] = true;
         let item = &ds.items[owners[late]];
         let other = &ds.items[owners[early]];
         let name = item.image_path.file_name().and_then(|n| n.to_str());
@@ -1164,7 +1165,89 @@ pub fn find_duplicates(ds: &Dataset, max_dist: u32, probed: bool) -> Vec<Issue> 
             .other(owners[early]),
         );
     }
+    let confirmed: HashSet<usize> = leaked
+        .iter()
+        .enumerate()
+        .filter_map(|(k, &is_leaked)| is_leaked.then_some(owners[k]))
+        .collect();
+    issues.extend(same_source_issues(ds, &groups, &confirmed));
     issues
+}
+
+/// Reports Roboflow exports of the same source photo that appear in more than
+/// one split, based on file names alone.
+pub fn find_same_source_in_splits(ds: &Dataset) -> Vec<Issue> {
+    let items = distinct_images(ds);
+    let groups = sources_across_splits(ds, &items);
+    same_source_issues(ds, &groups, &HashSet::new())
+}
+
+fn same_source_issues(
+    ds: &Dataset,
+    groups: &[Vec<usize>],
+    confirmed: &HashSet<usize>,
+) -> Vec<Issue> {
+    let mut out = Vec::new();
+    for group in groups {
+        let remaining: Vec<usize> = group
+            .iter()
+            .copied()
+            .filter(|i| !confirmed.contains(i))
+            .collect();
+        if remaining.is_empty() {
+            continue;
+        }
+        let first_split = &ds.items[remaining[0]].split;
+        if !remaining.iter().any(|&i| &ds.items[i].split != first_split) {
+            continue;
+        }
+        let mut by_split: Vec<(&str, Vec<usize>)> = Vec::new();
+        for &i in &remaining {
+            let split = ds.items[i].split.as_str();
+            if let Some((_, list)) = by_split.iter_mut().find(|(s, _)| *s == split) {
+                list.push(i);
+            } else {
+                by_split.push((split, vec![i]));
+            }
+        }
+        by_split.sort_by(|(a, _), (b, _)| (tier(a), *a).cmp(&(tier(b), *b)));
+
+        let split_parts: Vec<String> = by_split
+            .iter()
+            .map(|(s, list)| {
+                let n = list.len();
+                let noun = if n == 1 { "file" } else { "files" };
+                format!("{s} ({n} {noun})")
+            })
+            .collect();
+        let split_summary = match split_parts.as_slice() {
+            [first @ .., last] => format!("{} and {last}", first.join(", ")),
+            [] => unreachable!(),
+        };
+        let files: Vec<String> = by_split
+            .iter()
+            .flat_map(|(_, list)| list.iter().map(|&i| ds.items[i].image_display()))
+            .collect();
+        let rep = *by_split.last().and_then(|(_, l)| l.first()).unwrap();
+        let source = ds.items[rep]
+            .image_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .and_then(roboflow_source)
+            .unwrap_or_default();
+        out.push(
+            Issue::new(
+                Rule::SameSourceInSplits,
+                format!(
+                    "`{source}` is in {split_summary}: Roboflow exported them from one photo ({})",
+                    files.join(", ")
+                ),
+            )
+            .file(ds.items[rep].image_display())
+            .on(rep),
+        );
+    }
+    out
 }
 
 /// Side of the grid of block means that picks candidate pairs for
