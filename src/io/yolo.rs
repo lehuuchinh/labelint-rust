@@ -92,6 +92,7 @@ fn load_yaml(yaml_path: &Path, opts: &LoadOptions) -> Result<Dataset> {
         set_class_names(&mut ds, read_class_names(file)?);
     } else if let Some(classes) = parse_names(&doc) {
         check_nc_mismatch(&doc, &classes, yaml_path, &yaml_disp, &mut ds.issues);
+        check_class_id_gap(&doc, &classes, yaml_path, &yaml_disp, &mut ds.issues);
         ds.classes = classes;
         ds.classes_known = true;
     }
@@ -294,6 +295,54 @@ fn check_nc_mismatch(
             format!(
                 "`nc: {nc}` in `{file_name}`, but `names` lists {} {noun}; Ultralytics refuses this file",
                 classes.len()
+            ),
+        )
+        .file(yaml_disp.to_string()),
+    );
+}
+
+/// Reports an error when `names` in `data.yaml` is empty or its class ids do
+/// not run from `0` to `n - 1`.
+fn check_class_id_gap(
+    doc: &Yaml,
+    classes: &[Class],
+    yaml_path: &Path,
+    yaml_disp: &str,
+    issues: &mut Vec<Issue>,
+) {
+    if !matches!(&doc["names"], Yaml::Array(_) | Yaml::Hash(_)) {
+        return;
+    }
+    let file_name = yaml_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("data.yaml");
+    if classes.is_empty() {
+        issues.push(
+            Issue::new(
+                Rule::ClassIdGap,
+                format!("`names` in `{file_name}` is empty; Ultralytics needs at least one class"),
+            )
+            .file(yaml_disp.to_string()),
+        );
+        return;
+    }
+    if classes.iter().enumerate().all(|(i, c)| c.id == i as i64) {
+        return;
+    }
+    let ids = classes
+        .iter()
+        .map(|c| c.id.to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let n = classes.len();
+    let noun = if n == 1 { "class" } else { "classes" };
+    issues.push(
+        Issue::new(
+            Rule::ClassIdGap,
+            format!(
+                "`names` in `{file_name}` has ids {ids}; Ultralytics needs 0-{} for {n} {noun} and refuses this file",
+                n - 1
             ),
         )
         .file(yaml_disp.to_string()),

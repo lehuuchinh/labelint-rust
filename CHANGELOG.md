@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- New rule `class-id-gap` (error): class ids in `data.yaml` `names` do not run
+  from `0` to `n - 1` (or `names` is empty), which Ultralytics refuses before
+  training (#115, by @sumitkhond111-del; closes #100).
+
 ### Changed
 
 - `lint --deep` reuses block sums and split ranks when looking for moved

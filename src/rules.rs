@@ -47,6 +47,8 @@ pub enum Rule {
     MixedLabelRows,
     /// `nc` in `data.yaml` does not match the number of entries in `names`.
     ClassCountMismatch,
+    /// Class ids in `data.yaml` `names` do not run from 0 to n-1 (or `names` is empty).
+    ClassIdGap,
     /// A class id is negative or not defined in the class list.
     ClassOutOfRange,
     /// A YOLO coordinate is outside the range Ultralytics accepts (`[-0.01, 1.01]`).
@@ -108,10 +110,11 @@ pub enum Rule {
 
 impl Rule {
     /// All rules, in documentation order.
-    pub const ALL: [Rule; 31] = [
+    pub const ALL: [Rule; 32] = [
         Rule::ParseError,
         Rule::MixedLabelRows,
         Rule::ClassCountMismatch,
+        Rule::ClassIdGap,
         Rule::ClassOutOfRange,
         Rule::NotNormalized,
         Rule::DegenerateBox,
@@ -148,6 +151,7 @@ impl Rule {
             Rule::ParseError => "parse-error",
             Rule::MixedLabelRows => "mixed-label-rows",
             Rule::ClassCountMismatch => "class-count-mismatch",
+            Rule::ClassIdGap => "class-id-gap",
             Rule::ClassOutOfRange => "class-out-of-range",
             Rule::NotNormalized => "not-normalized",
             Rule::DegenerateBox => "degenerate-box",
@@ -185,6 +189,7 @@ impl Rule {
             Rule::ParseError
             | Rule::MixedLabelRows
             | Rule::ClassCountMismatch
+            | Rule::ClassIdGap
             | Rule::ClassOutOfRange
             | Rule::NotNormalized
             | Rule::DegenerateBox
@@ -223,6 +228,9 @@ impl Rule {
             }
             Rule::ClassCountMismatch => {
                 "`nc` in data.yaml does not match the number of names; Ultralytics refuses the file."
+            }
+            Rule::ClassIdGap => {
+                "Class ids in data.yaml `names` do not run from 0 to n-1; Ultralytics refuses the file."
             }
             Rule::ClassOutOfRange => "Class id is negative or not defined in the class list.",
             Rule::NotNormalized => {
@@ -288,6 +296,9 @@ impl Rule {
             }
             Rule::ClassCountMismatch => {
                 "Update `nc` in data.yaml to match the number of classes in `names`, or remove `nc` (Ultralytics infers it from `names`)."
+            }
+            Rule::ClassIdGap => {
+                "Renumber the mapping keys in `names` from 0 to n-1 without gaps (or list the names as a YAML array), and update the class ids in the label files to match."
             }
             Rule::ClassOutOfRange => {
                 "Add the class to the class list (`names` in data.yaml, classes.txt or the COCO categories), or give the object a class that exists. YOLO class ids start at 0."

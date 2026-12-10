@@ -953,7 +953,7 @@ fn stats_and_rules_commands() {
     let (code, stdout, _) = labelint(&["rules"]);
     assert_eq!(code, 0);
     let line_count = stdout.lines().count();
-    assert_eq!(line_count, 31);
+    assert_eq!(line_count, 32);
     assert!(stdout.contains("split-leakage") && stdout.contains("wrong-class"));
 
     let (code, stdout, _) = labelint(&["rules", "--output", "json"]);
@@ -2254,6 +2254,62 @@ fn data_yaml_nc_mismatch_is_an_error() {
     assert_eq!(code, 0, "{stdout}");
     let v: Value = serde_json::from_str(&stdout).unwrap();
     assert!(!rules_of(&v).contains(&"class-count-mismatch".to_string()));
+}
+
+#[test]
+fn data_yaml_class_id_gap_is_an_error() {
+    let dir = TempDir::new("class-id-gap");
+    dir.write(
+        "data.yaml",
+        "path: .\ntrain: images/train\nval: images/val\nnames:\n  0: buffalo\n  1: elephant\n  3: zebra\n",
+    );
+    dir.png("images/train/img0.png", 64, 48, 1);
+    dir.png("images/val/img1.png", 64, 48, 2);
+    dir.write("labels/train/img0.txt", "0 0.5 0.5 0.2 0.2\n");
+    dir.write("labels/val/img1.txt", "1 0.5 0.5 0.2 0.2\n");
+
+    let (code, stdout, _) = labelint(&["lint", s(dir.path()), "--output", "json"]);
+    assert_eq!(code, 1, "{stdout}");
+    let v: Value = serde_json::from_str(&stdout).unwrap();
+    let issue = find(&v, "class-id-gap");
+    assert_eq!(issue["severity"], "error");
+    assert!(
+        issue["message"].as_str().unwrap().contains(
+            "`names` in `data.yaml` has ids 0, 1, 3; Ultralytics needs 0-2 for 3 classes"
+        ),
+        "{issue:#}"
+    );
+    assert!(
+        issue["file"].as_str().unwrap().ends_with("data.yaml"),
+        "{issue:#}"
+    );
+
+    // Empty `names` gives an error too.
+    dir.write(
+        "data.yaml",
+        "path: .\ntrain: images/train\nval: images/val\nnames: {}\n",
+    );
+    let (code, stdout, _) = labelint(&["lint", s(dir.path()), "--output", "json"]);
+    assert_eq!(code, 1, "{stdout}");
+    let v: Value = serde_json::from_str(&stdout).unwrap();
+    let issue = find(&v, "class-id-gap");
+    assert!(
+        issue["message"]
+            .as_str()
+            .unwrap()
+            .contains("`names` in `data.yaml` is empty"),
+        "{issue:#}"
+    );
+
+    // Ids 0 to n-1 in any order (and string keys like '0') give no issue.
+    dir.write(
+        "data.yaml",
+        "path: .\ntrain: images/train\nval: images/val\nnames:\n  1: elephant\n  '0': buffalo\n",
+    );
+    let (code, stdout, _) = labelint(&["lint", s(dir.path()), "--output", "json"]);
+    assert_eq!(code, 0, "{stdout}");
+    let v: Value = serde_json::from_str(&stdout).unwrap();
+    assert!(!rules_of(&v).contains(&"class-id-gap".to_string()));
 }
 
 #[test]
