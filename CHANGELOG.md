@@ -11,6 +11,9 @@ All notable changes to this project are documented here. The format follows
 - New rule `class-id-gap` (error): class ids in `data.yaml` `names` do not run
   from `0` to `n - 1` (or `names` is empty), which Ultralytics refuses before
   training (#115, by @sumitkhond111-del; closes #100).
+- New rule `duplicate-class-name` (warning): reports classes that share the
+  same name after trimming spaces and ignoring case (#116, by
+  @sumitkhond111-del; closes #101).
 
 ### Changed
 

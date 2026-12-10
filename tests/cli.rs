@@ -953,7 +953,7 @@ fn stats_and_rules_commands() {
     let (code, stdout, _) = labelint(&["rules"]);
     assert_eq!(code, 0);
     let line_count = stdout.lines().count();
-    assert_eq!(line_count, 32);
+    assert_eq!(line_count, 33);
     assert!(stdout.contains("split-leakage") && stdout.contains("wrong-class"));
 
     let (code, stdout, _) = labelint(&["rules", "--output", "json"]);
@@ -2310,6 +2310,73 @@ fn data_yaml_class_id_gap_is_an_error() {
     assert_eq!(code, 0, "{stdout}");
     let v: Value = serde_json::from_str(&stdout).unwrap();
     assert!(!rules_of(&v).contains(&"class-id-gap".to_string()));
+}
+
+#[test]
+fn duplicate_class_names_are_warned() {
+    // YOLO data.yaml with `person` and `" Person"`.
+    let dir = TempDir::new("dup-class-yolo");
+    dir.write(
+        "data.yaml",
+        "path: .\ntrain: images/train\nval: images/val\nnames: [person, car, \" Person\"]\n",
+    );
+    dir.png("images/train/img0.png", 64, 48, 1);
+    dir.png("images/val/img1.png", 64, 48, 2);
+    dir.write(
+        "labels/train/img0.txt",
+        "0 0.5 0.5 0.2 0.2\n1 0.3 0.3 0.2 0.2\n",
+    );
+    dir.write("labels/val/img1.txt", "2 0.5 0.5 0.2 0.2\n");
+
+    let (code, stdout, _) = labelint(&["lint", s(dir.path()), "--output", "json"]);
+    assert_eq!(code, 0, "{stdout}");
+    let v: Value = serde_json::from_str(&stdout).unwrap();
+    let issue = find(&v, "duplicate-class-name");
+    assert_eq!(issue["severity"], "warning");
+    assert_eq!(
+        issue["message"],
+        "classes 0 `person` and 2 ` Person` have the same name; merge them or rename one"
+    );
+
+    // COCO file with two categories of the same name (case-insensitive).
+    let coco_dir = TempDir::new("dup-class-coco");
+    coco_dir.png("images/img0.png", 64, 48, 1);
+    coco_dir.write(
+        "annotations.json",
+        r#"{
+            "images": [{"id": 1, "file_name": "img0.png", "width": 64, "height": 48}],
+            "categories": [
+                {"id": 0, "name": "person"},
+                {"id": 7, "name": "Person"}
+            ],
+            "annotations": [
+                {"id": 1, "image_id": 1, "category_id": 0, "bbox": [4, 4, 16, 16]},
+                {"id": 2, "image_id": 1, "category_id": 7, "bbox": [24, 24, 16, 16]}
+            ]
+        }"#,
+    );
+    let (code, stdout, _) = labelint(&[
+        "lint",
+        s(&coco_dir.path().join("annotations.json")),
+        "--output",
+        "json",
+    ]);
+    assert_eq!(code, 0, "{stdout}");
+    let v: Value = serde_json::from_str(&stdout).unwrap();
+    let issue = find(&v, "duplicate-class-name");
+    assert_eq!(issue["severity"], "warning");
+    assert_eq!(
+        issue["message"],
+        "classes 0 `person` and 7 `Person` have the same name; merge them or rename one"
+    );
+
+    // A class list without repeats produces no issue.
+    let clean = TempDir::new("dup-class-clean");
+    clean_yolo(&clean);
+    let (code, stdout, _) = labelint(&["lint", s(clean.path()), "--output", "json"]);
+    assert_eq!(code, 0, "{stdout}");
+    let v: Value = serde_json::from_str(&stdout).unwrap();
+    assert!(!rules_of(&v).contains(&"duplicate-class-name".to_string()));
 }
 
 #[test]

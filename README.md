@@ -331,6 +331,7 @@ The format is detected from the path. You can force it with `--format`.
 | `tiny-box` | warning | Box is smaller than `--min-box` pixels (default 2) in width or height. |
 | `extreme-aspect-ratio` | warning | Box aspect ratio is above `--max-aspect` (default 20). |
 | `unused-class` | warning | Class is defined but has no annotations. |
+| `duplicate-class-name` | warning | Two classes share the same name (ignoring case and outer spaces). |
 | `hidden-class-folder` | warning | Hidden folder in a split is a class for torchvision's ImageFolder. |
 | `ignored-image-file` | warning | Picture file in a class folder has an extension torchvision's ImageFolder skips. |
 | `class-missing-in-split` | warning | Class has boxes in training but none in a validation or test split. |
