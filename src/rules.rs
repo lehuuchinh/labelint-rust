@@ -347,7 +347,7 @@ impl Rule {
                 "Convert the file to JPEG or PNG (or another extension torchvision's ImageFolder reads: .jpg, .jpeg, .png, .ppm, .bmp, .pgm, .tif, .tiff, .webp), or remove it if it is not meant to be trained on."
             }
             Rule::EmptyClassFolder => {
-                "Add images of that class to the folder, or remove the folder. A folder whose files are all non-images counts as empty."
+                "Add images of that class to the folder, or remove the folder. A folder counts as empty when torchvision's ImageFolder loads none of its files: when they are not images, or only pictures it skips, such as `.heic` (convert those to JPEG or PNG)."
             }
             Rule::ClassMissingInSplit => {
                 "The class cannot be evaluated on that split: its AP is undefined and mAP silently leaves it out. Move or label some images with the class in the split, or split again with `labelint split`. If the class is not meant to be evaluated, allow the rule."

@@ -42,6 +42,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- `empty-class-folder` also reports a class folder that holds only pictures
+  torchvision's `ImageFolder` skips, such as `.heic` photos: torchvision finds
+  no file to load in it and refuses the split. labelint counted them as
+  images and said nothing.
 - Image size probing now respects the EXIF orientation tag: `size-mismatch`
   and `box-out-of-bounds` no longer fire on phone photos stored with
   orientations 5–8 (width and height swapped) (#6).
