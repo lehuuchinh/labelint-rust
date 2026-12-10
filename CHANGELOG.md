@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-10
+
 ### Added
 
 - `lint --deep` finds copies in a later split that were moved, cropped or
@@ -16,7 +18,10 @@ All notable changes to this project are documented here. The format follows
   (153 before), and it reports 211 that the list misses, 209 of which show
   the same photo (#104). On the planted benchmark, it finds 68% of copies with
   8% cut from every side (0% before) and 68% of copies tilted by 3 degrees
-  (13% before), with no false alarm.
+  (13% before), with no false alarm. The search compares every later image
+  with every earlier one, so its cost grows with the product of the split
+  sizes: on CIFAR, 10,000 test against 50,000 training images, `lint --deep`
+  takes 16 s instead of 3.4 s (#112).
 - [bench/cifair.py](bench/cifair.py) scores leakage on CIFAR-10 and
   CIFAR-100 against ciFAIR.
 - [docs/classification.md](docs/classification.md): a guide to class-folder
