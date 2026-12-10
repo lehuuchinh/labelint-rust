@@ -2280,3 +2280,50 @@ fn init_writes_starter_config_and_refuses_overwrite() {
     assert!(stderr.contains("already exists"), "{stderr}");
     assert_eq!(fs::read_to_string(&config_path).unwrap(), "# custom\n");
 }
+
+/// Writes a `w` x `h` window at (`x`, `y`) of a large textured scene as a
+/// PNG: smooth waves under a grain of 4 x 4 pixel cells.
+fn scene_png(dir: &TempDir, rel: &str, x: u32, y: u32) {
+    let p = dir.path().join(rel);
+    fs::create_dir_all(p.parent().unwrap()).unwrap();
+    let img = image::RgbImage::from_fn(128, 128, |px, py| {
+        let (u, v) = (f64::from(px + x), f64::from(py + y));
+        let waves = 60.0 * (u / 37.0 + 5.0).sin() * (v / 45.0 - 5.0).cos()
+            + 30.0 * ((u + v) / 21.0 + 10.0).sin();
+        let cell =
+            ((px + x) / 4).wrapping_mul(73_856_093) ^ ((py + y) / 4).wrapping_mul(19_349_663);
+        let grain = f64::from(cell.wrapping_mul(2_654_435_761) >> 27) - 16.0;
+        let g = (128.0 + waves + grain).clamp(0.0, 255.0) as u8;
+        image::Rgb([g, g, g])
+    });
+    img.save(&p).unwrap();
+}
+
+#[test]
+fn a_moved_copy_in_val_leaks() {
+    let dir = TempDir::new("moved-leak");
+    dir.write("data.yaml", DATA_YAML);
+    // The val picture is the train picture moved 6 pixels right and 4 down.
+    scene_png(&dir, "images/train/a.png", 0, 0);
+    scene_png(&dir, "images/val/b.png", 6, 4);
+    for rel in ["labels/train/a.txt", "labels/val/b.txt"] {
+        dir.write(rel, "0 0.3 0.3 0.2 0.2\n1 0.7 0.7 0.2 0.2\n");
+    }
+    let yaml = dir.path().join("data.yaml");
+    let (code, report) = json_lint(&[s(&yaml)]);
+    assert_eq!(
+        code, 0,
+        "without --deep the pixels are not compared: {report:#}"
+    );
+    let (code, report) = json_lint(&[s(&yaml), "--deep"]);
+    assert_eq!(code, 1, "{report:#}");
+    assert_eq!(rules_of(&report), ["split-leakage"]);
+    let leak = find(&report, "split-leakage");
+    let message = leak["message"].as_str().unwrap();
+    assert!(
+        message.starts_with("image in split `val` is a copy of `")
+            && message.contains("a.png` in split `train`, shifted by about 5% of its size (pixel correlation 1.00 after trying shifts and zooms)"),
+        "{message}"
+    );
+    assert!(leak["file"].as_str().unwrap().ends_with("b.png"));
+}
