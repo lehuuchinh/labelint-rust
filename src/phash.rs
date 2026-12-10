@@ -13,6 +13,11 @@
 //! the pixels of the middle of the image (its central half, where such frames
 //! are rarest): their grey levels and their fine detail must both correlate.
 //!
+//! A copy in a later split that was moved, cropped or zoomed a little, as
+//! CIFAR's test set has of its training set, keeps neither its hash nor its
+//! pixels in place. [`moved_copies`] picks candidates from coarse block means
+//! and confirms them on the pixels at a range of shifts and zooms.
+//!
 //! Exports from Roboflow name each copy of a source image
 //! `<source>.rf.<hash>.<ext>`. Copies of one source in different splits are
 //! compared once more with small rotations as well, because augmentation also
@@ -219,6 +224,9 @@ struct Fingerprint {
     hashes: [u64; 8],
     /// Grey levels of the middle of the PIX x PIX thumbnail, row by row.
     middle: [u8; (MID * MID) as usize],
+    /// The whole PIX x PIX thumbnail, row by row, for images that are neither
+    /// mostly dark nor mostly light (see [`moved_copies`]).
+    thumb: Option<Box<[u8]>>,
     /// Fine detail of the middle of the GRID thumbnail: each pixel minus the
     /// mean of its 5x5 neighbourhood, clamped to the i8 range.
     detail: [i8; (DETAIL * DETAIL) as usize],
@@ -295,6 +303,7 @@ fn fingerprint_of(img: &image::DynamicImage, keep_grid: bool) -> Fingerprint {
     Fingerprint {
         hashes,
         middle,
+        thumb: even.is_none().then(|| pixels.into_raw().into_boxed_slice()),
         detail,
         dark,
         even,
@@ -1030,6 +1039,74 @@ pub fn find_duplicates(ds: &Dataset, max_dist: u32, probed: bool) -> Vec<Issue> 
         }
     }
 
+    // Copies in a later split moved, cropped or zoomed a little, which the
+    // hashes and the aligned pixel check miss.
+    let moved = moved_copies(
+        &refs,
+        &splits,
+        &leaked,
+        MIN_MOVED_GREY,
+        MIN_MOVED_DETAIL,
+        MAX_MOVED_HASH,
+    );
+    for (k, m) in moved.into_iter().enumerate() {
+        let Some((early, m)) = m else { continue };
+        leaked[k] = true;
+        let item = &ds.items[owners[k]];
+        let other = &ds.items[owners[early]];
+        let mut how = Vec::new();
+        if m.mirror {
+            how.push(String::from("mirrored"));
+        }
+        let shift = m.dx.abs().max(m.dy.abs()) / PIX as f32 * 100.0;
+        if shift >= 1.5 {
+            how.push(format!("shifted by about {shift:.0}% of its size"));
+        }
+        let zoom = (m.zoom - 1.0).abs() * 100.0;
+        if zoom >= 5.0 {
+            how.push(format!("zoomed by about {zoom:.0}%"));
+        }
+        let how = match how.len() {
+            0 => String::new(),
+            1 => format!(", {}", how[0]),
+            n => format!(", {} and {}", how[..n - 1].join(", "), how[n - 1]),
+        };
+        let what = if m.grey >= 0.98 {
+            "a copy of"
+        } else {
+            "a near-duplicate of"
+        };
+        issues.push(
+            Issue::new(
+                Rule::SplitLeakage,
+                format!(
+                    "image in split `{}` is {what} `{}` in split `{}`{how} (pixel correlation {:.2} after trying shifts and zooms)",
+                    item.split,
+                    other.image_display(),
+                    other.split,
+                    m.grey
+                ),
+            )
+            .file(item.image_display())
+            .on(owners[k])
+            .other(owners[early]),
+        );
+        if let Some((mine, theirs)) = different_classes(ds, &class_index, item, other) {
+            issues.push(
+                Issue::new(
+                    Rule::ConflictingLabels,
+                    format!(
+                        "image of {mine} is {what} `{}` of {theirs}{how}",
+                        other.image_display()
+                    ),
+                )
+                .file(item.image_display())
+                .on(owners[k])
+                .other(owners[early]),
+            );
+        }
+    }
+
     // Copies of one Roboflow source, tilted beyond what a hash survives.
     let index: HashMap<usize, usize> = owners.iter().enumerate().map(|(k, &i)| (i, k)).collect();
     let mut work = Vec::new();
@@ -1088,6 +1165,310 @@ pub fn find_duplicates(ds: &Dataset, max_dist: u32, probed: bool) -> Vec<Issue> 
         );
     }
     issues
+}
+
+/// Side of the grid of block means that picks candidate pairs for
+/// [`moved_copies`]: each block averages 4 x 4 pixels of the PIX thumbnail.
+const COARSE: u32 = 8;
+/// An image and one in an earlier split are compared for a moved copy when
+/// their COARSE x COARSE block means correlate at least this well, either as
+/// they are or with one of them cut to its middle [`COARSE_ZOOM`].
+const MIN_COARSE: f64 = 0.9;
+/// A copy with 8% cut from every side keeps the middle 84% of its source: the
+/// blocks of the whole images then fall in different places, and on
+/// african-wildlife they correlated at 0.64 to 0.97.
+const COARSE_ZOOM: f32 = 0.84;
+/// The most candidates compared for one image, the closest first.
+const MAX_MOVED_CANDIDATES: usize = 16;
+/// Side of the middle of the PIX thumbnail that is compared, in pixels.
+const MOVED_MID: u32 = 20;
+/// Shifts tried, in whole PIX pixels each way: 4 is an eighth of the image.
+const MAX_SHIFT: i32 = 4;
+/// Zooms tried.
+const ZOOMS: [f32; 7] = [0.82, 0.88, 0.94, 1.0, 1.06, 1.12, 1.18];
+/// A moved copy needs its middle to correlate at least this well with the
+/// matching window of the earlier image, at the best shift and zoom; their
+/// fine detail (each pixel minus the mean of its 3 x 3 neighbourhood) at
+/// least [`MIN_MOVED_DETAIL`]; and the difference hashes of the two windows
+/// to differ in at most [`MAX_MOVED_HASH`] bits. Trying some 640 alignments
+/// finds chance matches the aligned check never sees: on CIFAR-100, horizons
+/// over fields or sea, and cans photographed alike, passed the grey levels
+/// with fine detail correlating at 0.5 to 0.7, but the hashes of their
+/// windows, where flat sky gives random bits, stayed 11 or more bits apart.
+/// With these values, `--deep` finds 522 of the 870 CIFAR-10 and CIFAR-100
+/// test images that ciFAIR (Barz & Denzler, 2020) lists as the same shot as a
+/// training image, against 148 without this search.
+const MIN_MOVED_GREY: f64 = 0.92;
+/// See [`MIN_MOVED_GREY`].
+const MIN_MOVED_DETAIL: f64 = 0.72;
+/// See [`MIN_MOVED_GREY`].
+const MAX_MOVED_HASH: u32 = 10;
+
+/// Block sums of a PIX thumbnail, or of its middle `zoom`, less their mean,
+/// with their norm; `None` for a flat image.
+fn coarse(
+    thumb: &[u8],
+    mirror: bool,
+    zoom: f32,
+) -> Option<([i16; (COARSE * COARSE) as usize], f64)> {
+    let block = PIX / COARSE;
+    let grid = window(thumb, 0.0, 0.0, zoom, PIX);
+    let mut v = [0i32; (COARSE * COARSE) as usize];
+    for y in 0..PIX {
+        for x in 0..PIX {
+            let sx = if mirror { PIX - 1 - x } else { x };
+            v[((y / block) * COARSE + x / block) as usize] +=
+                grid[(y * PIX + sx) as usize].round() as i32;
+        }
+    }
+    let mean = v.iter().sum::<i32>() / v.len() as i32;
+    let mut out = [0i16; (COARSE * COARSE) as usize];
+    let mut norm = 0f64;
+    for (o, &x) in out.iter_mut().zip(&v) {
+        *o = (x - mean) as i16;
+        norm += f64::from(*o) * f64::from(*o);
+    }
+    // Less than one grey level of spread per pixel.
+    let flat = norm.sqrt() < f64::from(block * block) * f64::from(COARSE);
+    (!flat).then(|| (out, norm.sqrt()))
+}
+
+/// Grey level of `thumb` at (`x`, `y`) in pixel units, bilinear, the border
+/// repeated beyond the edges.
+fn sample(thumb: &[u8], x: f32, y: f32) -> f32 {
+    let last = (PIX - 1) as f32;
+    let (x, y) = ((x - 0.5).clamp(0.0, last), (y - 0.5).clamp(0.0, last));
+    let (x0, y0) = (x.floor(), y.floor());
+    let (fx, fy) = (x - x0, y - y0);
+    let (x0, y0) = (x0 as u32, y0 as u32);
+    let (x1, y1) = ((x0 + 1).min(PIX - 1), (y0 + 1).min(PIX - 1));
+    let p = |x: u32, y: u32| f32::from(thumb[(y * PIX + x) as usize]);
+    let top = p(x0, y0) * (1.0 - fx) + p(x1, y0) * fx;
+    let bottom = p(x0, y1) * (1.0 - fx) + p(x1, y1) * fx;
+    top * (1.0 - fy) + bottom * fy
+}
+
+/// The `side` x `side` window of `thumb` centred `dx`, `dy` pixels off its
+/// centre and zoomed by `zoom` (more than 1 takes in more of the image).
+fn window(thumb: &[u8], dx: f32, dy: f32, zoom: f32, side: u32) -> Vec<f32> {
+    let centre = PIX as f32 / 2.0;
+    let half = side as f32 / 2.0;
+    let mut out = Vec::with_capacity((side * side) as usize);
+    for y in 0..side {
+        for x in 0..side {
+            let u = centre + dx + (x as f32 + 0.5 - half) * zoom;
+            let v = centre + dy + (y as f32 + 0.5 - half) * zoom;
+            out.push(sample(thumb, u, v));
+        }
+    }
+    out
+}
+
+/// Each value of a `side + 2` square window minus the mean of its 3 x 3
+/// neighbourhood, for the `side` x `side` values inside the border.
+fn fine(wide: &[f32], side: u32) -> Vec<f32> {
+    let w = (side + 2) as usize;
+    let mut out = Vec::with_capacity((side * side) as usize);
+    for y in 1..=side as usize {
+        for x in 1..=side as usize {
+            let mut sum = 0.0;
+            for row in wide[(y - 1) * w..].chunks(w).take(3) {
+                sum += row[x - 1] + row[x] + row[x + 1];
+            }
+            out.push(wide[y * w + x] - sum / 9.0);
+        }
+    }
+    out
+}
+
+/// The difference hash of a MOVED_MID square window: 9 x 8 cell means, each
+/// bit set when a cell is brighter than the one to its right.
+fn window_hash(w: &[f32]) -> u64 {
+    let side = MOVED_MID as usize;
+    let mut hash = 0u64;
+    for r in 0..8 {
+        let (y0, y1) = (r * side / 8, (r + 1) * side / 8);
+        let cell = |c: usize| {
+            let (x0, x1) = (c * side / 9, (c + 1) * side / 9);
+            let sum: f32 = (y0..y1)
+                .flat_map(|y| w[y * side + x0..y * side + x1].iter())
+                .sum();
+            sum / ((x1 - x0) * (y1 - y0)) as f32
+        };
+        let cells: Vec<f32> = (0..9).map(cell).collect();
+        for c in 0..8 {
+            hash = (hash << 1) | u64::from(cells[c] > cells[c + 1]);
+        }
+    }
+    hash
+}
+
+fn correlation_f32(a: &[f32], b: &[f32]) -> f64 {
+    pair_correlation(a.iter().zip(b).map(|(&x, &y)| (f64::from(x), f64::from(y))))
+}
+
+/// How an image was moved to make a copy of another.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Moved {
+    /// The copy is mirrored.
+    mirror: bool,
+    /// Shift and zoom, in PIX pixels.
+    dx: f32,
+    dy: f32,
+    zoom: f32,
+    /// Correlation of the grey levels and of the fine detail.
+    grey: f64,
+    detail: f64,
+    /// Bits in which the difference hashes of the two windows differ.
+    hash: u32,
+}
+
+/// Where the middle of `a` sits in `b`, found by trying shifts and zooms:
+/// the best correlation of its grey levels and, there, of its fine detail
+/// and the distance of the hashes of the two windows.
+fn moved_match(
+    a_mid: &[f32],
+    a_fine: &[f32],
+    a_hash: u64,
+    b: &[u8],
+) -> (f32, f32, f32, f64, f64, u32) {
+    let mut best = (0f32, 0f32, 1f32, f64::MIN);
+    for &zoom in &ZOOMS {
+        for dy in -MAX_SHIFT..=MAX_SHIFT {
+            for dx in -MAX_SHIFT..=MAX_SHIFT {
+                let (dx, dy) = (dx as f32, dy as f32);
+                let r = correlation_f32(a_mid, &window(b, dx, dy, zoom, MOVED_MID));
+                if r > best.3 {
+                    best = (dx, dy, zoom, r);
+                }
+            }
+        }
+    }
+    let (cx, cy, cz, _) = best;
+    for &zoom in &[cz - 0.03, cz, cz + 0.03] {
+        for sy in -2..=2 {
+            for sx in -2..=2 {
+                let (dx, dy) = (cx + sx as f32 * 0.25, cy + sy as f32 * 0.25);
+                let r = correlation_f32(a_mid, &window(b, dx, dy, zoom, MOVED_MID));
+                if r > best.3 {
+                    best = (dx, dy, zoom, r);
+                }
+            }
+        }
+    }
+    let (dx, dy, zoom, grey) = best;
+    let detail = correlation_f32(
+        a_fine,
+        &fine(&window(b, dx, dy, zoom, MOVED_MID + 2), MOVED_MID),
+    );
+    let hash = (a_hash ^ window_hash(&window(b, dx, dy, zoom, MOVED_MID))).count_ones();
+    (dx, dy, zoom, grey, detail, hash)
+}
+
+/// For every image in a later split that has no copy found so far (`found`),
+/// an image in an earlier split it is a moved copy of: shifted, cropped or
+/// zoomed a little, and perhaps mirrored. Only images that are neither mostly
+/// dark nor mostly light are compared.
+fn moved_copies(
+    prints: &[&Fingerprint],
+    splits: &[&str],
+    found: &[bool],
+    min_grey: f64,
+    min_detail: f64,
+    max_hash: u32,
+) -> Vec<Option<(usize, Moved)>> {
+    let rank = |k: usize| (tier(splits[k]), k);
+    type Blocks = ([i16; (COARSE * COARSE) as usize], f64);
+    let earlier: Vec<(usize, Blocks, Option<Blocks>)> = (0..prints.len())
+        .filter_map(|k| {
+            let thumb = prints[k].thumb.as_deref()?;
+            Some((
+                k,
+                coarse(thumb, false, 1.0)?,
+                coarse(thumb, false, COARSE_ZOOM),
+            ))
+        })
+        .collect();
+    let cosine = |a: &Blocks, b: &Blocks| {
+        let dot: i32 =
+            a.0.iter()
+                .zip(&b.0)
+                .map(|(&x, &y)| i32::from(x) * i32::from(y))
+                .sum();
+        f64::from(dot) / (a.1 * b.1)
+    };
+    (0..prints.len())
+        .into_par_iter()
+        .map(|late| {
+            if found[late] || tier(splits[late]) == 0 {
+                return None;
+            }
+            let thumb = prints[late].thumb.as_deref()?;
+            let ways: Vec<(bool, Blocks, Option<Blocks>)> = [false, true]
+                .into_iter()
+                .filter_map(|m| Some((m, coarse(thumb, m, 1.0)?, coarse(thumb, m, COARSE_ZOOM))))
+                .collect();
+            let mut picks: Vec<(f64, usize, bool)> = Vec::new();
+            for (early, whole, middle) in &earlier {
+                if rank(*early) >= rank(late) || splits[*early] == splits[late] {
+                    continue;
+                }
+                for (mirror, own_whole, own_middle) in &ways {
+                    // As they are; this image a crop of the other; the other a
+                    // crop of this one.
+                    let mut r = cosine(own_whole, whole);
+                    if let Some(middle) = middle {
+                        r = r.max(cosine(own_whole, middle));
+                    }
+                    if let Some(own_middle) = own_middle {
+                        r = r.max(cosine(own_middle, whole));
+                    }
+                    if r >= MIN_COARSE {
+                        picks.push((r, *early, *mirror));
+                    }
+                }
+            }
+            picks.sort_by(|x, y| y.0.total_cmp(&x.0));
+            picks.truncate(MAX_MOVED_CANDIDATES);
+            let mut best: Option<(usize, Moved)> = None;
+            for mirror in [false, true] {
+                if !picks.iter().any(|p| p.2 == mirror) {
+                    continue;
+                }
+                let own: Vec<u8> = if mirror {
+                    (0..PIX * PIX)
+                        .map(|i| thumb[((i / PIX) * PIX + PIX - 1 - i % PIX) as usize])
+                        .collect()
+                } else {
+                    thumb.to_vec()
+                };
+                let a_mid = window(&own, 0.0, 0.0, 1.0, MOVED_MID);
+                let a_fine = fine(&window(&own, 0.0, 0.0, 1.0, MOVED_MID + 2), MOVED_MID);
+                let a_hash = window_hash(&a_mid);
+                for &(_, early, _) in picks.iter().filter(|p| p.2 == mirror) {
+                    let Some(b) = prints[early].thumb.as_deref() else {
+                        continue;
+                    };
+                    let (dx, dy, zoom, grey, detail, hash) =
+                        moved_match(&a_mid, &a_fine, a_hash, b);
+                    let fits = grey >= min_grey && detail >= min_detail && hash <= max_hash;
+                    if fits && best.is_none_or(|(_, m)| grey > m.grey) {
+                        let m = Moved {
+                            mirror,
+                            dx,
+                            dy,
+                            zoom,
+                            grey,
+                            detail,
+                            hash,
+                        };
+                        best = Some((early, m));
+                    }
+                }
+            }
+            best
+        })
+        .collect()
 }
 
 /// Train splits first, then val, then the rest: the copy in the later tier
@@ -1535,6 +1916,90 @@ mod tests {
         // Blank images are copies of each other.
         let blank = print(&GrayImage::new(50, 40));
         assert_eq!(pixel_match(&blank, &blank, Turn::Same), Some(1.0));
+    }
+
+    /// A `w` x `h` window at (`x`, `y`) of a large textured scene: smooth
+    /// waves under a grain of 4 x 4 pixel cells, both picked by `seed`.
+    fn scene(x: u32, y: u32, w: u32, h: u32, seed: u32) -> GrayImage {
+        let s = f64::from(seed);
+        GrayImage::from_fn(w, h, |px, py| {
+            let (u, v) = (f64::from(px + x), f64::from(py + y));
+            let waves = 60.0 * (u / 37.0 + s).sin() * (v / 45.0 - s).cos()
+                + 30.0 * ((u + v) / 21.0 + 2.0 * s).sin();
+            let cell = ((px + x) / 4).wrapping_mul(73_856_093)
+                ^ ((py + y) / 4).wrapping_mul(19_349_663)
+                ^ seed.wrapping_mul(83_492_791);
+            let grain = f64::from(cell.wrapping_mul(2_654_435_761) >> 27) - 16.0;
+            image::Luma([(128.0 + waves + grain).clamp(0.0, 255.0) as u8])
+        })
+    }
+
+    fn moved(prints: &[Fingerprint], splits: &[&str]) -> Vec<Option<(usize, Moved)>> {
+        let refs: Vec<&Fingerprint> = prints.iter().collect();
+        let found = vec![false; refs.len()];
+        moved_copies(
+            &refs,
+            splits,
+            &found,
+            MIN_MOVED_GREY,
+            MIN_MOVED_DETAIL,
+            MAX_MOVED_HASH,
+        )
+    }
+
+    #[test]
+    fn moved_and_zoomed_copies_in_a_later_split_are_found() {
+        use image::imageops::{FilterType, flip_horizontal, resize};
+        let source = scene(0, 0, 128, 128, 5);
+        // Moved by 5% of the image, cut to its middle 84% and enlarged back,
+        // and mirrored after moving.
+        let shifted = scene(6, 4, 128, 128, 5);
+        let zoomed = resize(&scene(10, 10, 108, 108, 5), 128, 128, FilterType::Triangle);
+        let mirrored = flip_horizontal(&scene(3, 7, 128, 128, 5));
+        let other = scene(0, 0, 128, 128, 9);
+        let prints: Vec<Fingerprint> = [&source, &shifted, &zoomed, &mirrored, &other]
+            .iter()
+            .map(|g| print(g))
+            .collect();
+        // Hashes and the aligned check miss the shifted copy.
+        assert!(pixel_match(&prints[0], &prints[1], Turn::Same).is_none());
+        let found = moved(&prints, &["train", "val", "val", "val", "val"]);
+        assert_eq!(found[0], None, "the first split is never reported");
+        for (k, mirror) in [(1, false), (2, false), (3, true)] {
+            let (early, m) = found[k].unwrap_or_else(|| panic!("copy {k} is found"));
+            assert_eq!((early, m.mirror), (0, mirror), "{k}: {m:?}");
+        }
+        let (_, z) = found[2].unwrap();
+        assert!((z.zoom - 0.84).abs() < 0.04, "{z:?}");
+        assert_eq!(found[4], None, "a different scene is not a copy");
+        // Within one split, moved copies are not looked for.
+        let found = moved(&prints[..2], &["train", "train"]);
+        assert_eq!(found, vec![None, None]);
+    }
+
+    /// Bright sky over a darker field with the horizon at 40%: sky and field
+    /// carry their own grain, picked by `seed`.
+    fn horizon(seed: u32) -> GrayImage {
+        GrayImage::from_fn(128, 128, |x, y| {
+            let cell = (x / 4).wrapping_mul(73_856_093)
+                ^ (y / 4).wrapping_mul(19_349_663)
+                ^ seed.wrapping_mul(83_492_791);
+            let grain = f64::from(cell.wrapping_mul(2_654_435_761) >> 28) - 8.0;
+            let base = if y < 51 {
+                210.0 - f64::from(y) * 0.4
+            } else {
+                90.0
+            };
+            image::Luma([(base + grain).clamp(0.0, 255.0) as u8])
+        })
+    }
+
+    #[test]
+    fn another_horizon_is_not_a_moved_copy() {
+        // The horizon makes the grey levels of any two such pictures
+        // correlate; the grain, which differs, must keep them apart.
+        let prints = [print(&horizon(1)), print(&horizon(2))];
+        assert_eq!(moved(&prints, &["train", "val"]), vec![None, None]);
     }
 
     #[test]

@@ -8,6 +8,17 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- `lint --deep` finds copies in a later split that were moved, cropped or
+  zoomed a little, and perhaps mirrored: candidates are picked by their 8 x 8
+  block means, whole or cut to the middle 84%, and confirmed on the pixels at
+  about 640 shifts and zooms. On ciFAIR's hand-checked list of the 1,177
+  CIFAR-10 and CIFAR-100 test images with a near-copy in train, it finds 559
+  (153 before), and it reports 211 that the list misses, 209 of which show
+  the same photo (#104). On the planted benchmark, it finds 68% of copies with
+  8% cut from every side (0% before) and 68% of copies tilted by 3 degrees
+  (13% before), with no false alarm.
+- [bench/cifair.py](bench/cifair.py) scores leakage on CIFAR-10 and
+  CIFAR-100 against ciFAIR.
 - [docs/classification.md](docs/classification.md): a guide to class-folder
   datasets, with a runnable example of `lint` and `stats` (#110, by
   @friedman-max; closes #107).
