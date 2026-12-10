@@ -155,6 +155,8 @@ labelint fix path/to/dataset             # show safe fixes; --write makes them
 labelint show data.yaml img_042.jpg --annotation 3 --out a.jpg   # draw one image's labels
 labelint rules                           # every rule with its severity
 labelint rules tiny-box                  # what a rule means and how to fix it
+labelint rules --output json             # the same for scripts and agents
+labelint init                            # write a starter labelint.toml
 labelint mcp                             # a server for coding agents
 ```
 
@@ -362,8 +364,10 @@ rules = ["duplicate-image"] # every rule when left out
 paths = ["images/train/frame_*", "labels/**/raw_*.txt"]   # relative to this file
 ```
 
-The text report names the settings file it used. `--config FILE` reads
-another one, and `--no-config` reads none.
+`labelint init [DIR]` writes a `labelint.toml` with every setting commented
+out at its default value and a line on what it does; it does not overwrite an
+existing file. The text report names the settings file it used.
+`--config FILE` reads another one, and `--no-config` reads none.
 
 A dataset that already has many problems can still fail CI on new ones only.
 Record what is there now, commit the file, and lint against it:
@@ -557,7 +561,9 @@ any new rule.
 - [@sumitkhond111-del](https://github.com/sumitkhond111-del): four checks that
   make labelint agree with Ultralytics' loader: UTF-8 byte order marks (#25),
   truncated JPEGs (#28), images under 10 pixels (#27), and label files that mix
-  boxes and polygons (#29).
+  boxes and polygons (#29); then `nc` that disagrees with `names` (#93), image
+  files torchvision skips (#94), `rules --output json` (#95), class balance in
+  `stats` (#96) and `labelint init` (#97).
 - [@suirindo](https://github.com/suirindo): `stats` counts label files without
   images and versions its JSON (#57).
 - [@Aadithya-kl](https://github.com/Aadithya-kl): `--diff` prints the planned

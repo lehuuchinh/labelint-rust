@@ -1192,7 +1192,7 @@ fn rules(args: RulesArgs) -> Result<ExitCode> {
 fn init(args: InitArgs) -> Result<ExitCode> {
     let path = args.dir.join(labelint::config::FILE_NAME);
     if path.exists() {
-        bail!("{} already exists", path.display());
+        bail!("{} already exists", labelint::model::display_path(&path));
     }
     std::fs::create_dir_all(&args.dir)
         .with_context(|| format!("cannot create `{}`", args.dir.display()))?;
