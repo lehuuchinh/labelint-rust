@@ -26,6 +26,11 @@ All notable changes to this project are documented here. The format follows
 - [bench/roboflow.py](bench/roboflow.py) counts `same-source-in-splits` too:
   on carparts-seg with the Roboflow names, labelint now reports all 664 leaked
   val and test images (391 in 0.10.0).
+- New rule `area-mismatch` (warning): the `area` of a COCO box differs from
+  its width x height by more than half, such as an `area` of 0 or one in
+  another unit. COCO evaluation sorts objects into small, medium and large by
+  `area`. Polygons and crowd regions, whose `area` is their own, are not
+  checked (#123, by @ducpt1409; closes #2).
 
 ### Changed
 

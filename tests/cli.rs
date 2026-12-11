@@ -296,6 +296,67 @@ fn coco_problems_are_found() {
 }
 
 #[test]
+fn coco_area_far_from_the_box_is_reported() {
+    // Every box is 30 x 40 = 1200 px. COCO evaluation sorts objects into
+    // small, medium and large by `area`, so an `area` far from the box puts
+    // the object in the wrong one.
+    let dir = TempDir::new("coco-area");
+    dir.write(
+        "annotations/instances_val.json",
+        r#"{
+  "images": [{"id": 1, "file_name": "a.png", "width": 64, "height": 64}],
+  "annotations": [
+    {"id": 1, "image_id": 1, "category_id": 1, "bbox": [10, 20, 30, 40], "area": 1200, "iscrowd": 0},
+    {"id": 2, "image_id": 1, "category_id": 1, "bbox": [10, 20, 30, 40], "area": 0, "iscrowd": 0},
+    {"id": 3, "image_id": 1, "category_id": 1, "bbox": [10, 20, 30, 40], "area": 1800, "iscrowd": 0},
+    {"id": 4, "image_id": 1, "category_id": 1, "bbox": [10, 20, 30, 40], "area": 0.29, "iscrowd": 0},
+    {"id": 5, "image_id": 1, "category_id": 1, "bbox": [10, 20, 30, 40], "area": 1200, "iscrowd": 0,
+     "segmentation": [[10, 20, 25, 20, 10, 40]]},
+    {"id": 6, "image_id": 1, "category_id": 1, "bbox": [10, 20, 30, 40], "area": 50, "iscrowd": 1,
+     "segmentation": {"counts": [1, 2], "size": [64, 64]}},
+    {"id": 7, "image_id": 1, "category_id": 1, "bbox": [10, 20, 30, 40], "iscrowd": 0},
+    {"id": 8, "image_id": 1, "category_id": 1, "bbox": [10, 20, 30, 40], "area": 0, "iscrowd": 0,
+     "segmentation": [[10, 20, 40, 20, 40, 60, 10, 60]]},
+    {"id": 9, "image_id": 1, "category_id": 1, "bbox": [10, 20, 2.07, 2.31], "area": 2.12, "iscrowd": 0,
+     "segmentation": [[10, 22.31, 10.69, 20, 11.61, 21.39, 12.07, 21.85]]}
+  ],
+  "categories": [{"id": 1, "name": "cat"}]
+}"#,
+    );
+    dir.png("images/val/a.png", 64, 64, 1);
+
+    let (_, report) = json_lint(&[s(dir.path())]);
+    let flagged: Vec<&Value> = report["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|i| i["rule"] == "area-mismatch")
+        .collect();
+    let mut annotations: Vec<u64> = flagged
+        .iter()
+        .map(|i| i["annotation"].as_u64().unwrap())
+        .collect();
+    annotations.sort_unstable();
+    // Annotations 2, 4 and 8: `area` 0, `area` as a fraction of the image,
+    // and `area` 0 on a box whose segmentation is only its corners. Not 3,
+    // which is off by exactly half; not the polygon, which this rule leaves
+    // alone even when its `area` is the box's; not the crowd region, whose
+    // `area` is its mask's; not 7,
+    // which has no `area`; and not 9, from COCO val2017 (annotation
+    // 1466150): a box 2 px wide whose four-point polygon lies within a pixel
+    // of its edges, and whose `area` is that polygon's, not 2.07 x 2.31.
+    assert_eq!(annotations, [1, 3, 7], "{flagged:#?}");
+    let first = flagged.iter().find(|i| i["annotation"] == 1).unwrap();
+    assert_eq!(first["severity"], "warning");
+    assert!(
+        first["image"].as_str().unwrap().ends_with("a.png"),
+        "{first}"
+    );
+    let msg = first["message"].as_str().unwrap();
+    assert!(msg.contains("`area` is 0") && msg.contains("1200"), "{msg}");
+}
+
+#[test]
 fn coco_without_images_asks_for_images_dir() {
     let dir = TempDir::new("coco-noimg");
     dir.write("instances_val.json", COCO_JSON);
@@ -953,7 +1014,7 @@ fn stats_and_rules_commands() {
     let (code, stdout, _) = labelint(&["rules"]);
     assert_eq!(code, 0);
     let line_count = stdout.lines().count();
-    assert_eq!(line_count, 34);
+    assert_eq!(line_count, 35);
     assert!(stdout.contains("split-leakage") && stdout.contains("wrong-class"));
 
     let (code, stdout, _) = labelint(&["rules", "--output", "json"]);

@@ -810,7 +810,7 @@ pub fn sort_issues(issues: &mut [Issue]) {
 }
 
 /// Formats a number with at most two decimals, without trailing zeros.
-fn fmt_num(v: f64) -> String {
+pub(crate) fn fmt_num(v: f64) -> String {
     let s = format!("{v:.2}");
     let s = s.trim_end_matches('0').trim_end_matches('.');
     if s == "-0" {

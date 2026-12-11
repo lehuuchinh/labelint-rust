@@ -81,6 +81,8 @@ pub enum Rule {
     TinyBox,
     /// A box is extremely thin.
     ExtremeAspectRatio,
+    /// A COCO annotation's `area` is far from its box's width x height.
+    AreaMismatch,
     /// A class is defined but never used.
     UnusedClass,
     /// Two classes share the same name (ignoring case and outer spaces).
@@ -114,7 +116,7 @@ pub enum Rule {
 
 impl Rule {
     /// All rules, in documentation order.
-    pub const ALL: [Rule; 34] = [
+    pub const ALL: [Rule; 35] = [
         Rule::ParseError,
         Rule::MixedLabelRows,
         Rule::ClassCountMismatch,
@@ -135,6 +137,7 @@ impl Rule {
         Rule::ConflictingLabels,
         Rule::TinyBox,
         Rule::ExtremeAspectRatio,
+        Rule::AreaMismatch,
         Rule::UnusedClass,
         Rule::DuplicateClassName,
         Rule::HiddenClassFolder,
@@ -174,6 +177,7 @@ impl Rule {
             Rule::ConflictingLabels => "conflicting-labels",
             Rule::TinyBox => "tiny-box",
             Rule::ExtremeAspectRatio => "extreme-aspect-ratio",
+            Rule::AreaMismatch => "area-mismatch",
             Rule::UnusedClass => "unused-class",
             Rule::DuplicateClassName => "duplicate-class-name",
             Rule::HiddenClassFolder => "hidden-class-folder",
@@ -215,6 +219,7 @@ impl Rule {
             | Rule::ConflictingLabels
             | Rule::TinyBox
             | Rule::ExtremeAspectRatio
+            | Rule::AreaMismatch
             | Rule::UnusedClass
             | Rule::DuplicateClassName
             | Rule::HiddenClassFolder
@@ -262,6 +267,9 @@ impl Rule {
             }
             Rule::TinyBox => "Box is smaller than --min-box pixels in width or height.",
             Rule::ExtremeAspectRatio => "Box aspect ratio is above --max-aspect.",
+            Rule::AreaMismatch => {
+                "COCO `area` of a box differs from its width x height by more than half."
+            }
             Rule::UnusedClass => "Class is defined but has no annotations.",
             Rule::DuplicateClassName => {
                 "Two classes share the same name (ignoring case and outer spaces)."
@@ -363,6 +371,9 @@ impl Rule {
             }
             Rule::ExtremeAspectRatio => {
                 "Check the box: very thin boxes are often a drag that went wrong. Draw it again or remove it. If such objects are expected (poles, cables), raise --max-aspect or allow the rule."
+            }
+            Rule::AreaMismatch => {
+                "COCO evaluation sorts objects into small, medium and large by `area`, so this object may be counted in the wrong one. Set `area` to the box's width x height; an exporter that writes 0 or another unit usually does it for every box."
             }
             Rule::UnusedClass => {
                 "Remove the class from the list (YOLO ids after it then shift by one), or label objects of that class."
