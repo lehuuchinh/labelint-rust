@@ -579,7 +579,10 @@ any new rule.
   truncated JPEGs (#28), images under 10 pixels (#27), and label files that mix
   boxes and polygons (#29); then `nc` that disagrees with `names` (#93), image
   files torchvision skips (#94), `rules --output json` (#95), class balance in
-  `stats` (#96) and `labelint init` (#97).
+  `stats` (#96) and `labelint init` (#97); then gaps in the class ids of
+  `data.yaml` (#115), class names given twice (#116), Roboflow copies of one
+  photo across splits (#117), two decimals for the class balance (#118) and
+  the Colab quickstart notebook (#119).
 - [@suirindo](https://github.com/suirindo): `stats` counts label files without
   images and versions its JSON (#57).
 - [@Aadithya-kl](https://github.com/Aadithya-kl): `--diff` prints the planned
@@ -592,7 +595,8 @@ any new rule.
   class with no boxes in a validation or test split, where its AP is undefined
   (#61).
 - [@friedman-max](https://github.com/friedman-max): the guide to class-folder
-  datasets, [docs/classification.md](docs/classification.md) (#110).
+  datasets, [docs/classification.md](docs/classification.md) (#110), and a
+  faster search for moved copies (#120).
 - [@viwe-monai](https://github.com/viwe-monai): EXIF orientation when probing
   image sizes (#75), and one `unused-class` issue per dataset instead of one
   per class (#76).
