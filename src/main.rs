@@ -458,6 +458,7 @@ fn lint(args: LintArgs, p: &Palette) -> Result<ExitCode> {
             .hash_distance
             .or(c.hash_distance)
             .unwrap_or(defaults.hash_distance),
+        progress: std::io::stderr().is_terminal(),
     };
     // A baseline named in the settings is relative to the settings file.
     let baseline_path = args.baseline.clone().or_else(|| {
@@ -596,6 +597,7 @@ fn fix(args: FixArgs, p: &Palette) -> Result<ExitCode> {
             .bounds_tolerance
             .or(c.bounds_tolerance)
             .unwrap_or(defaults.bounds_tolerance_px),
+        progress: std::io::stderr().is_terminal(),
         ..defaults
     };
     if args.diff && matches!(args.output, StatsOutput::Json) {
@@ -660,7 +662,7 @@ fn shown(path: &Path) -> String {
 
 fn stats(args: StatsArgs, p: &Palette) -> Result<ExitCode> {
     let mut ds = args.dataset.load()?;
-    labelint::lint::probe_sizes(&mut ds);
+    labelint::lint::probe_sizes(&mut ds, std::io::stderr().is_terminal());
     let s = labelint::stats::compute(&ds);
     let mut out = open_output(args.output_file.as_deref())?;
     if args.output == StatsOutput::Json {
@@ -899,7 +901,7 @@ fn convert(args: ConvertArgs) -> Result<ExitCode> {
             "convert writes detection datasets (YOLO, COCO), and this is a classification dataset"
         );
     }
-    labelint::lint::probe_sizes(&mut ds);
+    labelint::lint::probe_sizes(&mut ds, std::io::stderr().is_terminal());
     let opts = ConvertOptions {
         target: match args.to {
             TargetArg::Yolo => Target::Yolo,
@@ -990,7 +992,11 @@ fn split(args: SplitArgs) -> Result<ExitCode> {
     }
     let mut links = Vec::new();
     if args.group == Grouping::NearDuplicates {
-        links = labelint::phash::near_duplicate_links(&ds, args.hash_distance);
+        links = labelint::phash::near_duplicate_links(
+            &ds,
+            args.hash_distance,
+            std::io::stderr().is_terminal(),
+        );
     }
     let mut unmatched = 0;
     if let Some(pattern) = &args.group_by {

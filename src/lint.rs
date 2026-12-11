@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use rayon::prelude::*;
 
 use crate::model::{Annotation, Class, Dataset, Format, Item, Space};
+use crate::progress::Progress;
 use crate::rules::{Issue, Rule};
 
 /// Tunable thresholds and switches for [`lint`].
@@ -27,6 +28,9 @@ pub struct LintOptions {
     pub bounds_tolerance_px: f64,
     /// Maximum Hamming distance between perceptual hashes of duplicate images.
     pub hash_distance: u32,
+    /// Draw a one-line progress on stderr during the slow phases. The CLI
+    /// sets it when stderr is a terminal; the library stays quiet (#9).
+    pub progress: bool,
 }
 
 impl Default for LintOptions {
@@ -39,6 +43,7 @@ impl Default for LintOptions {
             max_aspect: 20.0,
             bounds_tolerance_px: 1.0,
             hash_distance: 4,
+            progress: false,
         }
     }
 }
@@ -49,7 +54,7 @@ impl Default for LintOptions {
 pub fn lint(ds: &mut Dataset, opts: &LintOptions) -> Vec<Issue> {
     let mut issues = ds.issues.clone();
     if opts.probe_images {
-        issues.extend(probe_sizes(ds));
+        issues.extend(probe_sizes(ds, opts.progress));
     }
     let ds: &Dataset = ds;
     let ctx = Ctx {
@@ -57,12 +62,18 @@ pub fn lint(ds: &mut Dataset, opts: &LintOptions) -> Vec<Issue> {
         index: ds.class_index(),
         opts,
     };
+    let checking = Progress::new("checking items", ds.items.len(), opts.progress);
     let per_item: Vec<Issue> = ds
         .items
         .par_iter()
         .enumerate()
-        .flat_map_iter(|(i, item)| check_item(&ctx, item).into_iter().map(move |x| x.on(i)))
+        .flat_map_iter(|(i, item)| {
+            let found = check_item(&ctx, item);
+            checking.step();
+            found.into_iter().map(move |x| x.on(i))
+        })
         .collect();
+    checking.finish();
     issues.extend(per_item);
     issues.extend(check_classes(ds));
     issues.extend(check_duplicate_class_names(ds));
@@ -73,6 +84,7 @@ pub fn lint(ds: &mut Dataset, opts: &LintOptions) -> Vec<Issue> {
             ds,
             opts.hash_distance,
             opts.probe_images,
+            opts.progress,
         ));
     } else {
         issues.extend(crate::phash::find_same_source_in_splits(ds));
@@ -82,13 +94,22 @@ pub fn lint(ds: &mut Dataset, opts: &LintOptions) -> Vec<Issue> {
 }
 
 /// Reads the header of every existing image to fill [`Item::actual_size`].
-/// Returns `corrupt-image` issues for unreadable headers.
-pub fn probe_sizes(ds: &mut Dataset) -> Vec<Issue> {
-    ds.items
+/// Returns `corrupt-image` issues for unreadable headers. `progress` draws a
+/// one-line progress on stderr.
+pub fn probe_sizes(ds: &mut Dataset, progress: bool) -> Vec<Issue> {
+    let probing = Progress::new("reading image headers", ds.items.len(), progress);
+    let issues = ds
+        .items
         .par_iter_mut()
         .enumerate()
-        .filter_map(|(i, item)| probe_one(item).map(|x| x.on(i)))
-        .collect()
+        .filter_map(|(i, item)| {
+            let found = probe_one(item);
+            probing.step();
+            found.map(|x| x.on(i))
+        })
+        .collect();
+    probing.finish();
+    issues
 }
 
 fn probe_one(item: &mut Item) -> Option<Issue> {
@@ -1237,7 +1258,7 @@ mod tests {
                 ..Item::default()
             };
             let mut ds = dataset(Format::Yolo, vec![item]);
-            probe_sizes(&mut ds);
+            probe_sizes(&mut ds, false);
             std::fs::remove_file(&path).unwrap();
             ds.items[0].actual_size
         };

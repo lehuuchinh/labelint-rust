@@ -31,6 +31,7 @@ use image::imageops::FilterType;
 use rayon::prelude::*;
 
 use crate::model::{Dataset, Item};
+use crate::progress::Progress;
 use crate::rules::{Issue, Rule};
 
 /// Computes the 64-bit difference hash of the image at `path`, as stored.
@@ -847,20 +848,25 @@ fn sources_across_splits(ds: &Dataset, items: &[usize]) -> Vec<Vec<usize>> {
 
 /// Decodes and fingerprints `items` in parallel, keeping the GRID thumbnail
 /// of those in `keep_grid`. Returns each item index with its fingerprint or
-/// decode error.
+/// decode error. `progress` draws a one-line progress on stderr.
 fn fingerprint_all(
     ds: &Dataset,
     items: &[usize],
     keep_grid: &HashSet<usize>,
+    progress: bool,
 ) -> Vec<(usize, Result<Fingerprint, String>)> {
-    items
+    let hashing = Progress::new("hashing images", items.len(), progress);
+    let results = items
         .par_iter()
         .map(|&i| {
             let found = decode(&ds.items[i].image_path)
                 .map(|img| fingerprint_of(&img, keep_grid.contains(&i)));
+            hashing.step();
             (i, found.map_err(|e| e.to_string()))
         })
-        .collect()
+        .collect();
+    hashing.finish();
+    results
 }
 
 /// Pairs of items whose images are copies, judged as [`find_duplicates`]
@@ -870,7 +876,8 @@ fn fingerprint_all(
 ///
 /// Joining these pairs transitively groups the frames of one clip, which is
 /// what a split needs: no frame of the clip may end up on the other side.
-pub fn near_duplicate_links(ds: &Dataset, max_dist: u32) -> Vec<(usize, usize)> {
+/// `progress` draws a one-line progress on stderr while hashing.
+pub fn near_duplicate_links(ds: &Dataset, max_dist: u32, progress: bool) -> Vec<(usize, usize)> {
     let mut links = Vec::new();
     let mut first: HashMap<&std::path::PathBuf, usize> = HashMap::new();
     let mut sources: HashMap<&str, usize> = HashMap::new();
@@ -896,7 +903,7 @@ pub fn near_duplicate_links(ds: &Dataset, max_dist: u32) -> Vec<(usize, usize)> 
         }
     }
     let found: Vec<(usize, Fingerprint)> =
-        fingerprint_all(ds, &distinct_images(ds), &HashSet::new())
+        fingerprint_all(ds, &distinct_images(ds), &HashSet::new(), progress)
             .into_iter()
             .filter_map(|(i, r)| r.ok().map(|f| (i, f)))
             .collect();
@@ -936,11 +943,13 @@ pub fn near_duplicate_links(ds: &Dataset, max_dist: u32) -> Vec<(usize, usize)> 
 ///
 /// When `probed` is true, images whose header could not be read were already
 /// reported, so only decode failures of readable headers are reported here.
-pub fn find_duplicates(ds: &Dataset, max_dist: u32, probed: bool) -> Vec<Issue> {
+/// `progress` draws a one-line progress on stderr while hashing and
+/// comparing images.
+pub fn find_duplicates(ds: &Dataset, max_dist: u32, probed: bool, progress: bool) -> Vec<Issue> {
     let items = distinct_images(ds);
     let groups = sources_across_splits(ds, &items);
     let keep: HashSet<usize> = groups.iter().flatten().copied().collect();
-    let results = fingerprint_all(ds, &items, &keep);
+    let results = fingerprint_all(ds, &items, &keep, progress);
     let mut issues = Vec::new();
     let mut owners = Vec::new();
     let mut prints = Vec::new();
@@ -1048,6 +1057,7 @@ pub fn find_duplicates(ds: &Dataset, max_dist: u32, probed: bool) -> Vec<Issue> 
         MIN_MOVED_GREY,
         MIN_MOVED_DETAIL,
         MAX_MOVED_HASH,
+        progress,
     );
     for (k, m) in moved.into_iter().enumerate() {
         let Some((early, m)) = m else { continue };
@@ -1446,7 +1456,9 @@ fn moved_match(
 /// For every image in a later split that has no copy found so far (`found`),
 /// an image in an earlier split it is a moved copy of: shifted, cropped or
 /// zoomed a little, and perhaps mirrored. Only images that are neither mostly
-/// dark nor mostly light are compared.
+/// dark nor mostly light are compared. This is the slowest step of `--deep`
+/// (about 9 s on CIFAR-10), so `progress` draws a one-line progress on
+/// stderr.
 fn moved_copies(
     prints: &[&Fingerprint],
     splits: &[&str],
@@ -1454,7 +1466,9 @@ fn moved_copies(
     min_grey: f64,
     min_detail: f64,
     max_hash: u32,
+    progress: bool,
 ) -> Vec<Option<(usize, Moved)>> {
+    let comparing = Progress::new("comparing images", prints.len(), progress);
     let tiers: Vec<u8> = splits.iter().map(|split| tier(split)).collect();
     let rank = |k: usize| (tiers[k], k);
     type Blocks = ([i16; (COARSE * COARSE) as usize], f64);
@@ -1480,81 +1494,87 @@ fn moved_copies(
                 .sum();
         f64::from(dot) / (a.1 * b.1)
     };
-    (0..prints.len())
+    let moved_copy = |late: usize| -> Option<(usize, Moved)> {
+        let late_rank = rank(late);
+        if found[late] || late_rank.0 == 0 {
+            return None;
+        }
+        let thumb = prints[late].thumb.as_deref()?;
+        let late_blocks = earlier.binary_search_by_key(&late, |&(k, _, _)| k).ok()?;
+        let (_, whole, middle) = &earlier[late_blocks];
+        let ways = [
+            (false, *whole, *middle),
+            (true, mirrored(whole), middle.as_ref().map(mirrored)),
+        ];
+        let mut picks: Vec<(f64, usize, bool)> = Vec::new();
+        for (early, whole, middle) in &earlier {
+            if rank(*early) >= late_rank || splits[*early] == splits[late] {
+                continue;
+            }
+            for (mirror, own_whole, own_middle) in &ways {
+                // As they are; this image a crop of the other; the other a
+                // crop of this one.
+                let mut r = cosine(own_whole, whole);
+                if let Some(middle) = middle {
+                    r = r.max(cosine(own_whole, middle));
+                }
+                if let Some(own_middle) = own_middle {
+                    r = r.max(cosine(own_middle, whole));
+                }
+                if r >= MIN_COARSE {
+                    picks.push((r, *early, *mirror));
+                }
+            }
+        }
+        picks.sort_by(|x, y| y.0.total_cmp(&x.0));
+        picks.truncate(MAX_MOVED_CANDIDATES);
+        let mut best: Option<(usize, Moved)> = None;
+        for mirror in [false, true] {
+            if !picks.iter().any(|p| p.2 == mirror) {
+                continue;
+            }
+            let own: Vec<u8> = if mirror {
+                (0..PIX * PIX)
+                    .map(|i| thumb[((i / PIX) * PIX + PIX - 1 - i % PIX) as usize])
+                    .collect()
+            } else {
+                thumb.to_vec()
+            };
+            let a_mid = window(&own, 0.0, 0.0, 1.0, MOVED_MID);
+            let a_fine = fine(&window(&own, 0.0, 0.0, 1.0, MOVED_MID + 2), MOVED_MID);
+            let a_hash = window_hash(&a_mid);
+            for &(_, early, _) in picks.iter().filter(|p| p.2 == mirror) {
+                let Some(b) = prints[early].thumb.as_deref() else {
+                    continue;
+                };
+                let (dx, dy, zoom, grey, detail, hash) = moved_match(&a_mid, &a_fine, a_hash, b);
+                let fits = grey >= min_grey && detail >= min_detail && hash <= max_hash;
+                if fits && best.is_none_or(|(_, m)| grey > m.grey) {
+                    let m = Moved {
+                        mirror,
+                        dx,
+                        dy,
+                        zoom,
+                        grey,
+                        detail,
+                        hash,
+                    };
+                    best = Some((early, m));
+                }
+            }
+        }
+        best
+    };
+    let moved = (0..prints.len())
         .into_par_iter()
         .map(|late| {
-            let late_rank = rank(late);
-            if found[late] || late_rank.0 == 0 {
-                return None;
-            }
-            let thumb = prints[late].thumb.as_deref()?;
-            let late_blocks = earlier.binary_search_by_key(&late, |&(k, _, _)| k).ok()?;
-            let (_, whole, middle) = &earlier[late_blocks];
-            let ways = [
-                (false, *whole, *middle),
-                (true, mirrored(whole), middle.as_ref().map(mirrored)),
-            ];
-            let mut picks: Vec<(f64, usize, bool)> = Vec::new();
-            for (early, whole, middle) in &earlier {
-                if rank(*early) >= late_rank || splits[*early] == splits[late] {
-                    continue;
-                }
-                for (mirror, own_whole, own_middle) in &ways {
-                    // As they are; this image a crop of the other; the other a
-                    // crop of this one.
-                    let mut r = cosine(own_whole, whole);
-                    if let Some(middle) = middle {
-                        r = r.max(cosine(own_whole, middle));
-                    }
-                    if let Some(own_middle) = own_middle {
-                        r = r.max(cosine(own_middle, whole));
-                    }
-                    if r >= MIN_COARSE {
-                        picks.push((r, *early, *mirror));
-                    }
-                }
-            }
-            picks.sort_by(|x, y| y.0.total_cmp(&x.0));
-            picks.truncate(MAX_MOVED_CANDIDATES);
-            let mut best: Option<(usize, Moved)> = None;
-            for mirror in [false, true] {
-                if !picks.iter().any(|p| p.2 == mirror) {
-                    continue;
-                }
-                let own: Vec<u8> = if mirror {
-                    (0..PIX * PIX)
-                        .map(|i| thumb[((i / PIX) * PIX + PIX - 1 - i % PIX) as usize])
-                        .collect()
-                } else {
-                    thumb.to_vec()
-                };
-                let a_mid = window(&own, 0.0, 0.0, 1.0, MOVED_MID);
-                let a_fine = fine(&window(&own, 0.0, 0.0, 1.0, MOVED_MID + 2), MOVED_MID);
-                let a_hash = window_hash(&a_mid);
-                for &(_, early, _) in picks.iter().filter(|p| p.2 == mirror) {
-                    let Some(b) = prints[early].thumb.as_deref() else {
-                        continue;
-                    };
-                    let (dx, dy, zoom, grey, detail, hash) =
-                        moved_match(&a_mid, &a_fine, a_hash, b);
-                    let fits = grey >= min_grey && detail >= min_detail && hash <= max_hash;
-                    if fits && best.is_none_or(|(_, m)| grey > m.grey) {
-                        let m = Moved {
-                            mirror,
-                            dx,
-                            dy,
-                            zoom,
-                            grey,
-                            detail,
-                            hash,
-                        };
-                        best = Some((early, m));
-                    }
-                }
-            }
-            best
+            let found = moved_copy(late);
+            comparing.step();
+            found
         })
-        .collect()
+        .collect();
+    comparing.finish();
+    moved
 }
 
 /// Train splits first, then val, then the rest: the copy in the later tier
@@ -2030,6 +2050,7 @@ mod tests {
             MIN_MOVED_GREY,
             MIN_MOVED_DETAIL,
             MAX_MOVED_HASH,
+            false,
         )
     }
 

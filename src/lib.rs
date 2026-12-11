@@ -34,6 +34,7 @@ pub mod lint;
 pub mod model;
 pub mod phash;
 pub mod predict;
+mod progress;
 pub mod report;
 pub mod rules;
 pub mod split;
