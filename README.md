@@ -505,10 +505,10 @@ recoloured or moved, and 2 do not
 ([bench/README.md](bench/README.md#copies-of-training-images-in-cifars-test-sets)).
 
 On carparts-seg, whose val and test images are cropped, turned and recoloured
-copies of training photos, it reports 59% of them, with the help of Roboflow's
-file names, and 14% from the pixels alone. `labelint split` keeps all of them
-together. Finding such copies from the pixels is the job of the planned
-image-embedding checks.
+copies of training photos, it reports all of them with the help of Roboflow's
+file names (59% in 0.10.0), and 14% from the pixels alone. `labelint split`
+keeps all of them together. Finding such copies from the pixels is the job of
+the planned image-embedding checks.
 
 ## Performance
 

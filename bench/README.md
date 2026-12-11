@@ -70,18 +70,20 @@ has a version in an earlier split is a leak, whatever was done to the pixels.
 labelint reads these names as well, so `--hide-names` links the images under
 neutral names first, leaving only the pixels.
 
-labelint 0.10.0 on Ultralytics' carparts-seg (3,156 train, 401 val, 276 test):
+labelint on Ultralytics' carparts-seg (3,156 train, 401 val, 276 test), main
+after #117:
 
 | | Leaked images | Found | Flagged without a shared source |
 | --- | ---: | ---: | ---: |
-| With the Roboflow names | 664 | 391 (59%) | 0 |
+| With the Roboflow names | 664 | 664 (100%) | 0 |
 | Pixels only (`--hide-names`) | 664 | 92 (14%) | 0 |
 
-These copies are cropped, turned, tilted and recoloured together, which
-whole-image hashes do not survive, and the search for moved copies finds only
-the lighter ones. With the names, labelint finds the copies
-whose pixels it can confirm. `labelint split` keeps all of them together, as
-it groups by name without asking the pixels.
+With the names, 391 of the 664 are reported as `split-leakage`, because their
+pixels match once moved or tilted, and the other 273 as
+`same-source-in-splits`, from the names alone (0.10.0 found the 391). These
+copies are cropped, turned, tilted and recoloured together, which whole-image
+hashes do not survive, and the search for moved copies finds only the lighter
+ones. `labelint split` keeps all of them together, as it groups by name too.
 
 ## Copies of training images in CIFAR's test sets
 

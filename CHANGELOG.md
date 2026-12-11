@@ -23,6 +23,9 @@ All notable changes to this project are documented here. The format follows
   notebook that installs `labelint` via `pip`, lints Ultralytics'
   `african-wildlife` dataset, inspects the JSON report, and renders a finding
   with `labelint show` (#119, by @sumitkhond111-del; closes #106).
+- [bench/roboflow.py](bench/roboflow.py) counts `same-source-in-splits` too:
+  on carparts-seg with the Roboflow names, labelint now reports all 664 leaked
+  val and test images (391 in 0.10.0).
 
 ### Changed
 
