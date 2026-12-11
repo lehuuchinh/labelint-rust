@@ -9,7 +9,9 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::{LoadOptions, files_with_extension, parent_dir, parent_of_dir, read_class_names};
+use crate::convert::ring_area;
 use crate::error::{Error, Result};
+use crate::lint::fmt_num;
 use crate::model::{
     Annotation, BBox, Class, Dataset, Format, Geometry, Item, Shape, Space, display_path,
 };
@@ -39,6 +41,7 @@ struct CocoAnnotation {
     image_id: CocoId,
     category_id: CocoId,
     bbox: Option<Value>,
+    area: Option<Value>,
     iscrowd: Option<Value>,
     segmentation: Option<Value>,
     keypoints: Option<Value>,
@@ -327,6 +330,17 @@ fn load_file(
             _ => false,
         };
         let shape = coco_shape(&ann, &bbox, crowd);
+        if let Some(what) = area_mismatch(&ann, &bbox, crowd) {
+            ds.issues.push(
+                Issue::new(
+                    Rule::AreaMismatch,
+                    format!("{ann_name} on `{}`: {what}", ds.items[idx].rel_name),
+                )
+                .file(disp.clone())
+                .on(idx)
+                .annotation(ds.items[idx].annotations.len()),
+            );
+        }
         let geometry = if opts.geometry {
             coco_geometry(&ann, shape, crowd).map(Box::new)
         } else {
@@ -352,8 +366,52 @@ fn load_file(
 /// dataset; that counts as a box.
 fn coco_shape(ann: &CocoAnnotation, bbox: &BBox, crowd: bool) -> Shape {
     if keypoint_triples(ann).is_some_and(|k| k.iter().any(|p| p[2] > 0.0)) {
-        return Shape::Keypoints;
+        Shape::Keypoints
+    } else if has_polygon(ann, bbox, crowd) {
+        Shape::Polygon
+    } else {
+        Shape::Box
     }
+}
+
+/// Says how far `area` is off, when it differs by more than half from what
+/// the object covers. COCO evaluation sorts objects into small, medium and
+/// large by `area`. A box covers its width x height, and a box whose
+/// segmentation is its own corners covers those corners: for a box a few
+/// pixels wide, that can be a small polygon of its own. Polygons and crowd
+/// masks have an `area` of their own and are not checked.
+fn area_mismatch(ann: &CocoAnnotation, bbox: &BBox, crowd: bool) -> Option<String> {
+    let area = ann.area.as_ref().and_then(Value::as_f64)?;
+    if crowd || has_polygon(ann, bbox, crowd) {
+        return None;
+    }
+    let corners = polygon_rings(ann, crowd);
+    let covered: f64 = if corners.is_empty() {
+        bbox.width() * bbox.height()
+    } else {
+        corners.iter().map(|r| ring_area(r)).sum()
+    };
+    if covered <= 0.0 || (area - covered).abs() <= 0.5 * covered {
+        return None;
+    }
+    let what = if corners.is_empty() {
+        format!(
+            "the box is {} x {} = {} px",
+            fmt_num(bbox.width()),
+            fmt_num(bbox.height()),
+            fmt_num(covered)
+        )
+    } else {
+        format!(
+            "its segmentation, the box's corners, covers {} px",
+            fmt_num(covered)
+        )
+    };
+    Some(format!("`area` is {}, but {what}", fmt_num(area)))
+}
+
+/// Whether `segmentation` holds a polygon other than the box's own corners.
+fn has_polygon(ann: &CocoAnnotation, bbox: &BBox, crowd: bool) -> bool {
     let rings = polygon_rings(ann, crowd);
     let near = |v: f64, a: f64, b: f64| (v - a).abs() <= 1.0 || (v - b).abs() <= 1.0;
     let box_outline = |r: &Vec<f64>| {
@@ -362,9 +420,9 @@ fn coco_shape(ann: &CocoAnnotation, bbox: &BBox, crowd: bool) -> Shape {
                 .all(|p| near(p[0], bbox.x0, bbox.x1) && near(p[1], bbox.y0, bbox.y1))
     };
     match rings.as_slice() {
-        [] => Shape::Box,
-        [only] if box_outline(only) => Shape::Box,
-        _ => Shape::Polygon,
+        [] => false,
+        [only] if box_outline(only) => false,
+        _ => true,
     }
 }
 

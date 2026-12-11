@@ -332,6 +332,7 @@ The format is detected from the path. You can force it with `--format`.
 | `conflicting-labels` | warning | Two boxes of different classes cover the same object, or copies of an image are in different classes (`--deep`). |
 | `tiny-box` | warning | Box is smaller than `--min-box` pixels (default 2) in width or height. |
 | `extreme-aspect-ratio` | warning | Box aspect ratio is above `--max-aspect` (default 20). |
+| `area-mismatch` | warning | COCO `area` of a box differs from its width x height by more than half; COCO evaluation sorts objects into small, medium and large by `area`. |
 | `unused-class` | warning | Class is defined but has no annotations. |
 | `duplicate-class-name` | warning | Two classes share the same name (ignoring case and outer spaces). |
 | `hidden-class-folder` | warning | Hidden folder in a split is a class for torchvision's ImageFolder. |
