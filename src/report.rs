@@ -1,4 +1,5 @@
-//! Rendering lint results as text, JSON or GitHub Actions annotations.
+//! Rendering lint results as text, JSON, GitHub Actions annotations or
+//! Markdown.
 
 use std::collections::BTreeMap;
 use std::io::{self, Write};
@@ -280,16 +281,7 @@ pub fn write_text(
     } else {
         format!("{:.2}s", summary.elapsed_ms as f64 / 1000.0)
     };
-    let contents = if summary.format.is_classification() {
-        format!("in {}", plural(summary.classes, "class", "classes"))
-    } else {
-        format!("and {}", plural(summary.annotations, "box", "boxes"))
-    };
-    let checked = format!(
-        "{} {contents} ({}) in {elapsed}",
-        plural(summary.images, "image", "images"),
-        summary.format,
-    );
+    let checked = format!("{} in {elapsed}", checked(summary));
     if issues.is_empty() {
         let ok = p.ok;
         writeln!(w, "{ok}No problems found{ok:#} in {checked}")?;
@@ -307,6 +299,20 @@ pub fn write_text(
         )?;
     }
     Ok(())
+}
+
+/// What a report covers: `1,200 images and 3 boxes (yolo)`.
+fn checked(summary: &Summary) -> String {
+    let contents = if summary.format.is_classification() {
+        format!("in {}", plural(summary.classes, "class", "classes"))
+    } else {
+        format!("and {}", plural(summary.annotations, "box", "boxes"))
+    };
+    format!(
+        "{} {contents} ({})",
+        plural(summary.images, "image", "images"),
+        summary.format,
+    )
 }
 
 #[derive(Serialize)]
@@ -405,6 +411,122 @@ pub fn write_github(w: &mut dyn Write, issues: &[Issue], summary: &Summary) -> i
     )
 }
 
+/// A rule's table in the Markdown report is open when it lists at most this
+/// many issues, and collapsed when it lists more.
+const MARKDOWN_OPEN_ROWS: usize = 10;
+
+/// A Markdown report for a pull-request comment: the counts, then one table
+/// per rule, errors first, each in a `<details>` block. At most
+/// `max_per_rule` issues of each rule are listed (0 = all); the rest are
+/// counted. The run time is left out, so that the comment changes only when
+/// the findings do.
+pub fn write_markdown(
+    w: &mut dyn Write,
+    issues: &[Issue],
+    summary: &Summary,
+    max_per_rule: usize,
+) -> io::Result<()> {
+    if issues.is_empty() {
+        writeln!(w, "### labelint: no problems found")?;
+    } else {
+        writeln!(
+            w,
+            "### labelint: {}, {}, {}",
+            plural(summary.errors, "error", "errors"),
+            plural(summary.warnings, "warning", "warnings"),
+            plural(summary.notes, "note", "notes"),
+        )?;
+    }
+    writeln!(w)?;
+    writeln!(w, "Checked {}.", checked(summary))?;
+    if let Some(b) = &summary.baseline {
+        writeln!(w)?;
+        writeln!(
+            w,
+            "{} hidden by the baseline {}.",
+            plural(b.hidden, "known issue", "known issues"),
+            table_text(&format!("`{}`", b.file))
+        )?;
+    }
+
+    let mut by_rule: BTreeMap<(std::cmp::Reverse<Severity>, Rule), Vec<&Issue>> = BTreeMap::new();
+    for issue in issues {
+        by_rule
+            .entry((std::cmp::Reverse(issue.severity), issue.rule))
+            .or_default()
+            .push(issue);
+    }
+    for ((sev, rule), found) in &by_rule {
+        let listed = if max_per_rule > 0 {
+            found.len().min(max_per_rule)
+        } else {
+            found.len()
+        };
+        let (one, many) = match sev.0 {
+            Severity::Error => ("error", "errors"),
+            Severity::Warning => ("warning", "warnings"),
+            Severity::Note => ("note", "notes"),
+        };
+        let open = if listed <= MARKDOWN_OPEN_ROWS {
+            " open"
+        } else {
+            ""
+        };
+        writeln!(w)?;
+        writeln!(w, "<details{open}>")?;
+        writeln!(
+            w,
+            "<summary><code>{rule}</code>: {}</summary>",
+            plural(found.len(), one, many)
+        )?;
+        writeln!(w)?;
+        writeln!(w, "| Location | Message |")?;
+        writeln!(w, "| --- | --- |")?;
+        for issue in &found[..listed] {
+            let location = match (&issue.file, issue.line) {
+                (Some(file), Some(line)) => table_text(&format!("`{file}:{line}`")),
+                (Some(file), None) => table_text(&format!("`{file}`")),
+                (None, _) => String::new(),
+            };
+            writeln!(w, "| {location} | {} |", table_text(&issue.message))?;
+        }
+        if listed < found.len() {
+            writeln!(w)?;
+            writeln!(
+                w,
+                "{} more; `--max-per-rule 0` lists them all.",
+                group_digits(found.len() - listed)
+            )?;
+        }
+        writeln!(w)?;
+        writeln!(w, "</details>")?;
+    }
+    Ok(())
+}
+
+/// `s` as the text of a Markdown table cell: on one line, with pipes escaped,
+/// and with `<`, `>` and `&` outside code spans written as entities, so that
+/// a file name cannot start an HTML tag.
+fn table_text(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut in_code = false;
+    for c in s.chars() {
+        match c {
+            '`' => {
+                in_code = !in_code;
+                out.push(c);
+            }
+            '|' => out.push_str("\\|"),
+            '\n' | '\r' => out.push(' '),
+            '<' if !in_code => out.push_str("&lt;"),
+            '>' if !in_code => out.push_str("&gt;"),
+            '&' if !in_code => out.push_str("&amp;"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
 fn escape_data(s: &str) -> String {
     s.replace('%', "%25")
         .replace('\r', "%0D")
@@ -464,6 +586,151 @@ mod tests {
         assert!(text.starts_with(
             "::error file=d%3A/a%2Cb.txt,line=3,title=labelint parse-error::100%25 bad%0Aline\n"
         ));
+    }
+
+    fn markdown(issues: &[Issue], summary: &Summary, max_per_rule: usize) -> String {
+        let mut out = Vec::new();
+        write_markdown(&mut out, issues, summary, max_per_rule).unwrap();
+        String::from_utf8(out).unwrap()
+    }
+
+    /// The cells of the table rows in `md`, split at the pipes that are not
+    /// escaped, without the header and separator rows.
+    fn rows(md: &str) -> Vec<Vec<String>> {
+        md.lines()
+            .filter(|l| {
+                l.starts_with('|') && !l.starts_with("| Location") && !l.starts_with("| ---")
+            })
+            .map(|l| {
+                let mut cells = vec![String::new()];
+                let mut chars = l.trim().trim_matches('|').chars();
+                while let Some(c) = chars.next() {
+                    match c {
+                        '\\' => {
+                            cells.last_mut().unwrap().push(c);
+                            cells.last_mut().unwrap().extend(chars.next());
+                        }
+                        '|' => cells.push(String::new()),
+                        _ => cells.last_mut().unwrap().push(c),
+                    }
+                }
+                cells.iter().map(|c| c.trim().to_string()).collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn markdown_report_has_a_summary_and_a_table_per_rule() {
+        let issues = vec![
+            Issue::new(Rule::TinyBox, "box is only 1 x 1 px").at("labels/b.txt", Some(1)),
+            Issue::new(Rule::ParseError, "bad label").at("labels/a.txt", Some(3)),
+            Issue::new(Rule::TinyBox, "box is only 1 x 2 px").at("labels/b.txt", Some(2)),
+            Issue::new(Rule::UnusedClass, "class 1 (`dog`) has no annotations"),
+        ];
+        let mut s = summary();
+        s.warnings = 3;
+        let md = markdown(&issues, &s, 0);
+        assert_eq!(
+            md.lines().next(),
+            Some("### labelint: 1 error, 3 warnings, 0 notes")
+        );
+        assert!(
+            md.contains("Checked 1,200 images and 1 box (yolo)."),
+            "{md}"
+        );
+        // One table per rule, errors first, each under a heading that names
+        // the rule, its severity and how many issues it has.
+        let parse = md.find("<summary><code>parse-error</code>: 1 error</summary>");
+        let tiny = md.find("<summary><code>tiny-box</code>: 2 warnings</summary>");
+        let unused = md.find("<summary><code>unused-class</code>: 1 warning</summary>");
+        assert!(parse < tiny && tiny < unused && parse.is_some(), "{md}");
+        assert_eq!(
+            rows(&md),
+            [
+                ["`labels/a.txt:3`", "bad label"],
+                ["`labels/b.txt:1`", "box is only 1 x 1 px"],
+                ["`labels/b.txt:2`", "box is only 1 x 2 px"],
+                ["", "class 1 (`dog`) has no annotations"],
+            ]
+        );
+        assert!(!md.contains("baseline"), "{md}");
+    }
+
+    #[test]
+    fn markdown_cells_keep_their_two_columns() {
+        let issues = vec![
+            Issue::new(Rule::ParseError, "a | b `c|d<e>` <img src=x>\nline 2")
+                .at("x|y<z>.txt", Some(1)),
+        ];
+        let md = markdown(&issues, &summary(), 0);
+        let rows = rows(&md);
+        assert_eq!(rows.len(), 1, "{md}");
+        assert_eq!(rows[0].len(), 2, "{md}");
+        assert!(rows[0][1].ends_with("line 2"), "{md}");
+        assert!(!md.contains("<img"), "{md}");
+        // A code span shows its text as it is, so only its pipe is escaped.
+        assert!(rows[0][1].contains("`c\\|d<e>`"), "{md}");
+        assert_eq!(rows[0][0], "`x\\|y<z>.txt:1`", "{md}");
+    }
+
+    #[test]
+    fn markdown_report_truncates_per_rule() {
+        let issues: Vec<Issue> = (0..5)
+            .map(|i| Issue::new(Rule::TinyBox, format!("box {i}")).at("a.txt", Some(i + 1)))
+            .collect();
+        let md = markdown(&issues, &summary(), 2);
+        assert_eq!(rows(&md).len(), 2, "{md}");
+        assert!(
+            md.contains("`a.txt:2`") && !md.contains("`a.txt:3`"),
+            "{md}"
+        );
+        assert!(md.contains("3 more"), "{md}");
+        // The heading counts every issue of the rule, not only those listed.
+        assert!(md.contains("<code>tiny-box</code>: 5 warnings"), "{md}");
+        let all = markdown(&issues, &summary(), 0);
+        assert_eq!(rows(&all).len(), 5, "{all}");
+        assert!(!all.contains("more"), "{all}");
+    }
+
+    #[test]
+    fn long_markdown_tables_are_collapsed() {
+        let tiny = |n: usize| -> Vec<Issue> {
+            (0..n)
+                .map(|i| Issue::new(Rule::TinyBox, "box").at("a.txt", Some(i + 1)))
+                .collect()
+        };
+        let ten = markdown(&tiny(10), &summary(), 0);
+        assert!(ten.contains("<details open>"), "{ten}");
+        let eleven = markdown(&tiny(11), &summary(), 0);
+        assert!(
+            eleven.contains("<details>") && !eleven.contains("<details open>"),
+            "{eleven}"
+        );
+        // What counts is the rows listed, not the issues found.
+        let listed = markdown(&tiny(11), &summary(), 10);
+        assert!(listed.contains("<details open>"), "{listed}");
+    }
+
+    #[test]
+    fn markdown_report_without_issues() {
+        let mut s = summary();
+        (s.errors, s.warnings) = (0, 0);
+        s.baseline = Some(BaselineSummary {
+            file: "labelint-baseline.json".into(),
+            hidden: 7,
+            gone: 0,
+        });
+        let md = markdown(&[], &s, 20);
+        assert_eq!(md.lines().next(), Some("### labelint: no problems found"));
+        assert!(
+            md.contains("Checked 1,200 images and 1 box (yolo)."),
+            "{md}"
+        );
+        assert!(
+            md.contains("7 known issues hidden by the baseline `labelint-baseline.json`"),
+            "{md}"
+        );
+        assert!(!md.contains("<details"), "{md}");
     }
 
     #[test]
