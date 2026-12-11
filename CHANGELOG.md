@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- `lint --deep` reuses block sums and split ranks when looking for moved
+  copies, without changing which candidates are checked.
+
 ## [0.10.0] - 2026-12-10
 
 ### Added
