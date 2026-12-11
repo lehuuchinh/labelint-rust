@@ -27,7 +27,8 @@ All notable changes to this project are documented here. The format follows
 ### Changed
 
 - `lint --deep` reuses block sums and split ranks when looking for moved
-  copies, without changing which candidates are checked.
+  copies, without changing which candidates are checked: on CIFAR-10 it takes
+  about 13 s instead of 15 s (#120, by @friedman-max).
 - `labelint stats`: format class balance ratios below `10x` with two decimals
   (dropping trailing zeros, e.g. `1.05x`, `1.96x`, `2.03x`, `2x`); ratios
   from `10x` up remain whole numbers (#118, by @sumitkhond111-del; closes
