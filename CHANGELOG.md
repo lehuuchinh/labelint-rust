@@ -10,6 +10,10 @@ All notable changes to this project are documented here. The format follows
 
 - `lint --deep` reuses block sums and split ranks when looking for moved
   copies, without changing which candidates are checked.
+- `labelint stats`: format class balance ratios below `10x` with two decimals
+  (dropping trailing zeros, e.g. `1.05x`, `1.96x`, `2.03x`, `2x`); ratios
+  from `10x` up remain whole numbers (#118, by @sumitkhond111-del; closes
+  #103).
 
 ## [0.10.0] - 2026-12-10
 

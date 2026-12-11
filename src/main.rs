@@ -861,15 +861,20 @@ fn write_class_stats(out: &mut dyn Write, s: &labelint::stats::Stats, p: &Palett
     Ok(())
 }
 
+fn format_ratio(ratio: f64) -> String {
+    if ratio >= 10.0 {
+        return format!("{ratio:.0}x");
+    }
+    let s = format!("{ratio:.2}");
+    let trimmed = s.trim_end_matches('0').trim_end_matches('.');
+    format!("{trimmed}x")
+}
+
 fn write_class_balance(out: &mut dyn Write, s: &labelint::stats::Stats) -> Result<()> {
     let Some(b) = &s.class_balance else {
         return Ok(());
     };
-    let ratio = if b.ratio >= 10.0 || b.ratio.fract() < 0.05 {
-        format!("{:.0}x", b.ratio)
-    } else {
-        format!("{:.1}x", b.ratio)
-    };
+    let ratio = format_ratio(b.ratio);
     let noun = |n: usize| if n == 1 { "image" } else { "images" };
     writeln!(
         out,
@@ -1200,4 +1205,22 @@ fn init(args: InitArgs) -> Result<ExitCode> {
         .with_context(|| format!("cannot write `{}`", path.display()))?;
     println!("Wrote {}", labelint::model::display_path(&path));
     Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_ratio;
+
+    #[test]
+    fn class_balance_ratio_formatting() {
+        assert_eq!(format_ratio(389.0 / 372.0), "1.05x");
+        assert_eq!(format_ratio(1.96), "1.96x");
+        assert_eq!(format_ratio(2.03), "2.03x");
+        assert_eq!(format_ratio(2.0), "2x");
+        assert_eq!(format_ratio(2.5), "2.5x");
+        assert_eq!(format_ratio(9.996), "10x");
+        assert_eq!(format_ratio(10.0), "10x");
+        assert_eq!(format_ratio(26.4), "26x");
+        assert_eq!(format_ratio(937.2), "937x");
+    }
 }
