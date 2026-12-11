@@ -1206,19 +1206,14 @@ const MAX_MOVED_HASH: u32 = 10;
 
 /// Block sums of a PIX thumbnail, or of its middle `zoom`, less their mean,
 /// with their norm; `None` for a flat image.
-fn coarse(
-    thumb: &[u8],
-    mirror: bool,
-    zoom: f32,
-) -> Option<([i16; (COARSE * COARSE) as usize], f64)> {
+fn coarse(thumb: &[u8], zoom: f32) -> Option<([i16; (COARSE * COARSE) as usize], f64)> {
     let block = PIX / COARSE;
     let grid = window(thumb, 0.0, 0.0, zoom, PIX);
     let mut v = [0i32; (COARSE * COARSE) as usize];
     for y in 0..PIX {
         for x in 0..PIX {
-            let sx = if mirror { PIX - 1 - x } else { x };
             v[((y / block) * COARSE + x / block) as usize] +=
-                grid[(y * PIX + sx) as usize].round() as i32;
+                grid[(y * PIX + x) as usize].round() as i32;
         }
     }
     let mean = v.iter().sum::<i32>() / v.len() as i32;
@@ -1377,18 +1372,23 @@ fn moved_copies(
     min_detail: f64,
     max_hash: u32,
 ) -> Vec<Option<(usize, Moved)>> {
-    let rank = |k: usize| (tier(splits[k]), k);
+    let tiers: Vec<u8> = splits.iter().map(|split| tier(split)).collect();
+    let rank = |k: usize| (tiers[k], k);
     type Blocks = ([i16; (COARSE * COARSE) as usize], f64);
     let earlier: Vec<(usize, Blocks, Option<Blocks>)> = (0..prints.len())
         .filter_map(|k| {
             let thumb = prints[k].thumb.as_deref()?;
-            Some((
-                k,
-                coarse(thumb, false, 1.0)?,
-                coarse(thumb, false, COARSE_ZOOM),
-            ))
+            Some((k, coarse(thumb, 1.0)?, coarse(thumb, COARSE_ZOOM)))
         })
         .collect();
+    let mirrored = |&(mut cells, norm): &Blocks| {
+        // Mirroring the thumbnail only reverses the columns of its block
+        // sums. The centering mean and exact sum of squares do not change.
+        for row in cells.as_chunks_mut::<{ COARSE as usize }>().0 {
+            row.reverse();
+        }
+        (cells, norm)
+    };
     let cosine = |a: &Blocks, b: &Blocks| {
         let dot: i32 =
             a.0.iter()
@@ -1400,17 +1400,20 @@ fn moved_copies(
     (0..prints.len())
         .into_par_iter()
         .map(|late| {
-            if found[late] || tier(splits[late]) == 0 {
+            let late_rank = rank(late);
+            if found[late] || late_rank.0 == 0 {
                 return None;
             }
             let thumb = prints[late].thumb.as_deref()?;
-            let ways: Vec<(bool, Blocks, Option<Blocks>)> = [false, true]
-                .into_iter()
-                .filter_map(|m| Some((m, coarse(thumb, m, 1.0)?, coarse(thumb, m, COARSE_ZOOM))))
-                .collect();
+            let late_blocks = earlier.binary_search_by_key(&late, |&(k, _, _)| k).ok()?;
+            let (_, whole, middle) = &earlier[late_blocks];
+            let ways = [
+                (false, *whole, *middle),
+                (true, mirrored(whole), middle.as_ref().map(mirrored)),
+            ];
             let mut picks: Vec<(f64, usize, bool)> = Vec::new();
             for (early, whole, middle) in &earlier {
-                if rank(*early) >= rank(late) || splits[*early] == splits[late] {
+                if rank(*early) >= late_rank || splits[*early] == splits[late] {
                     continue;
                 }
                 for (mirror, own_whole, own_middle) in &ways {
@@ -1975,6 +1978,26 @@ mod tests {
         // Within one split, moved copies are not looked for.
         let found = moved(&prints[..2], &["train", "train"]);
         assert_eq!(found, vec![None, None]);
+    }
+
+    #[test]
+    fn mirrored_moved_copy_keeps_the_first_tied_candidate_in_split_order() {
+        let source = scene(0, 0, 128, 128, 5);
+        let mirrored = image::imageops::flip_horizontal(&scene(3, 7, 128, 128, 5));
+        let flat = GrayImage::new(128, 128);
+        let prints = [
+            print(&mirrored),
+            print(&flat),
+            print(&source),
+            print(&source),
+        ];
+        let found = moved(
+            &prints,
+            &["images/test", "images/val", "a/train", "b/train"],
+        );
+        let (early, matched) = found[0].expect("mirrored copy is found");
+        assert_eq!((early, matched.mirror), (2, true));
+        assert_eq!(found[1..], [None, None, None]);
     }
 
     /// Bright sky over a darker field with the horizon at 40%: sky and field
