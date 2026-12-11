@@ -1910,6 +1910,44 @@ fn fix_removes_a_polygon_only_when_it_is_an_exact_copy() {
 }
 
 #[test]
+fn show_turns_a_photo_as_its_exif_orientation_says() {
+    use image::ImageEncoder;
+    // A phone photo stored sideways: 64 x 32 pixels, dark on the left and
+    // light on the right, with EXIF orientation 6 (turn 90 degrees
+    // clockwise). Viewers and trainers show it 32 x 64 with the dark half on
+    // top, and its label is drawn for that picture.
+    let dir = TempDir::new("show-exif");
+    clean_yolo(&dir);
+    let stored = image::RgbImage::from_fn(64, 32, |x, _| {
+        let v = if x < 32 { 30 } else { 220 };
+        image::Rgb([v, v, v])
+    });
+    // A little-endian TIFF header whose first IFD has one entry:
+    // orientation (0x0112), type SHORT, count 1, value 6.
+    let exif = vec![
+        b'I', b'I', 42, 0, 8, 0, 0, 0, 1, 0, 0x12, 0x01, 3, 0, 1, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0,
+    ];
+    let mut jpeg = Vec::new();
+    let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 95);
+    encoder.set_exif_metadata(exif).unwrap();
+    encoder
+        .write_image(stored.as_raw(), 64, 32, image::ExtendedColorType::Rgb8)
+        .unwrap();
+    fs::write(dir.path().join("images/train/phone.jpg"), jpeg).unwrap();
+    dir.write("labels/train/phone.txt", "0 0.5 0.25 0.8 0.4\n");
+
+    let out = dir.path().join("phone.png");
+    let (code, stdout, stderr) = labelint(&["show", s(dir.path()), "phone.jpg", "--out", s(&out)]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    let picture = image::open(&out).unwrap().to_rgb8();
+    // Enlarged four times: 32 x 64 becomes 128 x 256.
+    assert_eq!(picture.dimensions(), (128, 256));
+    // Turned clockwise, not counter-clockwise: the dark half is on top.
+    let (top, bottom) = (picture.get_pixel(64, 64)[0], picture.get_pixel(64, 192)[0]);
+    assert!(top < 80 && bottom > 170, "top {top}, bottom {bottom}");
+}
+
+#[test]
 fn show_draws_an_image_with_its_labels() {
     let dir = TempDir::new("show");
     clean_yolo(&dir);
