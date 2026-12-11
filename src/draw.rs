@@ -6,7 +6,7 @@
 //! highlighted in red, and the picture can be cropped around it.
 
 use image::imageops::{self, FilterType};
-use image::{Rgb, RgbImage};
+use image::{DynamicImage, ImageDecoder, ImageReader, Rgb, RgbImage};
 
 use crate::error::{Error, Result};
 use crate::model::{Annotation, Dataset, Item, Shape, Space, display_path};
@@ -84,6 +84,16 @@ pub fn find_item(ds: &Dataset, name: &str) -> Option<usize> {
     }
 }
 
+/// Decodes the image at `path` and turns it as its EXIF orientation tag says,
+/// the way viewers and trainers show it and its labels are drawn for it.
+fn open_upright(path: &std::path::Path) -> image::ImageResult<DynamicImage> {
+    let mut decoder = ImageReader::open(path)?.into_decoder()?;
+    let orientation = decoder.orientation()?;
+    let mut picture = DynamicImage::from_decoder(decoder)?;
+    picture.apply_orientation(orientation);
+    Ok(picture)
+}
+
 /// Draws image `index` of `ds` with its labels.
 pub fn draw(ds: &Dataset, index: usize, opts: &DrawOptions) -> Result<Drawing> {
     let item = ds
@@ -99,7 +109,7 @@ pub fn draw(ds: &Dataset, index: usize, opts: &DrawOptions) -> Result<Drawing> {
             item.annotations.len()
         )));
     }
-    let picture = image::open(&item.image_path)
+    let picture = open_upright(&item.image_path)
         .map_err(|e| Error::Invalid(format!("cannot read `{}`: {e}", item.image_display())))?
         .to_rgb8();
     let (iw, ih) = picture.dimensions();
