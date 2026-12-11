@@ -74,6 +74,8 @@ pub fn lint(ds: &mut Dataset, opts: &LintOptions) -> Vec<Issue> {
             opts.hash_distance,
             opts.probe_images,
         ));
+    } else {
+        issues.extend(crate::phash::find_same_source_in_splits(ds));
     }
     sort_issues(&mut issues);
     issues

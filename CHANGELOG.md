@@ -14,6 +14,11 @@ All notable changes to this project are documented here. The format follows
 - New rule `duplicate-class-name` (warning): reports classes that share the
   same name after trimming spaces and ignoring case (#116, by
   @sumitkhond111-del; closes #101).
+- New rule `same-source-in-splits` (warning): reports Roboflow exports of the
+  same source photo (`<source>.rf.<hash>.<ext>`) appearing in more than one
+  split, even without `--deep` or when augmentation changed the pixels; pairs
+  already confirmed as `split-leakage` by `--deep` are not reported twice
+  (#117, by @sumitkhond111-del; closes #102).
 
 ### Changed
 

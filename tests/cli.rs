@@ -953,7 +953,7 @@ fn stats_and_rules_commands() {
     let (code, stdout, _) = labelint(&["rules"]);
     assert_eq!(code, 0);
     let line_count = stdout.lines().count();
-    assert_eq!(line_count, 33);
+    assert_eq!(line_count, 34);
     assert!(stdout.contains("split-leakage") && stdout.contains("wrong-class"));
 
     let (code, stdout, _) = labelint(&["rules", "--output", "json"]);
@@ -2377,6 +2377,71 @@ fn duplicate_class_names_are_warned() {
     assert_eq!(code, 0, "{stdout}");
     let v: Value = serde_json::from_str(&stdout).unwrap();
     assert!(!rules_of(&v).contains(&"duplicate-class-name".to_string()));
+}
+
+#[test]
+fn same_source_in_splits_warns_without_deep_and_dedups_with_deep() {
+    let dir = TempDir::new("same-source");
+    dir.write("data.yaml", DATA_YAML);
+    let a_train = "a_jpg.rf.00000000000000000000000000000001.png";
+    let a_val = "a_jpg.rf.00000000000000000000000000000002.png";
+    let b_train1 = "b_jpg.rf.00000000000000000000000000000003.png";
+    let b_train2 = "b_jpg.rf.00000000000000000000000000000004.png";
+    // Different pictures under the same Roboflow source across splits.
+    dir.png(&format!("images/train/{a_train}"), 64, 48, 1);
+    dir.png(&format!("images/val/{a_val}"), 64, 48, 5);
+    // Two copies of one source inside train only: no cross-split warning.
+    dir.png(&format!("images/train/{b_train1}"), 64, 48, 2);
+    dir.png(&format!("images/train/{b_train2}"), 64, 48, 3);
+    dir.write(
+        "labels/train/a_jpg.rf.00000000000000000000000000000001.txt",
+        "0 0.5 0.5 0.2 0.2\n",
+    );
+    dir.write(
+        "labels/val/a_jpg.rf.00000000000000000000000000000002.txt",
+        "1 0.5 0.5 0.2 0.2\n",
+    );
+    dir.write(
+        "labels/train/b_jpg.rf.00000000000000000000000000000003.txt",
+        "0 0.5 0.5 0.2 0.2\n",
+    );
+    dir.write(
+        "labels/train/b_jpg.rf.00000000000000000000000000000004.txt",
+        "0 0.5 0.5 0.2 0.2\n",
+    );
+
+    // Without --deep: warns about `a_jpg`, does not warn about `b_jpg`.
+    let (code, stdout, _) = labelint(&["lint", s(dir.path()), "--output", "json"]);
+    assert_eq!(code, 0, "{stdout}");
+    let v: Value = serde_json::from_str(&stdout).unwrap();
+    let issue = find(&v, "same-source-in-splits");
+    assert_eq!(issue["severity"], "warning");
+    let msg = issue["message"].as_str().unwrap();
+    assert!(
+        msg.contains("`a_jpg` is in train (1 file) and val (1 file)"),
+        "{msg}"
+    );
+    assert!(msg.contains(a_train) && msg.contains(a_val), "{msg}");
+    assert!(!stdout.contains("b_jpg"), "{stdout}");
+
+    // With --deep, when pixels DO match (`split-leakage`), the pair is not reported twice.
+    let same_px = TempDir::new("same-source-deep");
+    same_px.write("data.yaml", DATA_YAML);
+    same_px.png(&format!("images/train/{a_train}"), 64, 48, 1);
+    same_px.png(&format!("images/val/{a_val}"), 64, 48, 1);
+    same_px.write(
+        "labels/train/a_jpg.rf.00000000000000000000000000000001.txt",
+        "0 0.5 0.5 0.2 0.2\n",
+    );
+    same_px.write(
+        "labels/val/a_jpg.rf.00000000000000000000000000000002.txt",
+        "1 0.5 0.5 0.2 0.2\n",
+    );
+    let (code, stdout, _) = labelint(&["lint", s(same_px.path()), "--deep", "--output", "json"]);
+    assert_eq!(code, 1, "{stdout}");
+    let v: Value = serde_json::from_str(&stdout).unwrap();
+    assert!(rules_of(&v).contains(&"split-leakage".to_string()));
+    assert!(!rules_of(&v).contains(&"same-source-in-splits".to_string()));
 }
 
 #[test]
