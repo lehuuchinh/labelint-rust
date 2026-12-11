@@ -35,6 +35,11 @@ All notable changes to this project are documented here. The format follows
   counts, then a table per rule with each issue's file, line and message,
   collapsed when it lists more than 10. `--max-per-rule` limits the rows
   (#124, by @duc1409-aiv; closes #3).
+- On a terminal, `lint`, `fix`, `stats`, `convert` and `split` show how far
+  they are on one line of stderr while they read image headers, hash images
+  and compare them, such as `comparing images 41,000/60,000`. The line is
+  erased when the step ends, and nothing is written when stderr is not a
+  terminal (#31, by @mir-ashiq; closes #9).
 
 ### Changed
 
@@ -45,6 +50,9 @@ All notable changes to this project are documented here. The format follows
   (dropping trailing zeros, e.g. `1.05x`, `1.96x`, `2.03x`, `2x`); ratios
   from `10x` up remain whole numbers (#118, by @sumitkhond111-del; closes
   #103).
+- Library: `LintOptions` has a `progress` field (false by default), and
+  `lint::probe_sizes`, `phash::find_duplicates` and
+  `phash::near_duplicate_links` take a `progress` argument (#31).
 
 ### Fixed
 
