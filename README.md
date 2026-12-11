@@ -152,6 +152,7 @@ labelint lint path/to/dataset            # directory, data.yaml or COCO .json
 labelint lint data.yaml --deep           # also decode images: corrupt files, duplicates, leakage
 labelint lint coco/ --output json        # machine-readable
 labelint lint data.yaml --deep -o html --output-file report.html   # review in a browser
+labelint lint data.yaml -o markdown --output-file comment.md   # a pull-request comment
 labelint stats path/to/dataset           # class balance, box sizes, image sizes
 labelint convert coco/ --to yolo --out yolo/ --copy-images
 labelint split path/to/dataset --ratios 0.8,0.1,0.1 --seed 42
@@ -432,6 +433,26 @@ the [HTML report](#review-in-a-browser):
         with:
           path: labelint.html
           archive: false
+```
+
+`--output markdown` writes the findings as a pull-request comment: the counts,
+then a table per rule with at most `--max-per-rule` rows (20 by default),
+collapsed when it lists more than 10. To post it when the job fails, give the
+job `pull-requests: write`; GitHub grants it on pull requests from branches of
+the repository, not from forks:
+
+```yaml
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      # ... the steps above, then:
+      - if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          labelint lint datasets/my-data/data.yaml --deep -o markdown --output-file labelint.md || true
+          gh pr comment ${{ github.event.pull_request.number }} --body-file labelint.md
 ```
 
 On other CI systems, download a binary as shown in [Install](#install) and run

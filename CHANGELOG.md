@@ -31,6 +31,10 @@ All notable changes to this project are documented here. The format follows
   another unit. COCO evaluation sorts objects into small, medium and large by
   `area`. Polygons and crowd regions, whose `area` is their own, are not
   checked (#123, by @ducpt1409; closes #2).
+- `lint --output markdown` writes the findings as a pull-request comment: the
+  counts, then a table per rule with each issue's file, line and message,
+  collapsed when it lists more than 10. `--max-per-rule` limits the rows
+  (#124, by @duc1409-aiv; closes #3).
 
 ### Changed
 

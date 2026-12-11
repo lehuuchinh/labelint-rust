@@ -1056,6 +1056,27 @@ fn github_output_uses_workflow_commands() {
 }
 
 #[test]
+fn markdown_output_is_a_pull_request_comment() {
+    let dir = TempDir::new("md");
+    clean_yolo(&dir);
+    dir.write("labels/train/img0.txt", "0 0.5 0.5 1.5 0.2\n");
+    let out = dir.path().join("comment.md");
+    let (code, stdout, stderr) = labelint(&[
+        "lint",
+        s(dir.path()),
+        "--output",
+        "markdown",
+        "--output-file",
+        s(&out),
+    ]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    let md = fs::read_to_string(&out).unwrap();
+    assert!(md.starts_with("### labelint: 1 error"), "{md}");
+    assert!(md.contains("<code>not-normalized</code>: 1 error"), "{md}");
+    assert!(md.contains("img0.txt:1`"), "{md}");
+}
+
+#[test]
 fn values_ultralytics_accepts_are_warnings_not_errors() {
     let dir = TempDir::new("tolerance");
     clean_yolo(&dir);

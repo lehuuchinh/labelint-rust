@@ -131,6 +131,8 @@ enum Output {
     Json,
     /// GitHub Actions annotations
     Github,
+    /// Markdown for a pull-request comment
+    Markdown,
     /// A self-contained HTML page with thumbnails, for review in a browser
     Html,
 }
@@ -151,8 +153,8 @@ struct LintArgs {
     /// Exit with status 1 on warnings too, not only on errors
     #[arg(long, short = 'D')]
     deny_warnings: bool,
-    /// Text output: show at most N issues per rule. HTML output: embed images
-    /// for at most N issues per rule (0 = all) [default: 20]
+    /// Text and Markdown output: show at most N issues per rule. HTML output:
+    /// embed images for at most N issues per rule (0 = all) [default: 20]
     #[arg(long, value_name = "N")]
     max_per_rule: Option<usize>,
     /// Do not read image headers (faster; disables pixel-based checks for YOLO)
@@ -564,6 +566,7 @@ fn lint(args: LintArgs, p: &Palette) -> Result<ExitCode> {
         }
         Output::Json => report::write_json(&mut out, &ds, &issues, &summary)?,
         Output::Github => report::write_github(&mut out, &issues, &summary)?,
+        Output::Markdown => report::write_markdown(&mut out, &issues, &summary, max_per_rule)?,
         Output::Html => {
             let html = labelint::html::HtmlOptions { max_per_rule, deep };
             labelint::html::write_html(&mut out, &ds, &issues, &summary, html)?;
