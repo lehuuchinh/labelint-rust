@@ -19,6 +19,10 @@ All notable changes to this project are documented here. The format follows
   split, even without `--deep` or when augmentation changed the pixels; pairs
   already confirmed as `split-leakage` by `--deep` are not reported twice
   (#117, by @sumitkhond111-del; closes #102).
+- [examples/quickstart.ipynb](examples/quickstart.ipynb): a Colab quickstart
+  notebook that installs `labelint` via `pip`, lints Ultralytics'
+  `african-wildlife` dataset, inspects the JSON report, and renders a finding
+  with `labelint show` (#119, by @sumitkhond111-del; closes #106).
 
 ### Changed
 

@@ -96,6 +96,8 @@ and where it was reported.
 
 ## Install
 
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/lehuuchinh/labelint-rust/blob/main/examples/quickstart.ipynb)
+
 With Python 3.8 or newer, on Linux, macOS or Windows:
 
 ```sh
