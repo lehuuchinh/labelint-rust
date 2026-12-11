@@ -83,6 +83,8 @@ pub enum Rule {
     ExtremeAspectRatio,
     /// A class is defined but never used.
     UnusedClass,
+    /// Two classes share the same name (ignoring case and outer spaces).
+    DuplicateClassName,
     /// A hidden folder inside a split is a class for torchvision's ImageFolder.
     HiddenClassFolder,
     /// A picture file in a class folder has an extension torchvision's ImageFolder skips.
@@ -110,7 +112,7 @@ pub enum Rule {
 
 impl Rule {
     /// All rules, in documentation order.
-    pub const ALL: [Rule; 32] = [
+    pub const ALL: [Rule; 33] = [
         Rule::ParseError,
         Rule::MixedLabelRows,
         Rule::ClassCountMismatch,
@@ -132,6 +134,7 @@ impl Rule {
         Rule::TinyBox,
         Rule::ExtremeAspectRatio,
         Rule::UnusedClass,
+        Rule::DuplicateClassName,
         Rule::HiddenClassFolder,
         Rule::IgnoredImageFile,
         Rule::EmptyClassFolder,
@@ -169,6 +172,7 @@ impl Rule {
             Rule::TinyBox => "tiny-box",
             Rule::ExtremeAspectRatio => "extreme-aspect-ratio",
             Rule::UnusedClass => "unused-class",
+            Rule::DuplicateClassName => "duplicate-class-name",
             Rule::HiddenClassFolder => "hidden-class-folder",
             Rule::IgnoredImageFile => "ignored-image-file",
             Rule::EmptyClassFolder => "empty-class-folder",
@@ -208,6 +212,7 @@ impl Rule {
             | Rule::TinyBox
             | Rule::ExtremeAspectRatio
             | Rule::UnusedClass
+            | Rule::DuplicateClassName
             | Rule::HiddenClassFolder
             | Rule::IgnoredImageFile
             | Rule::ClassMissingInSplit
@@ -253,6 +258,9 @@ impl Rule {
             Rule::TinyBox => "Box is smaller than --min-box pixels in width or height.",
             Rule::ExtremeAspectRatio => "Box aspect ratio is above --max-aspect.",
             Rule::UnusedClass => "Class is defined but has no annotations.",
+            Rule::DuplicateClassName => {
+                "Two classes share the same name (ignoring case and outer spaces)."
+            }
             Rule::HiddenClassFolder => {
                 "Hidden folder in a split is a class for torchvision's ImageFolder."
             }
@@ -350,6 +358,9 @@ impl Rule {
             }
             Rule::UnusedClass => {
                 "Remove the class from the list (YOLO ids after it then shift by one), or label objects of that class."
+            }
+            Rule::DuplicateClassName => {
+                "Merge the duplicate classes into one id and update the annotations to use it, or rename one of the classes if they are distinct."
             }
             Rule::HiddenClassFolder => {
                 "Delete the hidden folder or move it out of the dataset. torchvision's ImageFolder takes every subfolder of a split as a class, hidden ones included, so `.ipynb_checkpoints` becomes class 0 and shifts every real class by one."

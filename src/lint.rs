@@ -65,6 +65,7 @@ pub fn lint(ds: &mut Dataset, opts: &LintOptions) -> Vec<Issue> {
         .collect();
     issues.extend(per_item);
     issues.extend(check_classes(ds));
+    issues.extend(check_duplicate_class_names(ds));
     issues.extend(check_classes_in_splits(ds));
     issues.extend(check_repeated_images(ds));
     if opts.deep {
@@ -658,6 +659,38 @@ fn check_classes(ds: &Dataset) -> Vec<Issue> {
             list.join(", ")
         ),
     )]
+}
+
+fn check_duplicate_class_names(ds: &Dataset) -> Vec<Issue> {
+    if !ds.classes_known {
+        return Vec::new();
+    }
+    let mut by_name: BTreeMap<String, Vec<&Class>> = BTreeMap::new();
+    for c in &ds.classes {
+        by_name
+            .entry(c.name.trim().to_lowercase())
+            .or_default()
+            .push(c);
+    }
+    let mut groups: Vec<Vec<&Class>> = by_name.into_values().filter(|g| g.len() >= 2).collect();
+    groups.sort_by_key(|g| g[0].id);
+    groups
+        .into_iter()
+        .map(|group| {
+            let parts: Vec<String> = group
+                .iter()
+                .map(|c| format!("{} `{}`", c.id, c.name))
+                .collect();
+            let listed = match parts.as_slice() {
+                [first @ .., last] => format!("{} and {last}", first.join(", ")),
+                [] => unreachable!(),
+            };
+            Issue::new(
+                Rule::DuplicateClassName,
+                format!("classes {listed} have the same name; merge them or rename one"),
+            )
+        })
+        .collect()
 }
 
 /// Classes with boxes in some split but none in an evaluation split (any
