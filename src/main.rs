@@ -229,7 +229,7 @@ struct ShowArgs {
     /// to compare them (the `other_image` of a duplicate or leak)
     #[arg(long, value_name = "IMAGE")]
     other: Option<String>,
-    /// Longest side of the picture, in pixels
+    /// Longest side of the picture, or of each image with --other, in pixels
     #[arg(long, value_name = "PX", default_value_t = 1024)]
     max_size: u32,
     /// Where to write the picture (.jpg or .png)
@@ -1220,7 +1220,7 @@ fn show(args: ShowArgs) -> Result<ExitCode> {
             max_side: args.max_size,
         };
         let second = labelint::draw::draw(&ds, other, &second)?;
-        drawing = labelint::draw::side_by_side(drawing, second);
+        drawing = labelint::draw::side_by_side(drawing, second, args.max_size);
     }
     let ext = args
         .out

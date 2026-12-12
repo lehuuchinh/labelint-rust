@@ -2099,6 +2099,24 @@ fn show_draws_a_second_image_beside_the_first() {
     assert!(stdout.contains("img1.png (64x48 px"), "{stdout}");
     assert!(stdout.contains("img2.png (64x48 px"), "{stdout}");
 
+    // A wide image next to a tall one stays within --max-size.
+    dir.png("images/train/tall.png", 40, 800, 7);
+    dir.png("images/train/wide.png", 800, 40, 8);
+    let args = [
+        "show",
+        s(dir.path()),
+        "tall.png",
+        "--other",
+        "wide.png",
+        "--max-size",
+        "500",
+        "--out",
+        s(&out),
+    ];
+    assert_eq!(labelint(&args).0, 0);
+    let picture = image::open(&out).unwrap();
+    assert_eq!((picture.width(), picture.height()), (1 + 8 + 500, 25));
+
     let (code, _, stderr) = labelint(&[
         "show",
         s(dir.path()),
