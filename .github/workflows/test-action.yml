@@ -41,13 +41,26 @@ jobs:
           path: tests/fixtures/broken/data.yaml
           version: v${{ steps.clean.outputs.version }}
 
+      # summary: full writes the Markdown report of a second run to the
+      # job summary; it needs labelint 0.11.0 for --output markdown.
+      - name: A broken dataset with the full summary
+        id: broken-full
+        continue-on-error: true
+        uses: ./
+        with:
+          path: tests/fixtures/broken/data.yaml
+          version: v${{ steps.clean.outputs.version }}
+          summary: full
+
       - name: Check the results
         shell: bash
         env:
           OUTCOME: ${{ steps.broken.outcome }}
+          FULLOUTCOME: ${{ steps.broken-full.outcome }}
           VERSION: ${{ steps.clean.outputs.version }}
         run: |
           test "$OUTCOME" = failure
+          test "$FULLOUTCOME" = failure
           # labelint is on the PATH for later steps
           labelint --version | grep -Fx "labelint $VERSION"
           # annotations name the file relative to the repository, and the line

@@ -14,6 +14,13 @@ All notable changes to this project are documented here. The format follows
   for every class, so that torchvision and Ultralytics give the classes the
   same ids. After an 80/20 split of CIFAR-10, `lint --deep` finds no val image
   with a copy in train, and 424 of 12,000 with `--group none`.
+- The GitHub Action has a `summary` input: `counts` (the default) writes one
+  line with the number of errors, warnings and notes to the job summary, or
+  `full` writes the whole Markdown report (a table per rule) to
+  `$GITHUB_STEP_SUMMARY`. `full` runs labelint again with `--output
+  markdown`, so with `--deep` it takes about twice as long; labelint
+  0.10.0 does not know `--output markdown`, and then the one line is kept
+  (#131).
 
 ### Fixed
 

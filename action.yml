@@ -19,6 +19,16 @@ inputs:
   version:
     description: The labelint release to use, such as `0.3.0`, or `latest`.
     default: latest
+  summary:
+    description: >-
+      What to write to the job summary: counts (the default) writes one
+      line with the number of errors, warnings and notes, or full writes
+      the whole Markdown report (a table per rule) to $GITHUB_STEP_SUMMARY.
+      full runs labelint again with --output markdown, so with --deep it
+      takes about twice as long. GitHub refuses a summary above 1 MiB;
+      --max-per-rule limits the rows. labelint 0.10.0 does not know
+      --output markdown, and then the one line is kept.
+    default: counts
 
 outputs:
   version:
@@ -102,17 +112,56 @@ runs:
         BIN: ${{ steps.setup.outputs.dir }}/labelint-${{ steps.setup.outputs.target }}/labelint
         DATASET: ${{ inputs.path }}
         ARGS: ${{ inputs.args }}
+        SUMMARY: ${{ inputs.summary }}
+        VERSION: ${{ steps.setup.outputs.version }}
       run: |
         # no `set -u`: bash 3.2 on macOS treats an empty "${extra[@]}" as unset
         set -eo pipefail
         # split on spaces and newlines; read returns 1 at the end of input
         read -r -d '' -a extra <<< "$ARGS" || true
         log="$RUNNER_TEMP/labelint.log"
+        # `--output markdown` needs labelint 0.11.0; older versions do not
+        # know it, and the action keeps the one line in the summary.
+        version_supports_markdown() {
+          v="$1"
+          v="${v#v}"
+          major="${v%%.*}"
+          minor="${v#*.}"
+          minor="${minor%%.*}"
+          case "$major" in
+            ''|*[!0-9]*) return 1 ;;
+          esac
+          case "$minor" in
+            ''|*[!0-9]*) return 1 ;;
+          esac
+          if [ "$major" -gt 0 ]; then return 0; fi
+          [ "$minor" -ge 11 ]
+        }
         status=0
         "$BIN" lint "$DATASET" --output github "${extra[@]}" | tee "$log" || status=$?
-        # GitHub shows only the first 10 errors and 10 warnings of a step as
-        # annotations; the log has all of them, and the summary has the counts.
-        if tail -n 1 "$log" | grep -q '^labelint: '; then
-          tail -n 1 "$log" >> "$GITHUB_STEP_SUMMARY"
+        if [ "$SUMMARY" = full ] && version_supports_markdown "$VERSION"; then
+          # The full report replaces the counts line; it needs a second
+          # run, one per output format.
+          md=(--output markdown)
+          max_set=false
+          for a in "${extra[@]}"; do
+            case "$a" in
+              --max-per-rule|--max-per-rule=*) max_set=true ;;
+            esac
+          done
+          # GitHub refuses a summary above 1 MiB; --max-per-rule limits
+          # the rows (20 by default).
+          if [ "$max_set" = false ]; then
+            md+=(--max-per-rule 20)
+          fi
+          # the exit code of the step is the one of the first run
+          "$BIN" lint "$DATASET" "${md[@]}" "${extra[@]}" > "$GITHUB_STEP_SUMMARY" || true
+        else
+          # GitHub shows only the first 10 errors and 10 warnings of a step
+          # as annotations; the log has all of them, and the summary has
+          # the counts.
+          if tail -n 1 "$log" | grep -q '^labelint: '; then
+            tail -n 1 "$log" >> "$GITHUB_STEP_SUMMARY"
+          fi
         fi
         exit "$status"
