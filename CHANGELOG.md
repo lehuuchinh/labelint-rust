@@ -6,6 +6,13 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- `labelint split` keeps copies that were moved, cropped or zoomed a little on
+  one side, as `lint --deep` has reported them as leaks since 0.10.0. On
+  tiger-pose, whose images are frames of one video, 42 of the 52 val and test
+  images had such a copy in an earlier split; now none has.
+
 ## [0.11.0] - 2026-12-12
 
 ### Added
