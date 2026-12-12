@@ -86,7 +86,9 @@ struct LintParams {
     #[serde(default)]
     deep: bool,
     /// A model's predictions to compare with the labels: a directory of YOLO
-    /// .txt files with a confidence column, or a COCO results .json file.
+    /// .txt files with a confidence column, or a COCO results .json file. For a
+    /// classification dataset: a .csv file with an `image` column and the
+    /// probability of each class in a column named after it.
     predictions: Option<String>,
     /// Rules to leave out, such as `missing-label`.
     #[serde(default)]

@@ -18,11 +18,17 @@ All notable changes to this project are documented here. The format follows
   for every class, so that torchvision and Ultralytics give the classes the
   same ids. After an 80/20 split of CIFAR-10, `lint --deep` finds no val image
   with a copy in train, and 424 of 12,000 with `--group none`.
+- `lint --predictions` works on classification datasets: give it a CSV file
+  with the probability of each class, or the files of Ultralytics
+  `yolo classify predict save_txt=True`, and it reports images that are
+  probably in the wrong class folder (`wrong-class`).
 - The HTML report can be reviewed with the keyboard: each picture is a button
   that Tab reaches and Enter or Space opens, the left and right arrow keys (or
-  the Previous and Next buttons) step through the issues of the current filter,
-  and closing the enlarged picture puts the focus back on the one that was
-  opened (#129).
+  the Previous and Next buttons) step through the pictures of the current
+  filter, and closing the enlarged picture puts the focus back on the one that
+  was opened (#146, by @flaviomartil; closes #129).
+- The HTML report has a "Copy file list" button, which copies the files of all
+  issues that match the filters (#145, by @flaviomartil; closes #130).
 
 ### Fixed
 

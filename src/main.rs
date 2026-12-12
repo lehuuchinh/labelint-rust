@@ -177,7 +177,9 @@ struct LintArgs {
     #[arg(long, value_name = "BITS")]
     hash_distance: Option<u32>,
     /// Compare the labels with a model's predictions: a directory of YOLO .txt
-    /// files (`save_txt` + `save_conf`) or a COCO results .json file
+    /// files (`save_txt` + `save_conf`) or a COCO results .json file; for class
+    /// folders, a .csv file with the probability of each class, or the .txt
+    /// files of `yolo classify predict save_txt=True`
     #[arg(long, value_name = "PATH")]
     predictions: Option<PathBuf>,
     /// Ignore predictions below this confidence (--predictions) [default: 0.5]
@@ -492,13 +494,16 @@ fn lint(args: LintArgs, p: &Palette) -> Result<ExitCode> {
     }
     let mut issues = labelint::lint(&mut ds, &opts);
     if let Some(path) = &args.predictions {
+        let context = || format!("cannot load predictions `{}`", path.display());
         if ds.format.is_classification() {
-            bail!("--predictions takes detections, and this is a classification dataset");
+            let scores = labelint::classify::load(path, &ds).with_context(context)?;
+            issues.extend(scores.issues.iter().cloned());
+            issues.extend(labelint::classify::check(&ds, &scores, pred_conf));
+        } else {
+            let preds = labelint::predict::load(path, &ds).with_context(context)?;
+            issues.extend(preds.issues.iter().cloned());
+            issues.extend(labelint::predict::check(&ds, &preds, pred_conf));
         }
-        let preds = labelint::predict::load(path, &ds)
-            .with_context(|| format!("cannot load predictions `{}`", path.display()))?;
-        issues.extend(preds.issues.iter().cloned());
-        issues.extend(labelint::predict::check(&ds, &preds, pred_conf));
         labelint::lint::sort_issues(&mut issues);
     }
     issues.retain(|i| !allowed.contains(&i.rule));
