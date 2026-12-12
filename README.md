@@ -160,6 +160,7 @@ labelint convert coco/ --to yolo --out yolo/ --copy-images
 labelint split path/to/dataset --ratios 0.8,0.1,0.1 --seed 42
 labelint fix path/to/dataset             # show safe fixes; --write makes them
 labelint show data.yaml img_042.jpg --annotation 3 --out a.jpg   # draw one image's labels
+labelint show data.yaml a.jpg --other b.jpg --out pair.jpg        # compare a duplicate pair
 labelint rules                           # every rule with its severity
 labelint rules tiny-box                  # what a rule means and how to fix it
 labelint rules --output json             # the same for scripts and agents
@@ -653,6 +654,8 @@ any new rule.
   to post on a pull request (#124).
 - [@flaviomartil](https://github.com/flaviomartil): the audit of tiger-pose
   (#125).
+- [@jay23606](https://github.com/jay23606): `show --other` draws a duplicate or
+  leaked pair side by side (#142).
 
 ## License
 
