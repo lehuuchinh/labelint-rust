@@ -15,8 +15,11 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use rayon::prelude::*;
+
 use crate::error::{Error, Result};
-use crate::model::Dataset;
+use crate::model::{Dataset, Item, display_path};
+use crate::progress::Progress;
 
 /// A small deterministic PRNG (SplitMix64), so splits are reproducible.
 struct SplitMix64(u64);
@@ -74,6 +77,16 @@ pub fn parse_ratios(spec: &str) -> std::result::Result<Vec<(String, f64)>, Strin
     Ok(out)
 }
 
+/// The classes of an image, each once: those of its objects, or of the whole
+/// image in a classification dataset.
+pub fn classes_of(item: &Item) -> Vec<i64> {
+    let objects = item.annotations.iter().map(|a| a.class_id);
+    let mut ids: Vec<i64> = objects.chain(item.labels.iter().copied()).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    ids
+}
+
 /// Assigns every existing image of `ds` to a split, image by image. Returns,
 /// per split name, the indices into `ds.items`. The same file is assigned only
 /// once.
@@ -124,11 +137,7 @@ pub fn grouped_split(
         .map(|members| {
             let mut c = BTreeMap::new();
             for &i in members {
-                let mut ids: Vec<i64> =
-                    ds.items[i].annotations.iter().map(|a| a.class_id).collect();
-                ids.sort_unstable();
-                ids.dedup();
-                for id in ids {
+                for id in classes_of(&ds.items[i]) {
                     *c.entry(id).or_insert(0) += 1;
                 }
             }
@@ -293,7 +302,7 @@ pub fn write_lists(
         if path.exists() && !force {
             return Err(Error::Invalid(format!(
                 "`{}` already exists; use --force to overwrite",
-                crate::model::display_path(&path)
+                display_path(&path)
             )));
         }
     }
@@ -316,10 +325,126 @@ pub fn write_lists(
     Ok(written)
 }
 
+/// Checks that [`write_class_folders`] can write `ds` to `out`: a directory
+/// that is empty or does not exist yet, outside the dataset, where the new
+/// folders would be read as classes of the old one. Two classes whose names
+/// differ only in case are refused, as Windows and macOS would mix their
+/// images in one folder.
+pub fn check_class_folders(ds: &Dataset, out: &Path) -> Result<()> {
+    let mut names: HashMap<String, &str> = HashMap::new();
+    for class in &ds.classes {
+        if let Some(other) = names.insert(class.name.to_lowercase(), &class.name) {
+            return Err(Error::Invalid(format!(
+                "the class folders `{other}` and `{}` differ only in case, so Windows and macOS would mix them in one folder; rename one first",
+                class.name
+            )));
+        }
+    }
+    if out.exists() {
+        let mut entries = fs::read_dir(out).map_err(|e| Error::io(out, e))?;
+        if entries.next().is_some() {
+            return Err(Error::Invalid(format!(
+                "`{}` is not empty; give a new directory, so that no old image stays in a split",
+                display_path(out)
+            )));
+        }
+    }
+    // `out` may not exist yet: resolve the closest folder above it that does.
+    let abs = std::path::absolute(out).map_err(|e| Error::io(out, e))?;
+    let above = abs.ancestors().find_map(|dir| fs::canonicalize(dir).ok());
+    let inside = match (above, fs::canonicalize(&ds.root)) {
+        (Some(above), Ok(root)) => above.starts_with(root),
+        _ => false,
+    };
+    if inside {
+        return Err(Error::Invalid(format!(
+            "`{}` is inside the dataset, where its folders would be read as classes; give a directory outside `{}`",
+            display_path(out),
+            display_path(&ds.root)
+        )));
+    }
+    Ok(())
+}
+
+/// Writes a classification dataset split by `plan` as class folders,
+/// `<out>/<split>/<class>/<image>`, by copying the images. Returns the split
+/// directories.
+///
+/// Every split gets a folder for every class that has images, even when it
+/// holds none of them: torchvision and Ultralytics number the classes of each
+/// split from its sorted folder names, so a missing folder would shift the
+/// ids. Two images that had the same name in different splits get different
+/// names. `progress` draws a one-line progress on stderr.
+pub fn write_class_folders(
+    ds: &Dataset,
+    plan: &[(String, Vec<usize>)],
+    out: &Path,
+    progress: bool,
+) -> Result<Vec<PathBuf>> {
+    check_class_folders(ds, out)?;
+    let used: HashSet<i64> = plan
+        .iter()
+        .flat_map(|(_, items)| items)
+        .flat_map(|&i| ds.items[i].labels.iter().copied())
+        .collect();
+    let mut dirs = Vec::new();
+    let mut copies: Vec<(&Path, PathBuf)> = Vec::new();
+    for (name, items) in plan {
+        let dir = out.join(name);
+        for class in ds.classes.iter().filter(|c| used.contains(&c.id)) {
+            let class_dir = dir.join(&class.name);
+            fs::create_dir_all(&class_dir).map_err(|e| Error::io(&class_dir, e))?;
+        }
+        let mut taken = HashSet::new();
+        for &i in items {
+            let item = &ds.items[i];
+            copies.push((&item.image_path, dir.join(free_name(item, &mut taken))));
+        }
+        dirs.push(dir);
+    }
+    let copying = Progress::new("copying images", copies.len(), progress);
+    let copied = copies.par_iter().try_for_each(|(from, to)| {
+        if let Some(parent) = to.parent() {
+            fs::create_dir_all(parent).map_err(|e| Error::io(parent, e))?;
+        }
+        fs::copy(from, to).map_err(|e| Error::io(*from, e))?;
+        copying.step();
+        Ok(())
+    });
+    copying.finish();
+    copied.map(|()| dirs)
+}
+
+/// The path of `item` below its new split: the one below its old split, unless
+/// an image of another split has `taken` it (compared without case, as
+/// Windows and macOS do). Then the old split goes in front of the file name,
+/// and a number after it if that is taken too.
+fn free_name(item: &Item, taken: &mut HashSet<String>) -> String {
+    let name = &item.rel_name;
+    if taken.insert(name.to_lowercase()) {
+        return name.clone();
+    }
+    let (folder, file) = name.rsplit_once('/').unwrap_or(("", name));
+    let (stem, ext) = file.rsplit_once('.').unwrap_or((file, ""));
+    let mut n = 1;
+    loop {
+        let number = if n == 1 {
+            String::new()
+        } else {
+            format!("_{n}")
+        };
+        let free = format!("{folder}/{}_{stem}{number}.{ext}", item.split);
+        if taken.insert(free.to_lowercase()) {
+            return free;
+        }
+        n += 1;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Annotation, BBox, Format, Item, Space};
+    use crate::model::{Annotation, BBox, Format, Space};
 
     fn item(i: usize, classes: &[i64]) -> Item {
         Item {

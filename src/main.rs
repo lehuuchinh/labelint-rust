@@ -321,7 +321,9 @@ struct SplitArgs {
     /// Random seed
     #[arg(long, default_value_t = 0)]
     seed: u64,
-    /// Where to write the lists (default: the dataset directory)
+    /// Where to write the lists (default: the dataset directory). Required for
+    /// class folders: a new directory that gets a copy of every image, in
+    /// `<split>/<class>/`
     #[arg(long, value_name = "DIR")]
     out: Option<PathBuf>,
     /// Overwrite existing list files
@@ -984,11 +986,36 @@ fn split(args: SplitArgs) -> Result<ExitCode> {
     if args.hash_distance > 64 {
         bail!("--hash-distance must be between 0 and 64");
     }
-    let ds = args.dataset.load()?;
-    if ds.format.is_classification() {
-        bail!(
-            "split writes Ultralytics image lists, which the classify task does not read: it takes one folder per split"
-        );
+    let mut ds = args.dataset.load()?;
+    // Class folders are copied, as neither torchvision nor the classify task
+    // of Ultralytics reads image lists. Check the target before hashing.
+    let class_folders = ds.format.is_classification();
+    if class_folders {
+        let Some(dir) = &args.out else {
+            bail!(
+                "split copies a dataset of class folders into a new one; say where with --out DIR"
+            );
+        };
+        labelint::split::check_class_folders(&ds, dir)?;
+        let all = ds.items.len();
+        ds.items.retain(|item| !item.labels.is_empty());
+        // Pictures such as `.gif`, which neither labelint nor torchvision reads.
+        let unread = |i: &&labelint::Issue| {
+            let file = i.file.as_deref().unwrap_or_default();
+            i.rule == Rule::IgnoredImageFile && !labelint::model::is_image(Path::new(file))
+        };
+        for (n, why) in [
+            (all - ds.items.len(), "outside the class folders"),
+            (
+                ds.issues.iter().filter(unread).count(),
+                "of a type torchvision does not load",
+            ),
+        ] {
+            if n > 0 {
+                let s = if n == 1 { "" } else { "s" };
+                eprintln!("note: leaving out {} image{s} {why}", group_digits(n));
+            }
+        }
     }
     let mut links = Vec::new();
     if args.group == Grouping::NearDuplicates {
@@ -1024,7 +1051,11 @@ fn split(args: SplitArgs) -> Result<ExitCode> {
         Some(dir) => dir.clone(),
         None => ds.root.clone(),
     };
-    let files = labelint::split::write_lists(&ds, &plan, &out_dir, args.force)?;
+    let files = if class_folders {
+        labelint::split::write_class_folders(&ds, &plan, &out_dir, std::io::stderr().is_terminal())?
+    } else {
+        labelint::split::write_lists(&ds, &plan, &out_dir, args.force)?
+    };
 
     let mut out = std::io::stdout().lock();
     if args.group == Grouping::NearDuplicates || args.group_by.is_some() {
@@ -1059,18 +1090,18 @@ fn split(args: SplitArgs) -> Result<ExitCode> {
         }
     }
     for ((name, items), file) in plan.iter().zip(&files) {
-        let boxes: usize = items.iter().map(|&i| ds.items[i].annotations.len()).sum();
-        let mut classes: Vec<i64> = items
+        let classes: HashSet<i64> = items
             .iter()
-            .flat_map(|&i| ds.items[i].annotations.iter().map(|a| a.class_id))
+            .flat_map(|&i| labelint::split::classes_of(&ds.items[i]))
             .collect();
-        classes.sort_unstable();
-        classes.dedup();
+        write!(out, "{name:<8} {:>9} images ", group_digits(items.len()))?;
+        if !class_folders {
+            let boxes: usize = items.iter().map(|&i| ds.items[i].annotations.len()).sum();
+            write!(out, "{:>10} boxes ", group_digits(boxes))?;
+        }
         writeln!(
             out,
-            "{name:<8} {:>9} images {:>10} boxes {:>5} classes  -> {}",
-            group_digits(items.len()),
-            group_digits(boxes),
+            "{:>5} classes  -> {}",
             classes.len(),
             labelint::model::display_path(file)
         )?;
@@ -1099,6 +1130,16 @@ fn split(args: SplitArgs) -> Result<ExitCode> {
             )?;
         }
     }
+    if class_folders {
+        write_missing_classes(&mut out, &ds, &plan)?;
+        let dir = std::path::absolute(&out_dir)?;
+        let dir = dir.to_string_lossy().replace('\\', "/");
+        writeln!(
+            out,
+            "\nThe images were copied; the old dataset is unchanged. Train on `{dir}`"
+        )?;
+        return Ok(ExitCode::SUCCESS);
+    }
     writeln!(out, "\nAdd to your data.yaml:")?;
     for (name, _) in &plan {
         let file = std::path::absolute(out_dir.join(format!("{name}.txt")))?;
@@ -1109,6 +1150,43 @@ fn split(args: SplitArgs) -> Result<ExitCode> {
         )?;
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// Names the classes that a new split of class folders has no image of.
+fn write_missing_classes(
+    out: &mut impl Write,
+    ds: &Dataset,
+    plan: &[(String, Vec<usize>)],
+) -> std::io::Result<()> {
+    let mut images: HashMap<i64, usize> = HashMap::new();
+    for id in ds.items.iter().flat_map(|item| &item.labels) {
+        *images.entry(*id).or_insert(0) += 1;
+    }
+    for (name, items) in plan {
+        let here: HashSet<i64> = items
+            .iter()
+            .flat_map(|&i| ds.items[i].labels.iter().copied())
+            .collect();
+        let missing: Vec<String> = ds
+            .classes
+            .iter()
+            .filter(|c| !here.contains(&c.id))
+            .filter_map(|c| Some(format!("`{}` ({} in all)", c.name, images.get(&c.id)?)))
+            .collect();
+        if missing.is_empty() {
+            continue;
+        }
+        let more = match missing.len() {
+            0..=5 => String::new(),
+            n => format!(" and {} more", n - 5),
+        };
+        writeln!(
+            out,
+            "  note: `{name}` has no image of {}{more}; an empty class folder keeps the class ids the same in every split (torchvision needs `allow_empty=True` to load it)",
+            missing[..missing.len().min(5)].join(", ")
+        )?;
+    }
+    Ok(())
 }
 
 fn show(args: ShowArgs) -> Result<ExitCode> {
