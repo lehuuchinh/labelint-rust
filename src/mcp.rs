@@ -146,7 +146,9 @@ struct SplitParams {
     /// Also keep together images whose paths give the same match of this
     /// regex (its first group, if any), such as a video or patient id.
     group_by: Option<String>,
-    /// Where to write the lists. Default: the dataset directory.
+    /// Where to write the lists. Default: the dataset directory. Required for
+    /// a classification dataset of class folders: a new directory outside the
+    /// dataset, which gets a copy of every image in `<split>/<class>/`.
     out: Option<String>,
 }
 
@@ -314,7 +316,7 @@ impl Labelint {
 
     /// Writes a split.
     #[tool(
-        description = "Write a new stratified train/val/test split as Ultralytics image lists (train.txt, val.txt, ...), keeping near-identical images and frames of one scene in the same split, so that validation holds no copy of a training image. Hashes every image first. Refuses to overwrite existing lists. Returns the sizes of the splits and the lines to put in data.yaml.",
+        description = "Write a new stratified train/val/test split as Ultralytics image lists (train.txt, val.txt, ...), keeping near-identical images and frames of one scene in the same split, so that validation holds no copy of a training image. A classification dataset of class folders is copied into the new directory `out` as `<split>/<class>/<image>` instead. Hashes every image first. Never overwrites a list or an image. Returns the sizes of the splits and the lines to put in data.yaml.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,

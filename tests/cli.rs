@@ -2608,6 +2608,88 @@ fn scene_png(dir: &TempDir, rel: &str, x: u32, y: u32) {
 }
 
 #[test]
+fn split_copies_class_folders() {
+    let dir = TempDir::new("split-classes");
+    // Ten cats and ten dogs, each saved twice; the same file names in both
+    // splits; one fox; and an image that has no class.
+    for i in 0..10u32 {
+        for copy in 0..2 {
+            let rel = |class| {
+                format!(
+                    "ds/{}/{class}/{}_{copy}.png",
+                    ["train", "val"][i as usize % 2],
+                    i / 2
+                )
+            };
+            scene_png(&dir, &rel("cat"), 1000 * i, 0);
+            scene_png(&dir, &rel("dog"), 1000 * i, 5000);
+        }
+    }
+    scene_png(&dir, "ds/train/fox/0.png", 0, 9000);
+    scene_png(&dir, "ds/train/unfiled.png", 1000, 9000);
+    dir.write("ds/train/cat/clip.gif", "GIF89a");
+    let (ds, out) = (dir.path().join("ds"), dir.path().join("new/split"));
+
+    let (code, _, stderr) = labelint(&["split", s(&ds)]);
+    assert_eq!(code, 2);
+    assert!(stderr.contains("say where with --out DIR"), "{stderr}");
+    let (code, _, stderr) = labelint(&["split", s(&ds), "--out", s(&ds.join("new"))]);
+    assert_eq!(code, 2);
+    assert!(stderr.contains("is inside the dataset"), "{stderr}");
+    assert!(!ds.join("new").exists());
+
+    let args = ["split", s(&ds), "--ratios", "0.5,0.5", "--out", s(&out)];
+    let (code, stdout, stderr) = labelint(&args);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    for note in [
+        "leaving out 1 image outside the class folders",
+        "leaving out 1 image of a type torchvision does not load",
+    ] {
+        assert!(stderr.contains(note), "{stderr}");
+    }
+    assert!(
+        stdout.contains("Kept 40 images together in 20 groups (largest: 2 images)")
+            && stdout.contains("has no image of `fox` (1 in all)"),
+        "{stdout}"
+    );
+    // Every image is there once, and both splits have all three classes.
+    let files = |rel: &str| fs::read_dir(out.join(rel)).unwrap().count();
+    for class in ["cat", "dog"] {
+        assert_eq!(files(&format!("train/{class}")), 10, "{class}");
+        assert_eq!(files(&format!("val/{class}")), 10, "{class}");
+    }
+    assert_eq!(files("train/fox") + files("val/fox"), 1);
+    assert!(ds.join("val/dog/4_1.png").exists(), "the source is kept");
+    // Nothing leaks: both copies of an image are in one split.
+    let (_, report) = json_lint(&[s(&out), "--deep", "--allow", "duplicate-image"]);
+    assert_eq!(rules_of(&report), ["empty-class-folder"], "{report:#}");
+
+    let (code, _, stderr) = labelint(&args);
+    assert_eq!(code, 2);
+    assert!(stderr.contains("is not empty"), "{stderr}");
+}
+
+#[test]
+fn split_refuses_classes_that_differ_only_in_case() {
+    let dir = TempDir::new("split-case");
+    for (i, rel) in ["train/fox/a", "train/cat/b", "val/Fox/c", "val/cat/d"]
+        .iter()
+        .enumerate()
+    {
+        dir.png(&format!("ds/{rel}.png"), 64, 48, i as u32 + 1);
+    }
+    let out = dir.path().join("out");
+    let ds = dir.path().join("ds");
+    let (code, _, stderr) = labelint(&["split", s(&ds), "--out", s(&out)]);
+    assert_eq!(code, 2);
+    assert!(
+        stderr.contains("class folders `Fox` and `fox` differ only in case"),
+        "{stderr}"
+    );
+    assert!(!out.exists());
+}
+
+#[test]
 fn split_keeps_moved_copies_together() {
     // Six scenes, each with a copy moved 6 pixels right and 4 down.
     let dir = TempDir::new("split-moved");

@@ -306,7 +306,7 @@ The format is detected from the path. You can force it with `--format`.
 | **YOLO** (Ultralytics, Darknet, Roboflow export) | `data.yaml` with `train`/`val`/`test` as directories, `.txt` image lists or lists of either. Label paths follow the Ultralytics rule (`.../images/...` becomes `.../labels/...`). Works without `data.yaml` too: `images/` + `labels/`, optional `classes.txt`. Boxes, segmentation polygons and pose keypoints (`kpt_shape`) are supported. |
 | **COCO** | `instances_*.json` files, or a directory with `annotations/*.json`, or Roboflow's `<split>/_annotations.coco.json`. The image directory is found automatically or given with `--images`. |
 | **Pascal VOC** | `Annotations/*.xml` + `JPEGImages/`, splits from `ImageSets/Main/{train,val,test}.txt`, classes from the XML files or from `--classes`. |
-| **[Class folders](docs/classification.md)** (classification: torchvision `ImageFolder`, Ultralytics classify) | `<split>/<class>/<image>` with splits `train`, `val`, `valid`, `validation` and `test`, or `<class>/<image>` without splits. Each class folder is read with its subfolders, and class ids follow the sorted folder names. An image outside a class folder is reported as `missing-label`. `stats` counts the images of each class in each split. `convert`, `split`, `fix` and `--predictions` work on detection datasets only. |
+| **[Class folders](docs/classification.md)** (classification: torchvision `ImageFolder`, Ultralytics classify) | `<split>/<class>/<image>` with splits `train`, `val`, `valid`, `validation` and `test`, or `<class>/<image>` without splits. Each class folder is read with its subfolders, and class ids follow the sorted folder names. An image outside a class folder is reported as `missing-label`. `stats` counts the images of each class in each split, and `split --out NEW_DIR` copies the images into new splits. `convert`, `fix` and `--predictions` work on detection datasets only. |
 
 ### Rules
 
@@ -501,14 +501,22 @@ alike, such as the slices of one scan, can be grouped by name:
 same first capture group. Large groups make the ratios approximate, and `split`
 says when a split ends up more than 2 points off.
 
+A classification dataset is copied instead, as torchvision and Ultralytics read
+class folders and not lists: `labelint split path/to/dataset --out new-dataset`
+writes `new-dataset/<split>/<class>/<image>` and leaves the old dataset as it
+is. [docs/classification.md](docs/classification.md#make-a-new-split) has the
+details.
+
 Validation images with a near-copy in train, as `lint --deep` finds them after
-an 80/20 split of three Ultralytics datasets:
+an 80/20 split:
 
 | Dataset | `--group none` | Grouped (default) | Time |
 |---|---:|---:|---:|
 | tiger-pose, frames of one video (263 images) | 52 of 53 | 0 of 54 | 1.7 s |
 | african-wildlife (1,504 images) | 27 of 300 | 0 of 298 | 1.1 s |
 | HomeObjects-3K (2,689 images) | 11 of 522 | 0 of 529 | 5.3 s |
+| CIFAR-10, class folders (60,000 images) | 424 of 12,000 | 0 of 12,000 | 71 s |
+| Caltech-101, class folders (9,144 images) | 99 of 1,829 | 0 of 1,829 | 9 s |
 
 ## How well it finds problems
 
