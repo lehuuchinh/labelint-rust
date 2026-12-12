@@ -212,14 +212,17 @@ function stepLightbox(delta) {
   const at = lightbox.at + delta;
   if (!lightbox.nav.list[at]) return;
   lightbox.at = at;
-  drawLightbox();
+  drawLightbox(delta < 0);
 }
 
-function drawLightbox() {
+function drawLightbox(back) {
   const lb = document.getElementById("lightbox");
   const { nav, at } = lightbox;
   const pos = at + 1, total = nav.list.length;
   const pic = picture(nav.list[at].index, nav.list[at].hitBox, nav.list[at].caption, true, nav.list[at].region);
+  // Leave room for the caption and the buttons below a tall picture.
+  const [width, height] = D.items[nav.list[at].index].size || [1, 1];
+  pic.style.width = `min(1100px, 100%, (100vh - 160px) * ${width / height})`;
   const prev = el("button", { type: "button", disabled: pos <= 1 }, "Previous");
   const next = el("button", { type: "button", disabled: pos >= total }, "Next");
   prev.addEventListener("click", () => stepLightbox(-1));
@@ -228,9 +231,10 @@ function drawLightbox() {
     el("div", { class: "lb-nav" }, prev,
       el("span", { class: "lb-pos" }, `${pos} of ${total}`), next));
   lb.hidden = false;
-  // The button that had the focus is gone: keep it in the lightbox.
-  const target = lb.querySelector(".lb-nav button:not([disabled])") || (prev.disabled ? next : prev);
-  target.focus();
+  // The button that had the focus is gone: focus the one that goes on in the
+  // same direction, so that pressing Enter again does not step back.
+  const [first, second] = back ? [prev, next] : [next, prev];
+  (first.disabled ? second : first).focus();
 }
 
 document.getElementById("lightbox").addEventListener("click", e => {
