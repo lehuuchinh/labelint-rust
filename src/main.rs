@@ -225,6 +225,10 @@ struct ShowArgs {
     /// Show only the area around the highlighted object, enlarged
     #[arg(long, requires = "annotation")]
     crop: bool,
+    /// Draw this second image to the right of the first, at the same height,
+    /// to compare them (the `other_image` of a duplicate or leak)
+    #[arg(long, value_name = "IMAGE")]
+    other: Option<String>,
     /// Longest side of the picture, in pixels
     #[arg(long, value_name = "PX", default_value_t = 1024)]
     max_size: u32,
@@ -1202,7 +1206,22 @@ fn show(args: ShowArgs) -> Result<ExitCode> {
         crop: args.crop,
         max_side: args.max_size,
     };
-    let drawing = labelint::draw::draw(&ds, index, &opts)?;
+    let mut drawing = labelint::draw::draw(&ds, index, &opts)?;
+    if let Some(name) = &args.other {
+        let Some(other) = labelint::draw::find_item(&ds, name) else {
+            bail!(
+                "no image `{name}` in the dataset, or more than one whose path ends like that; use the `other_image` of a report"
+            );
+        };
+        // The second image shows its own labels, without a highlight.
+        let second = labelint::draw::DrawOptions {
+            highlight: None,
+            crop: false,
+            max_side: args.max_size,
+        };
+        let second = labelint::draw::draw(&ds, other, &second)?;
+        drawing = labelint::draw::side_by_side(drawing, second);
+    }
     let ext = args
         .out
         .extension()

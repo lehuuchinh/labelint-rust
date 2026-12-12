@@ -219,6 +219,25 @@ pub fn draw(ds: &Dataset, index: usize, opts: &DrawOptions) -> Result<Drawing> {
     })
 }
 
+/// Puts `second` to the right of `first`, scaled to the height of `first`,
+/// with a small gap, to compare two copies. The legends follow one another.
+pub fn side_by_side(first: Drawing, second: Drawing) -> Drawing {
+    const GAP: u32 = 8;
+    let h = first.image.height();
+    let second_w = (u64::from(second.image.width()) * u64::from(h)
+        / u64::from(second.image.height().max(1)))
+    .max(1) as u32;
+    let scaled = imageops::resize(&second.image, second_w, h, FilterType::Triangle);
+    let x = first.image.width() + GAP;
+    let mut canvas = RgbImage::from_pixel(x + second_w, h, Rgb([32, 32, 32]));
+    imageops::overlay(&mut canvas, &first.image, 0, 0);
+    imageops::overlay(&mut canvas, &scaled, i64::from(x), 0);
+    Drawing {
+        image: canvas,
+        legend: format!("{}{}", first.legend, second.legend),
+    }
+}
+
 /// The box of an object in image pixels, or `None` without a known size.
 fn pixel_box(a: &Annotation, w: u32, h: u32) -> Option<[f64; 4]> {
     let b = a.pixel_bbox(Some((w, h)))?;

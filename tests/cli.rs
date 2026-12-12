@@ -2079,6 +2079,40 @@ fn show_draws_an_image_with_its_labels() {
 }
 
 #[test]
+fn show_draws_a_second_image_beside_the_first() {
+    let dir = TempDir::new("show_other");
+    clean_yolo(&dir);
+    let out = dir.path().join("pair.png");
+    let (code, stdout, stderr) = labelint(&[
+        "show",
+        s(dir.path()),
+        "img1.png",
+        "--other",
+        "img2.png",
+        "--out",
+        s(&out),
+    ]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    // Two 64x48 images, each enlarged to 256x192, with an 8 px gap.
+    let picture = image::open(&out).unwrap();
+    assert_eq!((picture.width(), picture.height()), (256 * 2 + 8, 192));
+    assert!(stdout.contains("img1.png (64x48 px"), "{stdout}");
+    assert!(stdout.contains("img2.png (64x48 px"), "{stdout}");
+
+    let (code, _, stderr) = labelint(&[
+        "show",
+        s(dir.path()),
+        "img1.png",
+        "--other",
+        "nope.png",
+        "--out",
+        s(&out),
+    ]);
+    assert_eq!(code, 2);
+    assert!(stderr.contains("no image `nope.png`"), "{stderr}");
+}
+
+#[test]
 fn rules_explains_one_rule() {
     let (code, stdout, _) = labelint(&["rules", "duplicate-box"]);
     assert_eq!(code, 0);
