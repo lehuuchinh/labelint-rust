@@ -8,6 +8,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- `labelint show --other IMAGE` draws a second image to the right of the
+  first, at the same height, with both sets of labels, to compare a duplicate
+  or leaked pair. `show_image` of `labelint mcp` takes it as `other_image`.
 - `labelint split` makes new splits of classification datasets: it copies the
   images of class folders to `<out>/<split>/<class>/`, with each class in
   proportion and near-identical images in one split. Every split gets a folder
