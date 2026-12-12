@@ -622,6 +622,16 @@ any new rule.
 - [@viwe-monai](https://github.com/viwe-monai): EXIF orientation when probing
   image sizes (#75), and one `unused-class` issue per dataset instead of one
   per class (#76).
+- [@mir-ashiq](https://github.com/mir-ashiq): the progress line for the slow
+  steps on big datasets (#31).
+- [@ducpt98work](https://github.com/ducpt98work): `show` turns phone photos as
+  their EXIF orientation says (#122).
+- [@ducpt1409](https://github.com/ducpt1409): `area-mismatch`, a COCO `area`
+  far from the size of its box (#123).
+- [@duc1409-aiv](https://github.com/duc1409-aiv): `--output markdown`, a report
+  to post on a pull request (#124).
+- [@flaviomartil](https://github.com/flaviomartil): the audit of tiger-pose
+  (#125).
 
 ## License
 

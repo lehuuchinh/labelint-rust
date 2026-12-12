@@ -58,7 +58,8 @@ All notable changes to this project are documented here. The format follows
 
 - `labelint show` and the `show_image` tool of `labelint mcp` turn the picture
   as its EXIF orientation tag says before drawing the labels, so boxes on
-  phone photos stored sideways land where they belong (closes #77).
+  phone photos stored sideways land where they belong (#122, by @ducpt98work;
+  closes #77).
 
 ## [0.10.0] - 2026-12-10
 
