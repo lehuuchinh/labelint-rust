@@ -45,6 +45,8 @@ pub enum Rule {
     ParseError,
     /// A YOLO label file mixes box and polygon rows.
     MixedLabelRows,
+    /// A YOLO split has label files with boxes and label files with polygons.
+    MixedLabelFiles,
     /// `nc` in `data.yaml` does not match the number of entries in `names`.
     ClassCountMismatch,
     /// Class ids in `data.yaml` `names` do not run from 0 to n-1 (or `names` is empty).
@@ -116,9 +118,10 @@ pub enum Rule {
 
 impl Rule {
     /// All rules, in documentation order.
-    pub const ALL: [Rule; 35] = [
+    pub const ALL: [Rule; 36] = [
         Rule::ParseError,
         Rule::MixedLabelRows,
+        Rule::MixedLabelFiles,
         Rule::ClassCountMismatch,
         Rule::ClassIdGap,
         Rule::ClassOutOfRange,
@@ -159,6 +162,7 @@ impl Rule {
         match self {
             Rule::ParseError => "parse-error",
             Rule::MixedLabelRows => "mixed-label-rows",
+            Rule::MixedLabelFiles => "mixed-label-files",
             Rule::ClassCountMismatch => "class-count-mismatch",
             Rule::ClassIdGap => "class-id-gap",
             Rule::ClassOutOfRange => "class-out-of-range",
@@ -200,6 +204,7 @@ impl Rule {
         match self {
             Rule::ParseError
             | Rule::MixedLabelRows
+            | Rule::MixedLabelFiles
             | Rule::ClassCountMismatch
             | Rule::ClassIdGap
             | Rule::ClassOutOfRange
@@ -240,6 +245,9 @@ impl Rule {
             Rule::ParseError => "A label line or annotation record could not be parsed.",
             Rule::MixedLabelRows => {
                 "YOLO label file mixes box and polygon rows; Ultralytics skips the image."
+            }
+            Rule::MixedLabelFiles => {
+                "YOLO split has label files with boxes and others with polygons; Ultralytics refuses to train a segment or OBB model."
             }
             Rule::ClassCountMismatch => {
                 "`nc` in data.yaml does not match the number of names; Ultralytics refuses the file."
@@ -319,6 +327,9 @@ impl Rule {
             }
             Rule::MixedLabelRows => {
                 "Use one kind of row in each file: for a detection dataset, replace the polygons with their bounding boxes; for a segmentation dataset, write the boxes as four-corner polygons."
+            }
+            Rule::MixedLabelFiles => {
+                "Use one kind of label in the whole split. For a segment or OBB model, label the listed images again, or write each box as its four corners: `class x1 y1 x2 y2 x3 y3 x4 y4`. For a detection model, replace the polygons with their bounding boxes. A single file with boxes is enough to stop the training of a segment or OBB model."
             }
             Rule::ClassCountMismatch => {
                 "Update `nc` in data.yaml to match the number of classes in `names`, or remove `nc` (Ultralytics infers it from `names`)."

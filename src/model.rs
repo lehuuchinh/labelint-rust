@@ -166,7 +166,8 @@ pub struct Annotation {
     pub shape: Shape,
     /// The polygon or keypoints, in the space of `bbox`. Loaded only when
     /// [`LoadOptions::geometry`](crate::LoadOptions::geometry) is set, since
-    /// the checks need only the box.
+    /// the checks need only the box, and for the four corners of the objects
+    /// of an [oriented](Dataset::oriented) dataset.
     #[serde(skip)]
     pub geometry: Option<Box<Geometry>>,
     /// 1-based line in the label file (YOLO).
@@ -278,6 +279,10 @@ pub struct Dataset {
     pub classes_known: bool,
     /// YOLO pose datasets: keypoints per object and values per keypoint.
     pub kpt_shape: Option<(usize, usize)>,
+    /// YOLO: the objects are oriented boxes, given by their four corners. The
+    /// files do not say so; it is assumed when at least 90% of the polygons
+    /// have four corners.
+    pub oriented: bool,
     /// Keypoint names, from the COCO category that has them.
     pub kpt_names: Vec<String>,
     /// Keypoint connections as 1-based index pairs (COCO `skeleton`).
@@ -297,6 +302,7 @@ impl Dataset {
             classes: Vec::new(),
             classes_known: false,
             kpt_shape: None,
+            oriented: false,
             kpt_names: Vec::new(),
             kpt_skeleton: Vec::new(),
             items: Vec::new(),

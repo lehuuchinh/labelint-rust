@@ -6,6 +6,31 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Oriented boxes (YOLO OBB, a class and four corners) are checked as what they
+  are, and not through the upright box around them. Corners on one line are a
+  `degenerate-box`, `tiny-box` and `extreme-aspect-ratio` measure the sides of
+  the turned box, and `duplicate-box` and `conflicting-labels` compare the
+  turned boxes, whatever corner each starts with. A dataset counts as oriented
+  when at least 90% of its polygons have four corners.
+- New rule `mixed-label-files` (error): a YOLO split has label files with boxes
+  and others with polygons. One such file is enough for Ultralytics to refuse
+  to train a segment or OBB model, and it says only how many rows there are;
+  labelint names the files.
+- A label line in DOTA's own format, or with the angle of an oriented box or a
+  confidence as a fifth value, now gets a `parse-error` that says what to write
+  instead.
+
+### Fixed
+
+- `box-out-of-bounds` is no longer reported for oriented boxes, which keep their
+  corners outside the image when an object is cut off at the border: it was
+  reported for 17 of the 133 boxes of Ultralytics' dota8. `labelint fix` would
+  have cut those corners off.
+- Two oriented boxes that cross are no longer a `duplicate-box` because the
+  upright boxes around them match.
+
 ## [0.12.0] - 2026-12-12
 
 ### Added

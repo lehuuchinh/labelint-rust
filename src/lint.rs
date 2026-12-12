@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 
 use rayon::prelude::*;
 
-use crate::model::{Annotation, Class, Dataset, Format, Item, Space};
+use crate::model::{Annotation, Class, Dataset, Format, Item, Shape, Space};
+use crate::obb;
 use crate::progress::Progress;
 use crate::rules::{Issue, Rule};
 
@@ -75,6 +76,7 @@ pub fn lint(ds: &mut Dataset, opts: &LintOptions) -> Vec<Issue> {
         .collect();
     checking.finish();
     issues.extend(per_item);
+    issues.extend(check_mixed_label_files(ds));
     issues.extend(check_classes(ds));
     issues.extend(check_duplicate_class_names(ds));
     issues.extend(check_classes_in_splits(ds));
@@ -426,6 +428,47 @@ pub(crate) fn locate(format: Format, item: &Item, ann: &Annotation) -> Where {
     }
 }
 
+/// The four corners of an annotation of an oriented dataset, scaled to pixels
+/// when the image size is known.
+fn corners(ds: &Dataset, ann: &Annotation, size: Option<(u32, u32)>) -> Option<Vec<obb::Point>> {
+    if !ds.oriented {
+        return None;
+    }
+    let ring = ann.geometry.as_ref()?.polygons.first()?;
+    let (sx, sy) = match size {
+        Some((w, h)) => (f64::from(w), f64::from(h)),
+        None => (1.0, 1.0),
+    };
+    (ring.len() == 8).then(|| obb::points(ring, sx, sy))
+}
+
+/// An annotation that can be compared with the others of its image.
+struct Valid<'a> {
+    index: usize,
+    ann: &'a Annotation,
+    at: Where,
+    /// The hull and area of an oriented box.
+    turned: Option<(Vec<obb::Point>, f64)>,
+}
+
+impl Valid<'_> {
+    /// Intersection over union with another annotation, at least when it
+    /// reaches `min`: below that, the result can be 0.
+    fn iou(&self, other: &Valid<'_>, min: f64) -> f64 {
+        let (Some((a, area_a)), Some((b, area_b))) = (&self.turned, &other.turned) else {
+            return self.ann.bbox.iou(&other.ann.bbox);
+        };
+        // Two boxes of very different size cannot reach `min`.
+        if area_a.min(*area_b) < min * area_a.max(*area_b)
+            || self.ann.bbox.iou(&other.ann.bbox) <= 0.0
+        {
+            return 0.0;
+        }
+        let shared = obb::intersection(a, b);
+        shared / (area_a + area_b - shared)
+    }
+}
+
 fn check_item(ctx: &Ctx<'_>, item: &Item) -> Vec<Issue> {
     let mut out = Vec::new();
     let opts = ctx.opts;
@@ -519,12 +562,30 @@ fn check_item(ctx: &Ctx<'_>, item: &Item) -> Vec<Issue> {
             continue;
         }
 
-        if let Some(msg) = out_of_bounds(ann, size, opts.bounds_tolerance_px) {
+        let turned = corners(ctx.ds, ann, size).map(obb::hull);
+        if let Some(hull) = &turned {
+            // Corners written with six decimals are a little off the line.
+            let (long, short) = obb::sides(hull);
+            if short < long * 1e-4 {
+                out.push(issue(
+                    Rule::DegenerateBox,
+                    String::from(
+                        "oriented box has no area: its corners are on one line, and Ultralytics trains on a box of size 0",
+                    ),
+                ));
+                continue;
+            }
+        } else if let Some(msg) = out_of_bounds(ann, size, opts.bounds_tolerance_px) {
+            // An oriented box at the border keeps its corners outside the
+            // image: clipped, it would not be a rectangle anymore.
             out.push(issue(Rule::BoxOutOfBounds, msg));
         }
 
-        if let Some(pb) = ann.pixel_bbox(size) {
-            let (w, h) = (pb.width(), pb.height());
+        let pixels = match &turned {
+            Some(hull) => size.map(|_| obb::sides(hull)),
+            None => ann.pixel_bbox(size).map(|b| (b.width(), b.height())),
+        };
+        if let Some((w, h)) = pixels {
             if w < opts.min_box_px || h < opts.min_box_px {
                 out.push(issue(
                     Rule::TinyBox,
@@ -544,51 +605,59 @@ fn check_item(ctx: &Ctx<'_>, item: &Item) -> Vec<Issue> {
             }
         }
         if !ann.crowd {
-            valid.push((k, ann, at));
+            valid.push(Valid {
+                index: k,
+                ann,
+                at,
+                turned: turned.map(|hull| {
+                    let area = obb::area(&hull);
+                    (hull, area)
+                }),
+            });
         }
     }
 
     // Each box is reported once per rule, against the first earlier box it
     // matches: ten copies of one box are nine issues, not 45 pairs.
     for j in 1..valid.len() {
-        let (bk, b, b_at) = &valid[j];
+        let b = &valid[j];
         let mut duplicate = None;
         let mut conflict = None;
-        for (a, a_at) in valid[..j].iter().map(|(_, a, at)| (a, at)) {
+        for a in &valid[..j] {
             if duplicate.is_some() && conflict.is_some() {
                 break;
             }
-            let iou = a.bbox.iou(&b.bbox);
+            let iou = a.iou(b, opts.iou_threshold);
             if iou < opts.iou_threshold {
                 continue;
             }
-            if a.class_id == b.class_id {
-                duplicate.get_or_insert((a_at, iou));
+            if a.ann.class_id == b.ann.class_id {
+                duplicate.get_or_insert((a, iou));
             } else {
-                conflict.get_or_insert((a, a_at, iou));
+                conflict.get_or_insert((a, iou));
             }
         }
         let mut report = |rule, msg: String| {
             out.push(
-                Issue::new(rule, format!("{}{msg}", b_at.prefix))
-                    .at(b_at.file.clone(), b_at.line)
-                    .annotation(*bk),
+                Issue::new(rule, format!("{}{msg}", b.at.prefix))
+                    .at(b.at.file.clone(), b.at.line)
+                    .annotation(b.index),
             );
         };
-        if let Some((a_at, iou)) = duplicate {
+        if let Some((a, iou)) = duplicate {
             report(
                 Rule::DuplicateBox,
-                format!("box duplicates {} (same class, IoU {iou:.2})", a_at.name),
+                format!("box duplicates {} (same class, IoU {iou:.2})", a.at.name),
             );
         }
-        if let Some((a, a_at, iou)) = conflict {
+        if let Some((a, iou)) = conflict {
             report(
                 Rule::ConflictingLabels,
                 format!(
                     "box of class {} overlaps {} of class {} (IoU {iou:.2})",
-                    ctx.class_label(b.class_id),
-                    a_at.name,
-                    ctx.class_label(a.class_id)
+                    ctx.class_label(b.ann.class_id),
+                    a.at.name,
+                    ctx.class_label(a.ann.class_id)
                 ),
             );
         }
@@ -638,6 +707,76 @@ fn out_of_bounds(ann: &Annotation, size: Option<(u32, u32)>, tol_px: f64) -> Opt
             })
         }
     }
+}
+
+/// Label files with only boxes in a split whose other files have polygons, and
+/// the other way round. Ultralytics adds up the rows of a split: when they are
+/// not all polygons, it refuses to train a segment or OBB model and says only
+/// how many there are. A detection model uses the boxes and ignores the
+/// polygons, so polygons among boxes are less serious.
+fn check_mixed_label_files(ds: &Dataset) -> Vec<Issue> {
+    if ds.format != Format::Yolo {
+        return Vec::new();
+    }
+    // Per split, the items with only boxes and the items with only polygons.
+    // A file with both is skipped by Ultralytics and is `mixed-label-rows`.
+    let mut splits: BTreeMap<&str, [Vec<usize>; 2]> = BTreeMap::new();
+    for (i, item) in ds.items.iter().enumerate() {
+        let mut shapes = item.annotations.iter().map(|a| a.shape);
+        let kind = match shapes.next() {
+            Some(Shape::Box) if shapes.all(|s| s == Shape::Box) => 0,
+            Some(Shape::Polygon) if shapes.all(|s| s == Shape::Polygon) => 1,
+            _ => continue,
+        };
+        splits.entry(&item.split).or_default()[kind].push(i);
+    }
+    let what = if ds.oriented {
+        "oriented boxes"
+    } else {
+        "polygons"
+    };
+    let mut out = Vec::new();
+    for (split, [boxes, polygons]) in splits {
+        if boxes.is_empty() || polygons.is_empty() {
+            continue;
+        }
+        let total = boxes.len() + polygons.len();
+        let place = if split.is_empty() {
+            String::from("the dataset")
+        } else {
+            format!("split `{split}`")
+        };
+        let polygons_are_rare = polygons.len() < boxes.len();
+        let others = boxes.len().max(polygons.len());
+        let (rare, message) = if polygons_are_rare {
+            (
+                polygons,
+                format!(
+                    "label file has {what}, but {others} of the {total} labelled images in {place} have boxes; Ultralytics uses only the boxes to train a detection model, and refuses to train a segment or OBB model"
+                ),
+            )
+        } else {
+            (
+                boxes,
+                format!(
+                    "label file has boxes, but {others} of the {total} labelled images in {place} have {what}; Ultralytics refuses to train {} model on a split that has both",
+                    if ds.oriented { "an OBB" } else { "a segment" }
+                ),
+            )
+        };
+        for i in rare {
+            let item = &ds.items[i];
+            let mut issue = Issue::new(Rule::MixedLabelFiles, message.clone())
+                .at(item.label_display(), item.annotations[0].line)
+                .on(i)
+                .annotation(0);
+            if polygons_are_rare {
+                issue.severity = crate::rules::Severity::Warning;
+            }
+            out.push(issue);
+        }
+    }
+    out
 }
 
 fn check_classes(ds: &Dataset) -> Vec<Issue> {

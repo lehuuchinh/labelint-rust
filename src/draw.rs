@@ -455,6 +455,7 @@ fn legend(
         };
         let shape = match ann.shape {
             Shape::Box => String::new(),
+            Shape::Polygon if ds.oriented => String::from(", oriented box"),
             Shape::Polygon => String::from(", polygon"),
             Shape::Keypoints => String::from(", with keypoints"),
         };
