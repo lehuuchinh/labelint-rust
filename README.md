@@ -1,5 +1,7 @@
 # labelint
 
+English | [Tiếng Việt](https://github.com/lehuuchinh/labelint-rust/blob/main/docs/i18n/README.vi.md) | [add your language](https://github.com/lehuuchinh/labelint-rust/issues/138)
+
 **A fast linter for computer-vision datasets.** labelint checks YOLO, COCO and
 Pascal VOC detection datasets, and image classification datasets in class
 folders, for the problems that silently hurt training: labels your trainer
@@ -580,7 +582,7 @@ fn main() -> Result<(), labelint::Error> {
 
 - A Python API, so a notebook or training script can call the linter and read
   its issues directly (`pip install labelint` installs the command-line tool
-  today).
+  today; [#132](https://github.com/lehuuchinh/labelint-rust/issues/132)).
 - More classification datasets: CSV files and Hugging Face parquet, next to
   the class folders read today.
 - Image-embedding checks: find labels whose crop looks like another class, and
@@ -602,7 +604,9 @@ Pull requests are welcome, and I review them within a day. Issues labelled
 say which files to change and how to test the change. Comment on one to take it.
 Those labelled
 [no Rust needed](https://github.com/lehuuchinh/labelint-rust/issues?q=is%3Aissue+is%3Aopen+label%3A%22no+Rust+needed%22)
-are about datasets, notebooks and documentation.
+take Python, JavaScript, TypeScript, YAML, Docker or a dataset and some time;
+[this table](https://github.com/lehuuchinh/labelint-rust/blob/main/CONTRIBUTING.md#contributing-without-rust)
+sorts them by what you know.
 
 See [CONTRIBUTING.md](https://github.com/lehuuchinh/labelint-rust/blob/main/CONTRIBUTING.md) for the details. In short: `cargo fmt`,
 `cargo clippy --all-targets -- -D warnings`, `cargo test`, and add a test for

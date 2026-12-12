@@ -11,9 +11,29 @@ A rule that fires on a correct dataset is a bug. Please open an issue with:
 - the smallest label file (or COCO snippet) that triggers the issue;
 - why you think the data is fine (for example, which trainer accepts it).
 
+## Contributing without Rust
+
+Much of labelint's work happens outside the Rust code. `pip install labelint`
+gives you the binary, so for these you do not have to compile anything:
+
+| You know | What you can work on | Open issues |
+| --- | --- | --- |
+| Python | Benchmarks in `bench/`, the Python API, examples | [python](https://github.com/lehuuchinh/labelint-rust/issues?q=is%3Aissue+is%3Aopen+label%3A%22python%22) |
+| Jupyter | Colab notebooks in `examples/` | [python](https://github.com/lehuuchinh/labelint-rust/issues?q=is%3Aissue+is%3Aopen+label%3A%22python%22) |
+| JavaScript, HTML, CSS | The HTML report, `src/report.html`: one file, no framework, no build step | [javascript](https://github.com/lehuuchinh/labelint-rust/issues?q=is%3Aissue+is%3Aopen+label%3A%22javascript%22) |
+| TypeScript | An extension for VS Code | [typescript](https://github.com/lehuuchinh/labelint-rust/issues?q=is%3Aissue+is%3Aopen+label%3A%22typescript%22) |
+| YAML, Bash | The GitHub Action, `action.yml` | [github actions](https://github.com/lehuuchinh/labelint-rust/issues?q=is%3Aissue+is%3Aopen+label%3A%22github+actions%22) |
+| Docker | An image for CI systems other than GitHub Actions | [docker](https://github.com/lehuuchinh/labelint-rust/issues?q=is%3Aissue+is%3Aopen+label%3A%22docker%22) |
+| Another language than English | An introduction in `docs/i18n/` | [translation](https://github.com/lehuuchinh/labelint-rust/issues?q=is%3Aissue+is%3Aopen+label%3A%22translation%22) |
+| Datasets | Audit a public dataset and describe what is wrong with it in `docs/audits.md` | [#105](https://github.com/lehuuchinh/labelint-rust/issues/105) |
+
+Comment on an issue to take it; if nothing fits, open one with your idea.
+Branches, commits and pull requests work [as for the Rust code](#git-workflow).
+You can skip the `cargo` commands: CI runs them for you.
+
 ## Development
 
-You need Rust 1.88 or newer.
+For the Rust code, you need Rust 1.88 or newer.
 
 ```sh
 cargo build
