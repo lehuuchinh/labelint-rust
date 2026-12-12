@@ -125,6 +125,40 @@ Among the others are mistakes of CIFAR-10 itself, such as a green frog in
 without its folder, so labelint skips the images whose name is in several
 class folders, and says how many.
 
+### Without a trained model
+
+`--embed` needs no predictions. It compares the images with each other, using
+DINOv2, a vision model that was trained without labels:
+
+```console
+$ hf download facebook/dinov2-small model.safetensors   # once, 88 MB
+$ labelint lint caltech-101 --embed
+warning[suspect-class]: labelled `BACKGROUND_Google`, but looks like `umbrella`: 20 of the 20 most similar images have that label
+  --> caltech-101/BACKGROUND_Google/image_0334.jpg
+```
+
+In Caltech-101 (9,144 images) it reports 41. Among them are a helicopter, an
+umbrella and a laptop in the folder for everything else, a cougar from head to
+tail in `cougar_face`, and three Windsor chairs in `chair`. That took 2 minutes
+and 42 seconds on the CPU of a laptop.
+
+With the same 600 planted mistakes in CIFAR-10 as above, it finds more of them
+and reports fewer other images:
+
+| Wrong folder | Reported | Planted mistakes found | In the first 100 |
+| --- | --- | --- | --- |
+| any other class | 781 | 545 of 600 | 89 |
+| the most similar class, such as cat and dog | 776 | 528 of 600 | 93 |
+
+The other images near the top are mostly seaplanes on the water, which look
+like ships. Among the rest are mistakes of CIFAR-10 itself, such as a horse and
+a kitten in `dog`. The 60,000 images took 16 to 19 minutes.
+
+DINOv2 learned from photos of everyday things. On pictures of another kind,
+such as X-rays, it may tell the classes apart less well; I have not measured
+that. The [README](../README.md#find-wrong-labels-without-a-trained-model) says
+how labelint decides and what it leaves out.
+
 ## Try it on five handwritten digits
 
 Export a tiny subset of the public [Optical Recognition of Handwritten Digits

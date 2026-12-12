@@ -86,6 +86,10 @@ make your metrics look better than they are:
 - **Duplicate and conflicting boxes** usually come from merged annotation
   exports or double-clicks in the labeling tool (`duplicate-box`,
   `conflicting-labels`).
+- **Objects with the wrong class**: a rhino labelled as a zebra teaches the
+  model that rhinos are zebras. With `--embed`, labelint compares the objects
+  with each other and reports those that look like another class
+  (`suspect-class`). You do not have to train a model first.
 - **COCO files that do not match the images**: wrong `width`/`height` (often
   EXIF rotation), annotations pointing at deleted images, duplicate ids
   (`size-mismatch`, `invalid-reference`, `missing-image`).
@@ -359,7 +363,7 @@ boxes, and all seven are wrong: four rhinos labelled as zebras and three zebras
 labelled as buffalo. In HomeObjects-3K (22,292 boxes, 12 classes of furniture)
 it reports 199. I looked at the first 24 of the list and at 48 drawn at random:
 
-| | Wrong label | Could be either, such as an armchair: chair or sofa? | False alarm |
+| | Wrong label | Unclear (is an armchair a chair or a sofa?) | False alarm |
 | --- | --- | --- | --- |
 | The first 24 | 19 | 4 | 1 |
 | 48 at random | 16 | 21 | 11 |
@@ -379,7 +383,9 @@ pictures. The two datasets took 46 seconds and 7 minutes on the CPU of a laptop
 - Everything runs on your computer. labelint does not download the model: it
   uses the copy in the Hugging Face cache, or the file you name with
   `--embed-model`.
-- Class folders work too, with one vector per image.
+- Class folders work too, with one vector per image. Of 600 images I moved to
+  a wrong folder of CIFAR-10, it finds 545
+  ([details](https://github.com/lehuuchinh/labelint-rust/blob/main/docs/classification.md#without-a-trained-model)).
 
 ### Formats
 
