@@ -151,7 +151,7 @@ In GitLab CI, clear the image's entry point so the job script runs:
 ```yaml
 labelint:
   image:
-    name: ghcr.io/lehuuchinh/labelint:0.11.0
+    name: ghcr.io/lehuuchinh/labelint:0.12.0
     entrypoint: [""]
   script:
     - labelint lint datasets/pets --deep
@@ -281,15 +281,22 @@ reports number them.
 ### Review in a browser
 
 `labelint lint data.yaml --deep -o html --output-file report.html` writes a
-single HTML file.
+single HTML file. Open it in any browser, or keep it as a CI artifact. Each
+issue shows its image with the boxes drawn and the problem box marked. A leaked
+or duplicate image appears next to the image it matches.
+
+Click a picture to enlarge it, or reach it with Tab and press Enter, and go on
+with the arrow keys. Filter by rule, split or file name, and copy the file names
+of all issues that match. The thumbnails are embedded in the file: by default
+for the first 20 issues of each rule, or for every issue with
+`--max-per-rule 0`.
 
 `--output-file` writes any report as UTF-8. Prefer it to `>` in Windows
-PowerShell 5, which writes UTF-16. Open it in any browser, or keep it as a CI artifact. Each issue shows its
-image with the boxes drawn and the problem box marked. A leaked or duplicate
-image appears next to the image it matches. Click a picture to enlarge it, and
-filter by rule, split or file name. The thumbnails are embedded in the file:
-by default for the first 20 issues of each rule, or for every issue with
-`--max-per-rule 0`.
+PowerShell 5, which writes UTF-16.
+
+If you use [FiftyOne](https://github.com/voxel51/fiftyone),
+[examples/fiftyone_tags.py](https://github.com/lehuuchinh/labelint-rust/blob/main/examples/fiftyone_tags.py)
+opens the dataset there with the rule of each issue as a tag on its image.
 
 <img src="https://raw.githubusercontent.com/lehuuchinh/labelint-rust/main/docs/report.png" width="880" alt="labelint HTML report: a box with an undefined class, a box wider than the image, and a val image shown next to the identical training image">
 
@@ -441,7 +448,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - uses: lehuuchinh/labelint-rust@v0.11.0
+      - uses: lehuuchinh/labelint-rust@v0.12.0
         with:
           path: datasets/my-data/data.yaml
           args: --deep
@@ -451,7 +458,7 @@ jobs:
 | --- | --- | --- |
 | `path` | `.` | Dataset directory, `data.yaml` or COCO `.json`, relative to the repository root. |
 | `args` | | More flags for `labelint lint`, separated by spaces: `--deep -D --allow missing-label`. |
-| `version` | `latest` | The labelint release to run, such as `0.11.0`. Set it to keep the binary fixed when a new release comes out. |
+| `version` | `latest` | The labelint release to run, such as `0.12.0`. Set it to keep the binary fixed when a new release comes out. |
 | `summary` | `counts` | What to write to the job summary: `counts` is one line with the number of errors, warnings and notes; `full` is the whole Markdown report, with a table per rule. `full` runs labelint a second time, so with `--deep` it takes about twice as long. A report above 1 MiB, or a labelint before 0.11.0, gets the counts. |
 
 The action works on Linux (x86_64 and ARM64), macOS (Apple silicon) and
@@ -503,7 +510,7 @@ To lint the dataset before each commit that changes it, add a hook for
 # .pre-commit-config.yaml
 repos:
   - repo: https://github.com/lehuuchinh/labelint-rust
-    rev: v0.11.0
+    rev: v0.12.0
     hooks:
       - id: labelint
         args: [datasets/my-data/data.yaml]
@@ -683,8 +690,9 @@ any new rule.
 - [@duc1409-aiv](https://github.com/duc1409-aiv): `--output markdown`, a report
   to post on a pull request (#124).
 - [@flaviomartil](https://github.com/flaviomartil): the audit of tiger-pose
-  (#125), and the HTML report with the keyboard (#146) and with a button that
-  copies the file list (#145).
+  (#125), the HTML report with the keyboard (#146) and with a button that copies
+  the file list (#145), the container image (#147), the full report in the job
+  summary (#144) and the FiftyOne example (#149).
 - [@jay23606](https://github.com/jay23606): `show --other` draws a duplicate or
   leaked pair side by side (#142).
 

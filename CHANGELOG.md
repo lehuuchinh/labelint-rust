@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-12
+
 ### Added
 
 - `labelint show --other IMAGE` draws a second image to the right of the
@@ -29,6 +31,14 @@ All notable changes to this project are documented here. The format follows
   was opened (#146, by @flaviomartil; closes #129).
 - The HTML report has a "Copy file list" button, which copies the files of all
   issues that match the filters (#145, by @flaviomartil; closes #130).
+- A container image for `linux/amd64` and `linux/arm64`,
+  `ghcr.io/lehuuchinh/labelint`, is published with each release, starting with
+  this one (#147, by @flaviomartil; closes #136).
+- The GitHub Action can write the whole Markdown report to the job summary,
+  with a table per rule, instead of one line with the counts: set
+  `summary: full` (#144, by @flaviomartil; closes #131).
+- `examples/fiftyone_tags.py` opens a dataset in FiftyOne with the rule of each
+  issue as a tag on its image (#149, by @flaviomartil; closes #139).
 
 ### Fixed
 
