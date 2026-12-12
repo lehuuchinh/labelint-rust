@@ -61,6 +61,9 @@ jobs:
         run: |
           test "$OUTCOME" = failure
           test "$FULLOUTCOME" = failure
+          # the full summary is the Markdown report of that run
+          test -f "$RUNNER_TEMP/labelint.md"
+          grep -q '^### labelint: 3 errors' "$RUNNER_TEMP/labelint.md"
           # labelint is on the PATH for later steps
           labelint --version | grep -Fx "labelint $VERSION"
           # annotations name the file relative to the repository, and the line
