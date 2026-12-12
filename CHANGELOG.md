@@ -17,6 +17,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- A classification dataset with its class folders in `images/`, such as
+  CUB-200 and Stanford Dogs, is no longer read as a YOLO dataset without
+  labels: labelint says to give it the `images` folder.
 - `labelint split` keeps copies that were moved, cropped or zoomed a little on
   one side, as `lint --deep` has reported them as leaks since 0.10.0. On
   tiger-pose, whose images are frames of one video, 42 of the 52 val and test

@@ -2608,6 +2608,35 @@ fn scene_png(dir: &TempDir, rel: &str, x: u32, y: u32) {
 }
 
 #[test]
+fn class_folders_in_images_are_not_a_yolo_dataset() {
+    // The layout of CUB-200: images/<class>/, and lists next to it.
+    let dir = TempDir::new("cub");
+    for (i, rel) in ["001.gull/a", "001.gull/b", "002.wren/a"]
+        .iter()
+        .enumerate()
+    {
+        dir.png(&format!("images/{rel}.png"), 64, 48, i as u32 + 1);
+    }
+    dir.write("classes.txt", "1 001.gull\n2 002.wren\n");
+    let (code, _, stderr) = labelint(&["lint", s(dir.path())]);
+    assert_eq!(code, 2);
+    assert!(
+        stderr.contains("for a classification dataset, give `") && stderr.contains("/images`"),
+        "{stderr}"
+    );
+    assert_eq!(labelint(&["lint", s(&dir.path().join("images"))]).0, 0);
+    let (code, stdout, _) = labelint(&["lint", s(dir.path()), "--format", "yolo"]);
+    assert!(code != 2 && stdout.contains("missing-label"), "{stdout}");
+
+    // Split folders, and labels that are there, are a YOLO dataset as before.
+    let dir = TempDir::new("cub-yolo");
+    for (i, rel) in ["train/a", "val/b"].iter().enumerate() {
+        dir.png(&format!("images/{rel}.png"), 64, 48, i as u32 + 1);
+    }
+    assert_ne!(labelint(&["lint", s(dir.path())]).0, 2);
+}
+
+#[test]
 fn split_copies_class_folders() {
     let dir = TempDir::new("split-classes");
     // Ten cats and ten dogs, each saved twice; the same file names in both
