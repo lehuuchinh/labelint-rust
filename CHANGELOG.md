@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-12
+
 ### Added
 
 - New rule `class-id-gap` (error): class ids in `data.yaml` `names` do not run
@@ -40,6 +42,9 @@ All notable changes to this project are documented here. The format follows
   and compare them, such as `comparing images 41,000/60,000`. The line is
   erased when the step ends, and nothing is written when stderr is not a
   terminal (#31, by @mir-ashiq; closes #9).
+- [docs/audits.md](docs/audits.md): the audit of Ultralytics' tiger-pose, where
+  52 of the 53 val images are a frame or two from a train frame (#125, by
+  @flaviomartil).
 
 ### Changed
 
