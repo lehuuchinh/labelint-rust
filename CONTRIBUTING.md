@@ -54,7 +54,8 @@ and a build with the minimum supported Rust version.
 | `src/rules.rs` | The list of rules, their severities and summaries. |
 | `src/lint.rs` | The checks. |
 | `src/phash.rs` | Perceptual hashing for duplicate and leakage detection. |
-| `src/predict.rs` | `lint --predictions`: reading a model's predictions and comparing them with the labels. |
+| `src/predict.rs` | `lint --predictions`: reading a detector's predictions and comparing them with the labels. |
+| `src/classify.rs` | The same for classification datasets and a classifier's probabilities. |
 | `src/stats.rs`, `src/convert.rs`, `src/split.rs`, `src/fix.rs` | The other subcommands. |
 | `src/report.rs` | Text, JSON and GitHub Actions output. |
 | `src/draw.rs` | Drawing an image with its labels (`labelint show`). |

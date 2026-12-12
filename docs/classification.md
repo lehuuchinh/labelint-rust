@@ -58,6 +58,73 @@ test           917 images   102 classes  -> caltech101-split/test
 - The old dataset is not changed, and `--out` must be a new or empty directory
   outside it.
 
+## Find images in the wrong folder
+
+A model that did not train on an image is often right when it is sure that the
+image belongs to another class. Give `lint` a CSV file with the probability of
+every class for every image:
+
+```csv
+image,cat,dog,fox
+train/cat/0001.jpg,0.97,0.02,0.01
+train/cat/0002.jpg,0.01,0.98,0.01
+```
+
+```console
+$ labelint lint pets --predictions probs.csv
+warning[wrong-class]: labelled `cat`, but the model sees `dog` (confidence 0.98, and 0.01 for `cat`)
+  --> pets/train/cat/0002.jpg
+```
+
+- The columns have the names of the class folders, in any order. The values are
+  probabilities, so apply softmax to the model's outputs. A file with one row
+  per prediction works too, with the columns `image`, `class` and
+  `confidence`.
+- `image` is a file name or a path. A path is compared from its end, so a file
+  written on another computer works, and `cat/0001.jpg` is never taken for
+  `dog/0001.jpg`.
+- An image is reported when the model is sure of another class: at least
+  `--pred-conf` (default 0.5), at least as sure as it is on average about the
+  images labelled with that class, and ten times as sure as of the label. The
+  second limit comes from confident learning (Northcutt et al., 2021).
+- The least likely labels come first, so begin at the top. The model can be the
+  one that is wrong, and the further down the list, the more often it is.
+- `-o html --output-file review.html` shows the images.
+
+Use predictions from a model that did not train on the images it checks,
+because a model repeats the mistakes it has learned. For the training images
+that means cross-validation: split them into folds, and let a model that
+trained on the other folds predict each one. With PyTorch, this writes the
+file for an `ImageFolder`, where `probs` has the softmax outputs in the order
+of the dataset:
+
+```python
+import csv
+
+with open("probs.csv", "w", newline="", encoding="utf-8") as f:
+    out = csv.writer(f)
+    out.writerow(["image", *dataset.classes])
+    for (path, _), p in zip(dataset.samples, probs.tolist()):
+        out.writerow([path, *p])
+```
+
+How well this works depends on the model. I moved 600 of the 60,000 images of
+CIFAR-10 to a wrong folder and cross-validated a small network that agrees
+with 83% of the labels:
+
+| Wrong folder | Reported | Planted mistakes found | In the first 100 |
+| --- | --- | --- | --- |
+| any other class | 1,420 | 407 of 600 | 99 |
+| the most similar class, such as cat and dog | 1,391 | 359 of 600 | 81 |
+
+Among the others are mistakes of CIFAR-10 itself, such as a green frog in
+`cat`.
+
+`--predictions` also takes the `labels` folder of Ultralytics
+`yolo classify predict save_txt=True`. Those files have the name of the image
+without its folder, so labelint skips the images whose name is in several
+class folders, and says how many.
+
 ## Try it on five handwritten digits
 
 Export a tiny subset of the public [Optical Recognition of Handwritten Digits
