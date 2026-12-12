@@ -452,11 +452,13 @@ jobs:
 | `path` | `.` | Dataset directory, `data.yaml` or COCO `.json`, relative to the repository root. |
 | `args` | | More flags for `labelint lint`, separated by spaces: `--deep -D --allow missing-label`. |
 | `version` | `latest` | The labelint release to run, such as `0.11.0`. Set it to keep the binary fixed when a new release comes out. |
+| `summary` | `counts` | What to write to the job summary: `counts` is one line with the number of errors, warnings and notes; `full` is the whole Markdown report, with a table per rule. `full` runs labelint a second time, so with `--deep` it takes about twice as long. A report above 1 MiB, or a labelint before 0.11.0, gets the counts. |
 
 The action works on Linux (x86_64 and ARM64), macOS (Apple silicon) and
 Windows (x86_64) runners. GitHub shows at most 10 errors and 10 warnings of a
 step as annotations; the log lists all of them, and the job summary has the
-counts. labelint stays on the `PATH` for later steps, so a failed run can keep
+counts (or the whole report with `summary: full`). labelint stays on the
+`PATH` for later steps, so a failed run can keep
 the [HTML report](#review-in-a-browser):
 
 ```yaml

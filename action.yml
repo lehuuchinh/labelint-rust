@@ -19,6 +19,14 @@ inputs:
   version:
     description: The labelint release to use, such as `0.3.0`, or `latest`.
     default: latest
+  summary:
+    description: >-
+      What to write to the job summary: counts (the default) writes one
+      line with the number of errors, warnings and notes; full writes the
+      whole Markdown report, with a table per rule. full runs labelint a
+      second time, so with --deep it takes about twice as long. A report
+      above 1 MiB, or a labelint before 0.11.0, gets the counts.
+    default: counts
 
 outputs:
   version:
@@ -106,17 +114,25 @@ runs:
         BIN: ${{ steps.setup.outputs.dir }}/labelint-${{ steps.setup.outputs.target }}/labelint
         DATASET: ${{ inputs.path }}
         ARGS: ${{ inputs.args }}
+        SUMMARY: ${{ inputs.summary }}
       run: |
         # no `set -u`: bash 3.2 on macOS treats an empty "${extra[@]}" as unset
         set -eo pipefail
         # split on spaces and newlines; read returns 1 at the end of input
         read -r -d '' -a extra <<< "$ARGS" || true
         log="$RUNNER_TEMP/labelint.log"
+        report="$RUNNER_TEMP/labelint.md"
         status=0
         "$BIN" lint "$DATASET" --output github "${extra[@]}" | tee "$log" || status=$?
         # GitHub shows only the first 10 errors and 10 warnings of a step as
-        # annotations; the log has all of them, and the summary has the counts.
-        if tail -n 1 "$log" | grep -q '^labelint: '; then
+        # annotations; the log has all of them, and the summary has the counts or
+        # the whole report. labelint before 0.11.0 has no Markdown report (exit
+        # code 2), and GitHub drops a summary above 1 MiB: both get the counts.
+        if [ "$SUMMARY" = full ] &&
+          { "$BIN" lint "$DATASET" --output markdown "${extra[@]}" > "$report" || [ $? = 1 ]; } &&
+          [ "$(wc -c < "$report")" -le 1048576 ]; then
+          cat "$report" >> "$GITHUB_STEP_SUMMARY"
+        elif tail -n 1 "$log" | grep -q '^labelint: '; then
           tail -n 1 "$log" >> "$GITHUB_STEP_SUMMARY"
         fi
         exit "$status"
