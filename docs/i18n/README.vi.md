@@ -3,9 +3,9 @@
 [English](../../README.md) | **Tiếng Việt**
 
 labelint tìm lỗi trong dataset ảnh trước khi bạn mang đi huấn luyện. Công cụ
-đọc được dataset phát hiện vật thể ở định dạng YOLO, COCO và Pascal VOC, cùng
-dataset phân loại ảnh xếp theo thư mục lớp. Đây là một file chạy duy nhất,
-không cần GPU và không cần cài gì thêm.
+đọc được dataset phát hiện vật thể ở định dạng YOLO, COCO và Pascal VOC, file
+xuất từ CVAT và Label Studio, cùng dataset phân loại ảnh xếp theo thư mục lớp.
+Đây là một file chạy duy nhất, không cần GPU và không cần cài gì thêm.
 
 Những lỗi này thường không làm chương trình huấn luyện dừng lại, nên rất khó
 nhận ra:

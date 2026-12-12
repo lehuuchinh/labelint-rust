@@ -100,6 +100,9 @@ pub enum Rule {
     ClassMissingInSplit,
     /// Class names could not be found, so class ids cannot be validated.
     NoClassNames,
+    /// A CVAT or Label Studio file holds things labelint does not check, such
+    /// as lines and keypoints.
+    NotChecked,
     /// Two images in the same split are (near-)identical.
     DuplicateImage,
     /// The same image appears in two different splits.
@@ -118,7 +121,7 @@ pub enum Rule {
 
 impl Rule {
     /// All rules, in documentation order.
-    pub const ALL: [Rule; 36] = [
+    pub const ALL: [Rule; 37] = [
         Rule::ParseError,
         Rule::MixedLabelRows,
         Rule::MixedLabelFiles,
@@ -148,6 +151,7 @@ impl Rule {
         Rule::EmptyClassFolder,
         Rule::ClassMissingInSplit,
         Rule::NoClassNames,
+        Rule::NotChecked,
         Rule::DuplicateImage,
         Rule::SplitLeakage,
         Rule::SameSourceInSplits,
@@ -189,6 +193,7 @@ impl Rule {
             Rule::EmptyClassFolder => "empty-class-folder",
             Rule::ClassMissingInSplit => "class-missing-in-split",
             Rule::NoClassNames => "no-class-names",
+            Rule::NotChecked => "not-checked",
             Rule::DuplicateImage => "duplicate-image",
             Rule::SplitLeakage => "split-leakage",
             Rule::SameSourceInSplits => "same-source-in-splits",
@@ -235,7 +240,9 @@ impl Rule {
             | Rule::UnlabeledObject
             | Rule::WrongClass
             | Rule::MisplacedBox => Severity::Warning,
-            Rule::EmptyLabel | Rule::NoClassNames | Rule::UnusablePrediction => Severity::Note,
+            Rule::EmptyLabel | Rule::NoClassNames | Rule::NotChecked | Rule::UnusablePrediction => {
+                Severity::Note
+            }
         }
     }
 
@@ -262,7 +269,9 @@ impl Rule {
             Rule::DegenerateBox => "Box has zero or negative width or height.",
             Rule::BoxOutOfBounds => "Box extends beyond the image border.",
             Rule::MissingImage => "Annotation refers to an image file that does not exist.",
-            Rule::ImagesNotFound => "A split or COCO file points to images that cannot be found.",
+            Rule::ImagesNotFound => {
+                "A split or annotation file points to images that cannot be found."
+            }
             Rule::CorruptImage => "Image file cannot be read or decoded.",
             Rule::ImageTooSmall => "Image is smaller than 10 pixels; Ultralytics skips it.",
             Rule::SizeMismatch => "Image size in the annotation differs from the real image.",
@@ -295,6 +304,9 @@ impl Rule {
                 "Class has boxes in training but none in a validation or test split."
             }
             Rule::NoClassNames => "Class names not found, so class ids cannot be validated.",
+            Rule::NotChecked => {
+                "CVAT or Label Studio annotations that labelint does not check, such as lines and keypoints."
+            }
             Rule::DuplicateImage => "Near-identical images inside one split (--deep).",
             Rule::SplitLeakage => {
                 "The same image (or, with --deep, a near-identical one) is in two splits."
@@ -353,7 +365,7 @@ impl Rule {
                 "Restore the image, or remove the label file or annotation if the image was deleted on purpose."
             }
             Rule::ImagesNotFound => {
-                "Point labelint at the images: correct `path`, `train` and `val` in data.yaml, or pass `--images DIR` with a COCO file."
+                "Point labelint at the images: correct `path`, `train` and `val` in data.yaml, or pass `--images DIR` with a COCO, CVAT or Label Studio file."
             }
             Rule::CorruptImage => {
                 "Download or export the image again. A Git LFS pointer means the images were never fetched: run `git lfs pull`."
@@ -408,6 +420,9 @@ impl Rule {
             }
             Rule::NoClassNames => {
                 "Add a data.yaml with `names`, or a classes.txt, or pass `--classes FILE`, so that class ids can be checked."
+            }
+            Rule::NotChecked => {
+                "labelint checks boxes, polygons, ellipses and CVAT's masks, and leaves everything else in the file alone. When a Label Studio task has annotations by several people, it checks the oldest one, which is the only one that Label Studio's YOLO export keeps: pick the right one there before you export."
             }
             Rule::DuplicateImage => {
                 "Keep one copy, or make sure the copies have the same labels. Copies inside one split mostly cost training time, but different labels on them teach the model two answers."

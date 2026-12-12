@@ -1,5 +1,5 @@
 name: labelint
-description: Lint a YOLO, COCO or Pascal VOC dataset and show the problems as annotations
+description: Lint a YOLO, COCO, Pascal VOC, CVAT or Label Studio dataset and show the problems as annotations
 author: lehuuchinh
 branding:
   icon: check-square

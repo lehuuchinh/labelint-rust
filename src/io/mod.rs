@@ -1,15 +1,20 @@
 //! Loading datasets from disk.
 
 mod coco;
+mod cvat;
 mod folder;
+mod labelstudio;
 mod voc;
 mod yolo;
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use crate::error::{Error, Result};
-use crate::model::{Dataset, Format, display_path};
+use crate::model::{BBox, Dataset, Format, display_path};
+use crate::rules::{Issue, Rule};
 
 pub(crate) use yolo::box_out_of_range;
 pub use yolo::{MAX_COORD, MIN_COORD, ParsedLine, img2label, parse_line as parse_yolo_line};
@@ -19,7 +24,7 @@ pub use yolo::{MAX_COORD, MIN_COORD, ParsedLine, img2label, parse_line as parse_
 pub struct LoadOptions {
     /// Force a format instead of detecting it.
     pub format: Option<Format>,
-    /// Image directory for COCO files.
+    /// Image directory for COCO, CVAT and Label Studio files.
     pub images_dir: Option<PathBuf>,
     /// File with one class name per line.
     pub classes_file: Option<PathBuf>,
@@ -30,7 +35,8 @@ pub struct LoadOptions {
     pub geometry: bool,
 }
 
-/// Loads the dataset at `path` (a directory, a YOLO `data.yaml` or a COCO `.json`).
+/// Loads the dataset at `path` (a directory, a YOLO `data.yaml`, a COCO or
+/// Label Studio `.json`, or a CVAT `.xml`).
 /// A directory of class folders is a classification dataset.
 pub fn load(path: &Path, opts: &LoadOptions) -> Result<Dataset> {
     if !path.exists() {
@@ -48,6 +54,8 @@ pub fn load(path: &Path, opts: &LoadOptions) -> Result<Dataset> {
         Format::Coco => coco::load(path, opts),
         Format::Voc => voc::load(path, opts),
         Format::ImageFolder => folder::load(path, opts),
+        Format::Cvat => cvat::load(path, opts),
+        Format::LabelStudio => labelstudio::load(path, opts),
     }
 }
 
@@ -56,9 +64,11 @@ pub fn detect_format(path: &Path) -> Result<Format> {
     if path.is_file() {
         return match extension(path).as_deref() {
             Some("yaml" | "yml") => Ok(Format::Yolo),
+            Some("json") if labelstudio::is_label_studio(path) => Ok(Format::LabelStudio),
             Some("json") => Ok(Format::Coco),
+            Some("xml") if cvat::is_cvat(path) => Ok(Format::Cvat),
             _ => Err(Error::Invalid(format!(
-                "cannot tell the format of `{}`; pass a dataset directory, a data.yaml or a COCO .json",
+                "cannot tell the format of `{}`; pass a dataset directory, a data.yaml, a COCO or Label Studio .json or a CVAT .xml",
                 path.display()
             ))),
         };
@@ -77,8 +87,18 @@ pub fn detect_format(path: &Path) -> Result<Format> {
             return Ok(Format::Voc);
         }
     }
+    // CVAT has one XML file for all images, and Pascal VOC one per image.
+    let any =
+        |ext, test: fn(&Path) -> bool| files_with_extension(path, ext).take(10).any(|p| test(&p));
     if has_extension(path, "xml") {
-        return Ok(Format::Voc);
+        return Ok(if any("xml", cvat::is_cvat) {
+            Format::Cvat
+        } else {
+            Format::Voc
+        });
+    }
+    if any("json", labelstudio::is_label_studio) {
+        return Ok(Format::LabelStudio);
     }
     if has_extension(path, "json") || coco::find_nested_json(path).is_some() {
         return Ok(Format::Coco);
@@ -102,7 +122,7 @@ pub fn detect_format(path: &Path) -> Result<Format> {
         return Ok(Format::Yolo);
     }
     Err(Error::Invalid(format!(
-        "cannot detect the dataset format of `{}`; use --format yolo|coco|voc|imagefolder",
+        "cannot detect the dataset format of `{}`; use --format yolo|coco|voc|imagefolder|cvat|labelstudio",
         path.display()
     )))
 }
@@ -159,4 +179,168 @@ pub(crate) fn parent_of_dir(dir: &Path) -> Option<PathBuf> {
     // `.`, `..` and roots: go through the absolute path.
     let abs = std::path::absolute(dir).ok()?;
     abs.parent().map(Path::to_path_buf)
+}
+
+/// The first 4 KB of a file, which tell its format.
+fn file_start(path: &Path) -> Option<String> {
+    let mut start = Vec::new();
+    fs::File::open(path)
+        .ok()?
+        .take(4096)
+        .read_to_end(&mut start)
+        .ok()?;
+    let start = String::from_utf8_lossy(&start);
+    Some(start.trim_start_matches('\u{feff}').to_string())
+}
+
+/// The file of a format that keeps the whole dataset in one. Several are
+/// usually exports of the same images, so one has to be chosen.
+fn only_file(dir: &Path, files: Vec<PathBuf>, what: &str) -> Result<PathBuf> {
+    match files.as_slice() {
+        [file] => Ok(file.clone()),
+        [] => Err(Error::Invalid(format!(
+            "no {what} file found in `{}`",
+            dir.display()
+        ))),
+        [first, ..] => Err(Error::Invalid(format!(
+            "`{}` holds {} {what} files; give one of them, for example `{}`",
+            dir.display(),
+            files.len(),
+            first.display()
+        ))),
+    }
+}
+
+/// The image directory of a dataset described by one file: the given one, or
+/// else the one near the file where `hits` finds the most images.
+fn find_image_dir(
+    file: &Path,
+    explicit: Option<&Path>,
+    hits: impl Fn(&Path) -> usize,
+) -> Option<PathBuf> {
+    if let Some(dir) = explicit {
+        return Some(dir.to_path_buf());
+    }
+    let dir = parent_dir(file);
+    let mut dirs = vec![dir.join("images"), dir.clone()];
+    if let Some(up) = parent_of_dir(&dir) {
+        dirs.extend([up.join("images"), up]);
+    }
+    let mut best = None;
+    for dir in dirs.into_iter().filter(|d| d.is_dir()) {
+        let n = hits(&dir);
+        if n > best.as_ref().map_or(0, |(most, _)| *most) {
+            best = Some((n, dir));
+        }
+    }
+    best.map(|(_, dir)| dir)
+}
+
+/// Gives the annotations of a format that names classes their ids, and drops
+/// the ones whose class is not in the list. `names` holds the class of every
+/// annotation of every item.
+fn resolve_classes(ds: &mut Dataset, names: &[Vec<String>], ids: &BTreeMap<&str, i64>) {
+    let format = ds.format;
+    for (item, names) in ds.items.iter_mut().zip(names) {
+        let annotations = std::mem::take(&mut item.annotations);
+        for (mut ann, name) in annotations.into_iter().zip(names) {
+            match ids.get(name.as_str()) {
+                Some(&id) => {
+                    ann.class_id = id;
+                    item.annotations.push(ann);
+                }
+                None => {
+                    let at = crate::lint::locate(format, item, &ann);
+                    ds.issues.push(
+                        Issue::new(
+                            Rule::ClassOutOfRange,
+                            format!("{}class `{name}` is not in the class list", at.prefix),
+                        )
+                        .at(at.file, at.line),
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// What a file holds that labelint does not check.
+#[derive(Default)]
+struct Unchecked {
+    counts: BTreeMap<&'static str, usize>,
+    labels: BTreeSet<String>,
+}
+
+impl Unchecked {
+    /// Counts one; `what` is the plural of its kind.
+    fn add(&mut self, what: &'static str, label: &str) {
+        *self.counts.entry(what).or_default() += 1;
+        if !label.is_empty() {
+            self.labels.insert(label.to_string());
+        }
+    }
+
+    fn issue(&self, file: &Path) -> Option<Issue> {
+        if self.counts.is_empty() {
+            return None;
+        }
+        let counts: Vec<String> = self
+            .counts
+            .iter()
+            .map(|(what, n)| format!("{what} ({n})"))
+            .collect();
+        Some(
+            Issue::new(
+                Rule::NotChecked,
+                format!("not checked: {}", counts.join(", ")),
+            )
+            .file(display_path(file)),
+        )
+    }
+}
+
+/// A box turned by `degrees` around `pivot`, clockwise on the screen: the
+/// upright box around it, and its corners from the former top left one.
+fn turned_box(b: &BBox, pivot: [f64; 2], degrees: f64) -> (BBox, Vec<f64>) {
+    let (sin, cos) = degrees.to_radians().sin_cos();
+    let ring: Vec<f64> = [(b.x0, b.y0), (b.x1, b.y0), (b.x1, b.y1), (b.x0, b.y1)]
+        .iter()
+        .flat_map(|(x, y)| {
+            let (x, y) = (x - pivot[0], y - pivot[1]);
+            [pivot[0] + x * cos - y * sin, pivot[1] + x * sin + y * cos]
+        })
+        .collect();
+    (ring_bbox(&ring), ring)
+}
+
+/// An ellipse turned by `degrees` around its centre: the upright box around
+/// it, and a polygon with 36 corners.
+fn ellipse([cx, cy]: [f64; 2], [rx, ry]: [f64; 2], degrees: f64) -> (BBox, Vec<f64>) {
+    let (sin, cos) = degrees.to_radians().sin_cos();
+    let ring = (0..36)
+        .flat_map(|i| {
+            let (s, c) = f64::from(i * 10).to_radians().sin_cos();
+            let (x, y) = (rx * c, ry * s);
+            [cx + x * cos - y * sin, cy + x * sin + y * cos]
+        })
+        .collect();
+    let (w, h) = ((rx * cos).hypot(ry * sin), (rx * sin).hypot(ry * cos));
+    (BBox::from_cxcywh(cx, cy, 2.0 * w, 2.0 * h), ring)
+}
+
+/// The box around the points of a ring (`x y x y ...`).
+fn ring_bbox(ring: &[f64]) -> BBox {
+    let mut b = BBox {
+        x0: f64::INFINITY,
+        y0: f64::INFINITY,
+        x1: f64::NEG_INFINITY,
+        y1: f64::NEG_INFINITY,
+    };
+    for p in ring.as_chunks::<2>().0 {
+        b.x0 = b.x0.min(p[0]);
+        b.y0 = b.y0.min(p[1]);
+        b.x1 = b.x1.max(p[0]);
+        b.y1 = b.y1.max(p[1]);
+    }
+    b
 }

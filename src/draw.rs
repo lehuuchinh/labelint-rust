@@ -9,7 +9,7 @@ use image::imageops::{self, FilterType};
 use image::{DynamicImage, ImageDecoder, ImageReader, Rgb, RgbImage};
 
 use crate::error::{Error, Result};
-use crate::model::{Annotation, Dataset, Item, Shape, Space, display_path};
+use crate::model::{Annotation, Dataset, Format, Item, Shape, Space, display_path};
 
 /// What to draw.
 #[derive(Debug, Clone, Copy)]
@@ -187,7 +187,7 @@ pub fn draw(ds: &Dataset, index: usize, opts: &DrawOptions) -> Result<Drawing> {
         let Some(b) = boxes[k] else { continue };
         let (x0, y0) = to_canvas(b[0], b[1]);
         let (x1, y1) = to_canvas(b[2], b[3]);
-        if ann.shape != Shape::Polygon || lit {
+        if !matches!(ann.shape, Shape::Polygon | Shape::OrientedBox) || lit {
             rect(&mut canvas, (x0, y0), (x1, y1), t, color);
         }
         for (x, y) in pixel_keypoints(ann, iw, ih) {
@@ -455,8 +455,8 @@ fn legend(
         };
         let shape = match ann.shape {
             Shape::Box => String::new(),
-            Shape::Polygon if ds.oriented => String::from(", oriented box"),
             Shape::Polygon => String::from(", polygon"),
+            Shape::OrientedBox => String::from(", oriented box"),
             Shape::Keypoints => String::from(", with keypoints"),
         };
         // The values as a YOLO line writes them, to spot typos.
@@ -475,6 +475,7 @@ fn legend(
         };
         let at = match (ann.line, ann.source_id) {
             (Some(l), _) => format!(", line {l}"),
+            (None, Some(n)) if ds.format == Format::LabelStudio => format!(", region {n}"),
             (None, Some(id)) => format!(", annotation id {id}"),
             _ => String::new(),
         };

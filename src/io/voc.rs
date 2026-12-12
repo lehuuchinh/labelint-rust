@@ -83,31 +83,12 @@ pub(crate) fn load(path: &Path, opts: &LoadOptions) -> Result<Dataset> {
             .into_iter()
             .collect(),
     };
-    let ids: HashMap<&str, i64> = class_names
+    let ids = class_names
         .iter()
         .enumerate()
         .map(|(i, n)| (n.as_str(), i as i64))
         .collect();
-    for (item, item_names) in ds.items.iter_mut().zip(&names) {
-        let label = item.label_display();
-        let mut kept = Vec::with_capacity(item.annotations.len());
-        for (mut ann, name) in item.annotations.drain(..).zip(item_names) {
-            match ids.get(name.as_str()) {
-                Some(&id) => {
-                    ann.class_id = id;
-                    kept.push(ann);
-                }
-                None => ds.issues.push(
-                    Issue::new(
-                        Rule::ClassOutOfRange,
-                        format!("class `{name}` is not in the class list"),
-                    )
-                    .at(label.clone(), ann.line),
-                ),
-            }
-        }
-        item.annotations = kept;
-    }
+    super::resolve_classes(&mut ds, &names, &ids);
     ds.classes = class_names
         .into_iter()
         .enumerate()

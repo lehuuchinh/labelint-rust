@@ -5,7 +5,8 @@
 //!
 //! YOLO allows one kind of line per dataset, so the YOLO output is a pose
 //! dataset when any object has keypoints, a segmentation dataset when any
-//! object has a polygon, and a box dataset otherwise. A pose line has no room
+//! object has a polygon, an OBB dataset when boxes are turned, and a box
+//! dataset otherwise. A pose line has no room
 //! for a polygon, and a segmentation dataset writes boxes as rectangles; the
 //! [`ConvertReport`] counts both.
 
@@ -17,7 +18,7 @@ use std::path::{Component, Path, PathBuf};
 use serde::Serialize;
 
 use crate::error::{Error, Result};
-use crate::model::{Annotation, Dataset, Format, Geometry, Item, Shape, Space};
+use crate::model::{Annotation, BBox, Dataset, Format, Geometry, Item, Shape, Space};
 
 /// The format to write.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -330,11 +331,18 @@ fn keypoints_in_image(
     points
 }
 
+/// The four corners of a box as `x y x y ...`.
+fn box_ring(b: &BBox) -> Vec<f64> {
+    vec![b.x0, b.y0, b.x1, b.y0, b.x1, b.y1, b.x0, b.y1]
+}
+
 /// The kind of line a YOLO dataset is written with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum YoloKind {
     Boxes,
     Segments,
+    /// The four corners of every box.
+    Oriented,
     /// Keypoints per object and values per keypoint.
     Pose(usize, usize),
 }
@@ -354,7 +362,15 @@ fn yolo_kind(ds: &Dataset) -> YoloKind {
         };
         return YoloKind::Pose(k, dims);
     }
-    if geometries().any(|g| !g.polygons.is_empty()) {
+    let has = |shape| {
+        ds.items
+            .iter()
+            .flat_map(|i| &i.annotations)
+            .any(|a| a.shape == shape)
+    };
+    if has(Shape::OrientedBox) && !has(Shape::Polygon) {
+        YoloKind::Oriented
+    } else if geometries().any(|g| !g.polygons.is_empty()) {
         YoloKind::Segments
     } else {
         YoloKind::Boxes
@@ -392,6 +408,20 @@ fn to_yolo(ds: &Dataset, opts: &ConvertOptions) -> Result<ConvertReport> {
             let mut was_clipped = clipped != pb;
             let mut line = class.to_string();
             match kind {
+                YoloKind::Oriented => {
+                    // An oriented box keeps its corners outside the image, as
+                    // in DOTA: clipped, it would not be a rectangle.
+                    let ring = match geometry.as_ref().and_then(|g| g.polygons.first()) {
+                        Some(ring) => {
+                            was_clipped = false;
+                            ring.clone()
+                        }
+                        None => box_ring(&clipped),
+                    };
+                    for p in ring.chunks(2) {
+                        line.push_str(&format!(" {:.6} {:.6}", p[0] / fw, p[1] / fh));
+                    }
+                }
                 YoloKind::Segments => {
                     let rings = geometry.as_ref().map(|g| g.polygons.as_slice());
                     let ring = match rings {
@@ -409,8 +439,7 @@ fn to_yolo(ds: &Dataset, opts: &ConvertOptions) -> Result<ConvertReport> {
                         }
                         _ => {
                             report.boxes_as_polygons += 1;
-                            let b = clipped;
-                            vec![b.x0, b.y0, b.x1, b.y0, b.x1, b.y1, b.x0, b.y1]
+                            box_ring(&clipped)
                         }
                     };
                     for p in ring.chunks(2) {

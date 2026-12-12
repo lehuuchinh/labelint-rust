@@ -3,7 +3,7 @@ name = "labelint"
 version = "0.12.0"
 edition = "2024"
 rust-version = "1.88"
-description = "A fast linter for computer-vision datasets: finds broken labels, train/val leakage and format problems in YOLO, COCO, Pascal VOC and class-folder datasets."
+description = "A fast linter for computer-vision datasets: finds broken labels, train/val leakage and format problems in YOLO, COCO, Pascal VOC, CVAT, Label Studio and class-folder datasets."
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/lehuuchinh/labelint-rust"
 readme = "README.md"
@@ -23,7 +23,7 @@ rayon = "1.12.0"
 regex = "1.13.2"
 roxmltree = "0.21.2"
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = { version = "1.0.154", features = ["preserve_order"] }
+serde_json = { version = "1.0.154", features = ["preserve_order", "raw_value"] }
 thiserror = "2.0.21"
 toml = { version = "1.2.3", default-features = false, features = ["parse", "serde", "std"] }
 yaml-rust2 = "0.13.2"

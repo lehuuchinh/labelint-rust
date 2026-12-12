@@ -416,7 +416,20 @@ pub(crate) fn locate(format: Format, item: &Item, ann: &Annotation) -> Where {
                 name,
             }
         }
-        Format::Yolo | Format::Voc | Format::ImageFolder => Where {
+        Format::LabelStudio => {
+            let name = format!("region {}", ann.source_id.unwrap_or_default());
+            Where {
+                file,
+                line: None,
+                prefix: format!(
+                    "task {}, {name} on `{}`: ",
+                    item.source_id.as_deref().unwrap_or("?"),
+                    item.rel_name
+                ),
+                name,
+            }
+        }
+        Format::Yolo | Format::Voc | Format::Cvat | Format::ImageFolder => Where {
             file,
             line: ann.line,
             prefix: String::new(),
@@ -428,18 +441,23 @@ pub(crate) fn locate(format: Format, item: &Item, ann: &Annotation) -> Where {
     }
 }
 
-/// The four corners of an annotation of an oriented dataset, scaled to pixels
-/// when the image size is known.
-fn corners(ds: &Dataset, ann: &Annotation, size: Option<(u32, u32)>) -> Option<Vec<obb::Point>> {
-    if !ds.oriented {
+/// The four corners of an oriented box, scaled to pixels when the image size
+/// is known.
+fn corners(ann: &Annotation, size: Option<(u32, u32)>) -> Option<Vec<obb::Point>> {
+    if ann.shape != Shape::OrientedBox {
         return None;
     }
     let ring = ann.geometry.as_ref()?.polygons.first()?;
-    let (sx, sy) = match size {
-        Some((w, h)) => (f64::from(w), f64::from(h)),
-        None => (1.0, 1.0),
-    };
+    let (sx, sy) = scale(ann, size);
     (ring.len() == 8).then(|| obb::points(ring, sx, sy))
+}
+
+/// What turns the coordinates of `ann` into pixels.
+fn scale(ann: &Annotation, size: Option<(u32, u32)>) -> (f64, f64) {
+    match (ann.space, size) {
+        (Space::Normalized, Some((w, h))) => (f64::from(w), f64::from(h)),
+        _ => (1.0, 1.0),
+    }
 }
 
 /// An annotation that can be compared with the others of its image.
@@ -447,15 +465,15 @@ struct Valid<'a> {
     index: usize,
     ann: &'a Annotation,
     at: Where,
-    /// The hull and area of an oriented box.
-    turned: Option<(Vec<obb::Point>, f64)>,
+    /// The corners and area, when the image has oriented boxes.
+    hull: Option<(Vec<obb::Point>, f64)>,
 }
 
 impl Valid<'_> {
     /// Intersection over union with another annotation, at least when it
     /// reaches `min`: below that, the result can be 0.
     fn iou(&self, other: &Valid<'_>, min: f64) -> f64 {
-        let (Some((a, area_a)), Some((b, area_b))) = (&self.turned, &other.turned) else {
+        let (Some((a, area_a)), Some((b, area_b))) = (&self.hull, &other.hull) else {
             return self.ann.bbox.iou(&other.ann.bbox);
         };
         // Two boxes of very different size cannot reach `min`.
@@ -513,10 +531,12 @@ fn check_item(ctx: &Ctx<'_>, item: &Item) -> Vec<Issue> {
         );
     }
     if item.label_missing {
-        let msg = if ctx.ds.format.is_classification() {
-            "image is not in a class folder, so it has no class"
-        } else {
-            "image has no label file"
+        let msg = match ctx.ds.format {
+            Format::ImageFolder => "image is not in a class folder, so it has no class",
+            Format::LabelStudio => {
+                "task has no annotation; a YOLO export writes an empty label file for it, so it trains as an image without objects"
+            }
+            _ => "image has no label file",
         };
         out.push(Issue::new(Rule::MissingLabel, msg).file(item.image_display()));
     } else if item.label_empty {
@@ -562,7 +582,7 @@ fn check_item(ctx: &Ctx<'_>, item: &Item) -> Vec<Issue> {
             continue;
         }
 
-        let turned = corners(ctx.ds, ann, size).map(obb::hull);
+        let turned = corners(ann, size).map(obb::hull);
         if let Some(hull) = &turned {
             // Corners written with six decimals are a little off the line.
             let (long, short) = obb::sides(hull);
@@ -582,7 +602,7 @@ fn check_item(ctx: &Ctx<'_>, item: &Item) -> Vec<Issue> {
         }
 
         let pixels = match &turned {
-            Some(hull) => size.map(|_| obb::sides(hull)),
+            Some(hull) => (size.is_some() || ann.space == Space::Pixel).then(|| obb::sides(hull)),
             None => ann.pixel_bbox(size).map(|b| (b.width(), b.height())),
         };
         if let Some((w, h)) = pixels {
@@ -609,11 +629,20 @@ fn check_item(ctx: &Ctx<'_>, item: &Item) -> Vec<Issue> {
                 index: k,
                 ann,
                 at,
-                turned: turned.map(|hull| {
+                hull: turned.map(|hull| {
                     let area = obb::area(&hull);
                     (hull, area)
                 }),
             });
+        }
+    }
+    // An upright box next to oriented ones is compared as one of them.
+    if valid.iter().any(|v| v.hull.is_some()) {
+        for v in valid.iter_mut().filter(|v| v.hull.is_none()) {
+            let (sx, sy) = scale(v.ann, size);
+            let b = v.ann.bbox.scale(sx, sy);
+            let ring = [b.x0, b.y0, b.x1, b.y0, b.x1, b.y1, b.x0, b.y1];
+            v.hull = Some((obb::hull(obb::points(&ring, 1.0, 1.0)), b.area()));
         }
     }
 
@@ -722,18 +751,28 @@ fn check_mixed_label_files(ds: &Dataset) -> Vec<Issue> {
     // A file with both is skipped by Ultralytics and is `mixed-label-rows`.
     let mut splits: BTreeMap<&str, [Vec<usize>; 2]> = BTreeMap::new();
     for (i, item) in ds.items.iter().enumerate() {
-        let mut shapes = item.annotations.iter().map(|a| a.shape);
-        let kind = match shapes.next() {
-            Some(Shape::Box) if shapes.all(|s| s == Shape::Box) => 0,
-            Some(Shape::Polygon) if shapes.all(|s| s == Shape::Polygon) => 1,
-            _ => continue,
+        let corners = |a: &Annotation| matches!(a.shape, Shape::Polygon | Shape::OrientedBox);
+        let anns = &item.annotations;
+        let kind = if anns.is_empty() {
+            continue;
+        } else if anns.iter().all(|a| a.shape == Shape::Box) {
+            0
+        } else if anns.iter().all(corners) {
+            1
+        } else {
+            continue;
         };
         splits.entry(&item.split).or_default()[kind].push(i);
     }
-    let what = if ds.oriented {
-        "oriented boxes"
+    let oriented = ds
+        .items
+        .iter()
+        .flat_map(|i| &i.annotations)
+        .any(|a| a.shape == Shape::OrientedBox);
+    let (what, model) = if oriented {
+        ("oriented boxes", "an OBB")
     } else {
-        "polygons"
+        ("polygons", "a segment")
     };
     let mut out = Vec::new();
     for (split, [boxes, polygons]) in splits {
@@ -759,8 +798,7 @@ fn check_mixed_label_files(ds: &Dataset) -> Vec<Issue> {
             (
                 boxes,
                 format!(
-                    "label file has boxes, but {others} of the {total} labelled images in {place} have {what}; Ultralytics refuses to train {} model on a split that has both",
-                    if ds.oriented { "an OBB" } else { "a segment" }
+                    "label file has boxes, but {others} of the {total} labelled images in {place} have {what}; Ultralytics refuses to train {model} model on a split that has both"
                 ),
             )
         };

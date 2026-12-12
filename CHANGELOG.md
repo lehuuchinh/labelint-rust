@@ -8,6 +8,18 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- labelint reads the files of two annotation tools, so mistakes can be found
+  before the dataset is exported and corrected where they were made:
+  `annotations.xml` of CVAT (for images and for video) and the JSON or JSON-MIN
+  export of Label Studio. Every command works on them except `fix`, which
+  leaves them alone. In coco128, dota8, carparts-seg, crack-seg, package-seg
+  and brain-tumor, written in both formats, `lint` finds the same box problems
+  as in the YOLO files, and a file with a million boxes takes 1.5 s.
+- `labelint convert` writes YOLO OBB from turned boxes. Label Studio's plain
+  YOLO export writes a turned box as if it were upright, and for a task with
+  several annotations it keeps the oldest without saying so; labelint says it.
+- New rule `not-checked` (note): what a CVAT or Label Studio file holds that
+  labelint does not check, such as lines and keypoints.
 - Oriented boxes (YOLO OBB, a class and four corners) are checked as what they
   are, and not through the upright box around them. Corners on one line are a
   `degenerate-box`, `tiny-box` and `extreme-aspect-ratio` measure the sides of
