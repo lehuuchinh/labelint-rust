@@ -25,13 +25,6 @@ All notable changes to this project are documented here. The format follows
   and notes; `full` writes the whole Markdown report, with a table per rule.
   `full` runs labelint a second time, so with `--deep` it takes about twice as
   long. A report above 1 MiB, or a labelint before 0.11.0, gets the counts.
-- The GitHub Action has a `summary` input: `counts` (the default) writes one
-  line with the number of errors, warnings and notes to the job summary, or
-  `full` writes the whole Markdown report (a table per rule) to
-  `$GITHUB_STEP_SUMMARY`. `full` runs labelint again with `--output
-  markdown`, so with `--deep` it takes about twice as long; labelint
-  0.10.0 does not know `--output markdown`, and then the one line is kept
-  (#131).
 
 ### Fixed
 

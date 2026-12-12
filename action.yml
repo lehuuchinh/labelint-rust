@@ -22,12 +22,10 @@ inputs:
   summary:
     description: >-
       What to write to the job summary: counts (the default) writes one
-      line with the number of errors, warnings and notes, or full writes
-      the whole Markdown report (a table per rule) to $GITHUB_STEP_SUMMARY.
-      full runs labelint again with --output markdown, so with --deep it
-      takes about twice as long. GitHub refuses a summary above 1 MiB;
-      --max-per-rule limits the rows. labelint 0.10.0 does not know
-      --output markdown, and then the one line is kept.
+      line with the number of errors, warnings and notes; full writes the
+      whole Markdown report, with a table per rule. full runs labelint a
+      second time, so with --deep it takes about twice as long. A report
+      above 1 MiB, or a labelint before 0.11.0, gets the counts.
     default: counts
 
 outputs:
@@ -117,7 +115,6 @@ runs:
         DATASET: ${{ inputs.path }}
         ARGS: ${{ inputs.args }}
         SUMMARY: ${{ inputs.summary }}
-        VERSION: ${{ steps.setup.outputs.version }}
       run: |
         # no `set -u`: bash 3.2 on macOS treats an empty "${extra[@]}" as unset
         set -eo pipefail
@@ -127,16 +124,10 @@ runs:
         report="$RUNNER_TEMP/labelint.md"
         status=0
         "$BIN" lint "$DATASET" --output github "${extra[@]}" | tee "$log" || status=$?
-        if [ "$SUMMARY" = full ]; then
-          # Try to generate a Markdown report. labelint before 0.11.0 has no
-          # Markdown report (exit code 2), and GitHub drops a summary above 1 MiB:
-          # both get the counts.
-          "$BIN" lint "$DATASET" --output markdown "${extra[@]}" > "$report" || [ $? = 1 ]
-          if [ "$(wc -c < "$report")" -le 1048576 ]; then
-            cat "$report" >> "$GITHUB_STEP_SUMMARY"
-          elif tail -n 1 "$log" | grep -q '^labelint: '; then
-            tail -n 1 "$log" >> "$GITHUB_STEP_SUMMARY"
-          fi
+        if [ "$SUMMARY" = full ] &&
+          { "$BIN" lint "$DATASET" --output markdown "${extra[@]}" > "$report" || [ $? = 1 ]; } &&
+          [ "$(wc -c < "$report")" -le 1048576 ]; then
+          cat "$report" >> "$GITHUB_STEP_SUMMARY"
         elif tail -n 1 "$log" | grep -q '^labelint: '; then
           tail -n 1 "$log" >> "$GITHUB_STEP_SUMMARY"
         fi
