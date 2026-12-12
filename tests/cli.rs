@@ -1354,7 +1354,7 @@ fn stats_and_rules_commands() {
     let (code, stdout, _) = labelint(&["rules"]);
     assert_eq!(code, 0);
     let line_count = stdout.lines().count();
-    assert_eq!(line_count, 37);
+    assert_eq!(line_count, 38);
     assert!(stdout.contains("split-leakage") && stdout.contains("wrong-class"));
 
     let (code, stdout, _) = labelint(&["rules", "--output", "json"]);
@@ -3206,4 +3206,42 @@ fn a_moved_copy_in_val_leaks() {
         "{message}"
     );
     assert!(leak["file"].as_str().unwrap().ends_with("b.png"));
+}
+
+#[test]
+fn embed_says_what_it_needs() {
+    let dir = TempDir::new("embed");
+    let run = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_labelint"))
+            .args(["lint", s(&dir.path().join("ds")), "--embed"])
+            .args(args)
+            .env("HF_HUB_CACHE", dir.path())
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2), "{out:?}");
+        assert!(out.stdout.is_empty(), "{out:?}");
+        String::from_utf8(out.stderr).unwrap()
+    };
+    for i in 0..10 {
+        dir.noise(&format!("ds/train/cat/{i}.png"), 32, 32, i);
+    }
+    dir.noise("ds/train/dog/0.png", 32, 32, 100);
+    // labelint does not download the model, but says how to get it.
+    let err = run(&[]);
+    assert!(err.contains("hf download facebook/dinov2-small model.safetensors"));
+    assert!(err.contains("--embed-model"), "{err}");
+
+    dir.write("other.safetensors", "not a model");
+    let model = dir.path().join("other.safetensors");
+    let err = run(&["--embed-model", s(&model)]);
+    assert!(err.contains("only one with at least 10 examples"), "{err}");
+
+    for i in 1..10 {
+        dir.noise(&format!("ds/train/dog/{i}.png"), 32, 32, 100 + i);
+    }
+    let err = run(&["--embed-model", s(&model)]);
+    assert!(
+        err.contains("not the model.safetensors of facebook/dinov2-small"),
+        "{err}"
+    );
 }

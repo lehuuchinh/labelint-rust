@@ -115,13 +115,15 @@ pub enum Rule {
     WrongClass,
     /// A model's box for the same class only partly overlaps the label (`--predictions`).
     MisplacedBox,
+    /// An object or image looks like those of another class (`--embed`).
+    SuspectClass,
     /// Predictions that cannot be read or match no image (`--predictions`).
     UnusablePrediction,
 }
 
 impl Rule {
     /// All rules, in documentation order.
-    pub const ALL: [Rule; 37] = [
+    pub const ALL: [Rule; 38] = [
         Rule::ParseError,
         Rule::MixedLabelRows,
         Rule::MixedLabelFiles,
@@ -158,6 +160,7 @@ impl Rule {
         Rule::UnlabeledObject,
         Rule::WrongClass,
         Rule::MisplacedBox,
+        Rule::SuspectClass,
         Rule::UnusablePrediction,
     ];
 
@@ -200,6 +203,7 @@ impl Rule {
             Rule::UnlabeledObject => "unlabeled-object",
             Rule::WrongClass => "wrong-class",
             Rule::MisplacedBox => "misplaced-box",
+            Rule::SuspectClass => "suspect-class",
             Rule::UnusablePrediction => "unusable-prediction",
         }
     }
@@ -239,7 +243,8 @@ impl Rule {
             | Rule::SameSourceInSplits
             | Rule::UnlabeledObject
             | Rule::WrongClass
-            | Rule::MisplacedBox => Severity::Warning,
+            | Rule::MisplacedBox
+            | Rule::SuspectClass => Severity::Warning,
             Rule::EmptyLabel | Rule::NoClassNames | Rule::NotChecked | Rule::UnusablePrediction => {
                 Severity::Note
             }
@@ -323,6 +328,7 @@ impl Rule {
             Rule::MisplacedBox => {
                 "A model's box for the same class only partly overlaps the label (--predictions)."
             }
+            Rule::SuspectClass => "An object or image looks like those of another class (--embed).",
             Rule::UnusablePrediction => {
                 "Predictions that cannot be read or match no image (--predictions)."
             }
@@ -441,6 +447,9 @@ impl Rule {
             }
             Rule::MisplacedBox => {
                 "Compare the label with the model's box, and draw the label again if it is off."
+            }
+            Rule::SuspectClass => {
+                "Look at the object and correct its class if the label is wrong. If the same two classes come up again and again, they may overlap: write down where one ends and the other begins, or merge them."
             }
             Rule::UnusablePrediction => {
                 "Check the predictions: their file names must match the images, and YOLO prediction lines need a confidence column (`save_conf=True`). For a classification dataset, the CSV columns must have the names of the class folders."

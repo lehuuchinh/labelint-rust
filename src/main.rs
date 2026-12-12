@@ -48,7 +48,7 @@ impl ColorArg {
 #[derive(Subcommand)]
 enum Command {
     /// Check a dataset for broken labels, missing files and train/val leakage
-    Lint(LintArgs),
+    Lint(Box<LintArgs>),
     /// Print dataset statistics
     Stats(StatsArgs),
     /// Convert a dataset to YOLO or COCO
@@ -194,6 +194,15 @@ struct LintArgs {
     /// Ignore predictions below this confidence (--predictions) [default: 0.5]
     #[arg(long, value_name = "CONF")]
     pred_conf: Option<f64>,
+    /// Look at every labelled object with DINOv2, a vision model, and report
+    /// those that look like another class. Runs on the CPU: expect minutes for
+    /// ten thousand objects
+    #[arg(long)]
+    embed: bool,
+    /// The weights for --embed: the model.safetensors of
+    /// facebook/dinov2-small [default: the copy in the Hugging Face cache]
+    #[arg(long, value_name = "FILE", requires = "embed")]
+    embed_model: Option<PathBuf>,
     /// Write the report to FILE instead of standard output
     #[arg(long, value_name = "FILE")]
     output_file: Option<PathBuf>,
@@ -417,7 +426,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
     match cli.command {
         Command::Lint(args) => {
             let p = palette(args.output_file.is_some());
-            lint(args, &p)
+            lint(&args, &p)
         }
         Command::Stats(args) => {
             let p = palette(args.output_file.is_some());
@@ -446,7 +455,7 @@ fn settings(dataset: &Path, config: Option<&Path>, no_config: bool) -> Result<Op
     })
 }
 
-fn lint(args: LintArgs, p: &Palette) -> Result<ExitCode> {
+fn lint(args: &LintArgs, p: &Palette) -> Result<ExitCode> {
     let config = settings(&args.dataset.path, args.config.as_deref(), args.no_config)?;
     let c = config
         .as_ref()
@@ -496,6 +505,10 @@ fn lint(args: LintArgs, p: &Palette) -> Result<ExitCode> {
         bail!("the HTML report is a file: add `--output-file report.html`");
     }
     let start = Instant::now();
+    let embed_model = args
+        .embed
+        .then(|| labelint::suspect::find_model(args.embed_model.as_deref()))
+        .transpose()?;
     let mut ds = args.dataset.load()?;
     let mut allowed: HashSet<Rule> = args.allow.iter().copied().collect();
     if let Some(cfg) = &config {
@@ -513,8 +526,11 @@ fn lint(args: LintArgs, p: &Palette) -> Result<ExitCode> {
             issues.extend(preds.issues.iter().cloned());
             issues.extend(labelint::predict::check(&ds, &preds, pred_conf));
         }
-        labelint::lint::sort_issues(&mut issues);
     }
+    if let Some(model) = &embed_model {
+        issues.extend(labelint::suspect::check(&ds, model, opts.progress)?);
+    }
+    labelint::lint::sort_issues(&mut issues);
     issues.retain(|i| !allowed.contains(&i.rule));
     if let Some(cfg) = &config {
         cfg.apply(&mut issues);

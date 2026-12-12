@@ -8,6 +8,13 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- `lint --embed` finds wrong labels without a trained model (new rule
+  `suspect-class`). DINOv2-small turns every labelled object, or every image of
+  a class folder, into a vector, and labelint reports those that look like
+  another class. In african-wildlife it reports seven boxes, and all seven are
+  wrong. The model runs on the CPU, inside labelint: no Python, no GPU and no
+  other library. labelint does not download the weights (88 MB); it finds them
+  in the Hugging Face cache or takes `--embed-model FILE`.
 - labelint reads the files of two annotation tools, so mistakes can be found
   before the dataset is exported and corrected where they were made:
   `annotations.xml` of CVAT (for images and for video) and the JSON or JSON-MIN
