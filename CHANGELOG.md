@@ -14,6 +14,11 @@ All notable changes to this project are documented here. The format follows
   for every class, so that torchvision and Ultralytics give the classes the
   same ids. After an 80/20 split of CIFAR-10, `lint --deep` finds no val image
   with a copy in train, and 424 of 12,000 with `--group none`.
+- The HTML report can be reviewed with the keyboard: each picture is a button
+  that Tab reaches and Enter or Space opens, the left and right arrow keys (or
+  the Previous and Next buttons) step through the issues of the current filter,
+  and closing the enlarged picture puts the focus back on the one that was
+  opened (#129).
 
 ### Fixed
 
