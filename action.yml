@@ -124,6 +124,10 @@ runs:
         report="$RUNNER_TEMP/labelint.md"
         status=0
         "$BIN" lint "$DATASET" --output github "${extra[@]}" | tee "$log" || status=$?
+        # GitHub shows only the first 10 errors and 10 warnings of a step as
+        # annotations; the log has all of them, and the summary has the counts or
+        # the whole report. labelint before 0.11.0 has no Markdown report (exit
+        # code 2), and GitHub drops a summary above 1 MiB: both get the counts.
         if [ "$SUMMARY" = full ] &&
           { "$BIN" lint "$DATASET" --output markdown "${extra[@]}" > "$report" || [ $? = 1 ]; } &&
           [ "$(wc -c < "$report")" -le 1048576 ]; then
