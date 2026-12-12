@@ -9,7 +9,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::error::{Error, Result};
-use crate::model::{Dataset, Format};
+use crate::model::{Dataset, Format, display_path};
 
 pub(crate) use yolo::box_out_of_range;
 pub use yolo::{MAX_COORD, MIN_COORD, ParsedLine, img2label, parse_line as parse_yolo_line};
@@ -88,7 +88,17 @@ pub fn detect_format(path: &Path) -> Result<Format> {
     if folder::looks_like(path) {
         return Ok(Format::ImageFolder);
     }
-    if has_extension(path, "txt") || path.join("images").is_dir() {
+    // Stanford Dogs and CUB-200 keep their class folders in `images/`. Read as
+    // YOLO, every image would lack a label.
+    let images = path.join("images");
+    if folder::looks_like(&images) {
+        return Err(Error::Invalid(format!(
+            "`{}` holds folders of images and there are no labels: for a classification dataset, give `{}`; for a YOLO dataset without labels, add --format yolo",
+            display_path(&images),
+            display_path(&images)
+        )));
+    }
+    if has_extension(path, "txt") || images.is_dir() {
         return Ok(Format::Yolo);
     }
     Err(Error::Invalid(format!(
