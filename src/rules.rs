@@ -69,7 +69,8 @@ pub enum Rule {
     ImageTooSmall,
     /// The image size written in the annotation differs from the real image.
     SizeMismatch,
-    /// A COCO file has duplicate ids or dangling references.
+    /// A COCO file has duplicate ids or dangling references, or gives a
+    /// category id to another class than an earlier file does.
     InvalidReference,
     /// An image has no label file.
     MissingLabel,
@@ -280,7 +281,9 @@ impl Rule {
             Rule::CorruptImage => "Image file cannot be read or decoded.",
             Rule::ImageTooSmall => "Image is smaller than 10 pixels; Ultralytics skips it.",
             Rule::SizeMismatch => "Image size in the annotation differs from the real image.",
-            Rule::InvalidReference => "COCO file has duplicate ids or dangling references.",
+            Rule::InvalidReference => {
+                "COCO file has duplicate ids, dangling references, or a category id that is another class in another file."
+            }
             Rule::MissingLabel => "Image has no label file (trainers treat it as background).",
             Rule::EmptyLabel => "Label file is empty (background image).",
             Rule::DuplicateBox => "Two boxes of the same class cover the same object.",
@@ -383,7 +386,7 @@ impl Rule {
                 "Find out which size is right. If the image was resized after labelling, scale the boxes by the ratio of the sizes or export the labels again. If the size in the annotation is wrong (EXIF rotation is a common cause), correct its width and height."
             }
             Rule::InvalidReference => {
-                "Give every image and annotation its own id, and remove annotations that point at an image or category that does not exist."
+                "Give every image and annotation its own id, and remove annotations that point at an image or category that does not exist. Give each class the same category id in every file: trainers read the ids, so a class with another id in the validation file is scored as another class. `labelint convert` goes by the names and writes one class list for all splits."
             }
             Rule::MissingLabel => {
                 "If the image shows none of the dataset's objects, this is fine: trainers use it as a background image (create an empty label file, or allow the rule). Otherwise, label it."

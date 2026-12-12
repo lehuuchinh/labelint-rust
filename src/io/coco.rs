@@ -95,23 +95,21 @@ pub(crate) fn load(path: &Path, opts: &LoadOptions) -> Result<Dataset> {
     }
 
     let mut ds = Dataset::new(Format::Coco, root);
-    let mut categories = BTreeMap::new();
+    let mut categories = Categories::default();
     for file in &files {
         load_file(&mut ds, file, opts, &mut categories)?;
     }
-    if let Some(class_file) = &opts.classes_file {
+    ds.classes = if let Some(class_file) = &opts.classes_file {
         // An explicit class list replaces the categories, ids taken by position.
-        categories = read_class_names(class_file)?
+        read_class_names(class_file)?
             .into_iter()
             .enumerate()
-            .map(|(i, n)| (i as i64, n))
-            .collect();
-    }
-    ds.classes_known = !categories.is_empty();
-    ds.classes = categories
-        .into_iter()
-        .map(|(id, name)| Class { id, name })
-        .collect();
+            .map(|(i, name)| Class { id: i as i64, name })
+            .collect()
+    } else {
+        categories.finish(&mut ds.items)
+    };
+    ds.classes_known = !ds.classes.is_empty();
     if !ds.classes_known {
         ds.issues.push(Issue::new(
             Rule::NoClassNames,
@@ -119,6 +117,136 @@ pub(crate) fn load(path: &Path, opts: &LoadOptions) -> Result<Dataset> {
         ));
     }
     Ok(ds)
+}
+
+/// The categories of all files. Each COCO file defines its own ids, so two
+/// files can give one id to two classes. The first file keeps the id, and the
+/// later file's annotations follow the name.
+#[derive(Default)]
+struct Categories {
+    /// The name of each id, and the file it comes from.
+    by_id: BTreeMap<i64, (String, String)>,
+    /// Names whose id another file has taken. Their annotations hold a
+    /// [`placeholder`] until every file is read and free ids are known.
+    moved: Vec<String>,
+}
+
+impl Categories {
+    /// Adds the categories of one file. Returns the ids that are another class
+    /// in an earlier file, each with the id to use instead.
+    fn add(
+        &mut self,
+        file: &str,
+        categories: Vec<CocoCategory>,
+        issues: &mut Vec<Issue>,
+    ) -> HashMap<i64, i64> {
+        let mut own: HashMap<i64, String> = HashMap::new();
+        let mut instead = HashMap::new();
+        // Earlier file -> what its ids are in this file and in that one.
+        let mut clashes: BTreeMap<String, Vec<(i64, String, String)>> = BTreeMap::new();
+        for CocoCategory { id, name, .. } in categories {
+            if let Some(first) = own.get(&id) {
+                if !same_name(first, &name) {
+                    issues.push(
+                        Issue::new(
+                            Rule::InvalidReference,
+                            format!("category id {id} is both `{first}` and `{name}`"),
+                        )
+                        .file(file),
+                    );
+                }
+                continue;
+            }
+            own.insert(id, name.clone());
+            match self.by_id.get(&id) {
+                None => {
+                    self.by_id.insert(id, (name, file.to_string()));
+                }
+                Some((other, _)) if same_name(other, &name) => {}
+                Some((other, earlier)) => {
+                    clashes.entry(earlier.clone()).or_default().push((
+                        id,
+                        name.clone(),
+                        other.clone(),
+                    ));
+                    let k = match self.moved.iter().position(|m| same_name(m, &name)) {
+                        Some(k) => k,
+                        None => {
+                            self.moved.push(name);
+                            self.moved.len() - 1
+                        }
+                    };
+                    instead.insert(id, placeholder(k));
+                }
+            }
+        }
+        for (earlier, ids) in clashes {
+            issues.push(
+                Issue::new(Rule::InvalidReference, describe_clashes(&earlier, &ids)).file(file),
+            );
+        }
+        instead
+    }
+
+    /// The classes of the dataset. Replaces the placeholders in `items` with
+    /// the id another file has for the name, or else with a new one.
+    fn finish(self, items: &mut [Item]) -> Vec<Class> {
+        let mut classes: Vec<Class> = self
+            .by_id
+            .into_iter()
+            .map(|(id, (name, _))| Class { id, name })
+            .collect();
+        let mut ids: HashMap<i64, i64> = HashMap::new();
+        for (k, name) in self.moved.into_iter().enumerate() {
+            let id = match classes.iter().find(|c| same_name(&c.name, &name)) {
+                Some(c) => c.id,
+                None => {
+                    let id = classes.last().map_or(0, |c| c.id.saturating_add(1));
+                    classes.push(Class { id, name });
+                    id
+                }
+            };
+            ids.insert(placeholder(k), id);
+        }
+        if !ids.is_empty() {
+            for ann in items.iter_mut().flat_map(|i| &mut i.annotations) {
+                if let Some(&id) = ids.get(&ann.class_id) {
+                    ann.class_id = id;
+                }
+            }
+        }
+        classes
+    }
+}
+
+/// A class id no dataset uses, for the `k`-th entry of [`Categories::moved`].
+fn placeholder(k: usize) -> i64 {
+    i64::MIN + k as i64
+}
+
+/// Whether two names are one class (`duplicate-class-name` compares the same way).
+fn same_name(a: &str, b: &str) -> bool {
+    a.trim().to_lowercase() == b.trim().to_lowercase()
+}
+
+/// Names up to three ids that are other classes in an earlier file.
+fn describe_clashes(earlier: &str, ids: &[(i64, String, String)]) -> String {
+    if let [(id, here, there)] = ids {
+        return format!("category id {id} is `{here}` here, but `{there}` in `{earlier}`");
+    }
+    let mut list: Vec<String> = ids
+        .iter()
+        .take(3)
+        .map(|(id, here, there)| format!("{id} is `{here}`, not `{there}`"))
+        .collect();
+    if ids.len() > 3 {
+        list.push(format!("and {} more", ids.len() - 3));
+    }
+    format!(
+        "{} category ids are other classes here than in `{earlier}`: {}",
+        ids.len(),
+        list.join("; ")
+    )
 }
 
 /// COCO files in `annotations/`, else in the directory, else one level down
@@ -176,7 +304,7 @@ fn load_file(
     ds: &mut Dataset,
     file: &Path,
     opts: &LoadOptions,
-    categories: &mut BTreeMap<i64, String>,
+    categories: &mut Categories,
 ) -> Result<()> {
     let text = fs::read_to_string(file).map_err(|e| Error::io(file, e))?;
     let coco: CocoFile = serde_json::from_str(&text).map_err(|e| Error::Json {
@@ -192,7 +320,7 @@ fn load_file(
     let disp = display_path(file);
     let split = split_name(file);
 
-    for c in coco.categories {
+    for c in &coco.categories {
         if ds.kpt_names.is_empty()
             && let Some(names) = c.keypoints.as_ref().and_then(Value::as_array)
         {
@@ -218,7 +346,11 @@ fn load_file(
                 })
                 .unwrap_or_default();
         }
-        categories.entry(c.id).or_insert(c.name);
+    }
+    let mut instead = categories.add(&disp, coco.categories, &mut ds.issues);
+    if opts.classes_file.is_some() {
+        // The class list says what each id is, whatever the file calls it.
+        instead.clear();
     }
 
     let image_dir = locate_images(file, &split, &coco.images, opts.images_dir.as_deref());
@@ -311,6 +443,7 @@ fn load_file(
             );
             continue;
         };
+        let class_id = instead.get(&class_id).copied().unwrap_or(class_id);
         let Some(bbox) = parse_bbox(ann.bbox.as_ref()) else {
             ds.issues.push(
                 Issue::new(

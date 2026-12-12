@@ -6,6 +6,15 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- COCO files that give one category id to different classes: when `train` says
+  1 is `cat` and `val` says 1 is `dog`, `lint` now reports it
+  (`invalid-reference`) with both names and files. labelint used to take the
+  first file's name for both, so `stats` counted the dogs as cats and `convert`
+  wrote them as `cat` without a warning. Every command now goes by the names.
+  Reported by @piigii (#158).
+
 ## [0.13.0] - 2026-12-12
 
 ### Added

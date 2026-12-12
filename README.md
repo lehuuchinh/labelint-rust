@@ -419,7 +419,7 @@ The format is detected from the path. You can force it with `--format`.
 | `corrupt-image` | error | Image file cannot be read or decoded. |
 | `image-too-small` | error | Image is smaller than 10 pixels; Ultralytics skips it. |
 | `size-mismatch` | error | Image size in the annotation differs from the real image. |
-| `invalid-reference` | error | COCO file has duplicate ids or dangling references. |
+| `invalid-reference` | error | COCO file has duplicate ids, dangling references, or a category id that is another class in another file. |
 | `split-leakage` | error | The same image (or, with `--deep`, a near-identical one) is in two splits. |
 | `empty-class-folder` | error | Class folder has no images; torchvision's ImageFolder refuses to load the split. |
 | `box-out-of-bounds` | warning | Box extends beyond the image border. |

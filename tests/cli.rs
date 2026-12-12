@@ -295,6 +295,167 @@ fn coco_problems_are_found() {
     assert!(mismatch["message"].as_str().unwrap().contains("100x100"));
 }
 
+/// A COCO file with one image, and one 16 x 16 box per category id in `boxes`.
+fn coco_split(dir: &TempDir, split: &str, categories: &[(i64, &str)], boxes: &[i64], seed: u32) {
+    let categories: Vec<Value> = categories
+        .iter()
+        .map(|(id, name)| serde_json::json!({"id": id, "name": name}))
+        .collect();
+    let annotations: Vec<Value> = boxes
+        .iter()
+        .enumerate()
+        .map(|(i, id)| {
+            serde_json::json!({
+                "id": i + 1, "image_id": 1, "category_id": id,
+                "bbox": [i * 16, 8, 16, 16], "area": 256, "iscrowd": 0,
+            })
+        })
+        .collect();
+    let file = serde_json::json!({
+        "images": [{"id": 1, "file_name": "a.png", "width": 64, "height": 64}],
+        "categories": categories,
+        "annotations": annotations,
+    });
+    dir.write(
+        &format!("{split}/_annotations.coco.json"),
+        &file.to_string(),
+    );
+    dir.png(&format!("{split}/a.png"), 64, 64, seed);
+}
+
+/// The class name of every box of a split, in the order of the label file,
+/// after `labelint convert --to yolo`.
+fn names_after_convert(dir: &TempDir, extra: &[&str], split: &str) -> Vec<String> {
+    let out = TempDir::new("coco-ids-yolo");
+    let mut args = vec![
+        "convert",
+        s(dir.path()),
+        "--to",
+        "yolo",
+        "--out",
+        s(out.path()),
+        "--force",
+    ];
+    args.extend_from_slice(extra);
+    let (code, stdout, stderr) = labelint(&args);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    let yaml = fs::read_to_string(out.path().join("data.yaml")).unwrap();
+    let names: Vec<&str> = yaml
+        .lines()
+        .skip_while(|l| *l != "names:")
+        .skip(1)
+        .map(|l| l.split('"').nth(1).unwrap())
+        .collect();
+    fs::read_to_string(out.path().join(format!("labels/{split}/a.txt")))
+        .unwrap()
+        .lines()
+        .map(|l| {
+            let class: usize = l.split(' ').next().unwrap().parse().unwrap();
+            names[class].to_string()
+        })
+        .collect()
+}
+
+#[test]
+fn coco_category_id_with_another_name_in_another_split() {
+    // Issue #158: both boxes were counted, and converted, as `cat`.
+    let dir = TempDir::new("coco-ids");
+    coco_split(&dir, "train", &[(1, "cat")], &[1], 1);
+    coco_split(&dir, "val", &[(1, "dog")], &[1], 2);
+
+    let (code, report) = json_lint(&[s(dir.path())]);
+    assert_eq!(code, 1);
+    let issue = find(&report, "invalid-reference");
+    assert_eq!(issue["severity"], "error");
+    let file = issue["file"].as_str().unwrap();
+    assert!(file.ends_with("val/_annotations.coco.json"), "{issue}");
+    let message = issue["message"].as_str().unwrap();
+    assert!(
+        message.starts_with("category id 1 is `dog` here, but `cat` in `")
+            && message.ends_with("train/_annotations.coco.json`"),
+        "{message}"
+    );
+
+    let (_, stdout, _) = labelint(&["stats", s(dir.path())]);
+    for name in ["cat", "dog"] {
+        let row = stdout
+            .lines()
+            .find(|l| l.split_whitespace().nth(1) == Some(name))
+            .unwrap_or_else(|| panic!("no `{name}` in {stdout}"));
+        assert!(row.contains("50.0%"), "{row}");
+    }
+    assert_eq!(names_after_convert(&dir, &[], "train"), ["cat"]);
+    assert_eq!(names_after_convert(&dir, &[], "val"), ["dog"]);
+
+    // A class list says what every id is, whatever the files call it.
+    dir.write("classes.txt", "background\nanimal\n");
+    let classes = dir.path().join("classes.txt");
+    let extra = ["--classes", s(&classes)];
+    assert_eq!(names_after_convert(&dir, &extra, "val"), ["animal"]);
+}
+
+#[test]
+fn coco_categories_are_matched_by_name_across_files() {
+    // `test` is read first, then `train`, then `val`.
+    let dir = TempDir::new("coco-ids-order");
+    coco_split(&dir, "test", &[(1, "cat"), (2, "dog")], &[1, 2], 1);
+    coco_split(
+        &dir,
+        "train",
+        &[(1, "bird"), (2, "cat"), (3, "dog"), (4, "fish"), (5, "cow")],
+        &[1, 2, 3, 4],
+        2,
+    );
+    // `bird` gets an id of its own, and it must not be one that a later file
+    // uses: 6 here.
+    coco_split(&dir, "val", &[(1, " Cat "), (6, "owl")], &[1, 6], 3);
+    let (_, report) = json_lint(&[s(dir.path())]);
+    let messages: Vec<&str> = report["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|i| i["rule"] == "invalid-reference")
+        .map(|i| i["message"].as_str().unwrap())
+        .collect();
+    assert_eq!(messages.len(), 1, "{messages:?}");
+    assert!(
+        messages[0].starts_with("2 category ids are other classes here than in `")
+            && messages[0].ends_with(": 1 is `bird`, not `cat`; 2 is `cat`, not `dog`"),
+        "{messages:?}"
+    );
+    assert_eq!(names_after_convert(&dir, &[], "test"), ["cat", "dog"]);
+    assert_eq!(
+        names_after_convert(&dir, &[], "train"),
+        ["bird", "cat", "dog", "fish"]
+    );
+    assert_eq!(names_after_convert(&dir, &[], "val"), ["cat", "owl"]);
+}
+
+#[test]
+fn coco_files_with_the_same_categories_are_fine() {
+    let dir = TempDir::new("coco-ids-same");
+    for (i, split) in ["train", "val"].into_iter().enumerate() {
+        coco_split(
+            &dir,
+            split,
+            &[(1, "cat"), (2, "dog")],
+            &[1, 2],
+            i as u32 + 1,
+        );
+    }
+    let (code, report) = json_lint(&[s(dir.path())]);
+    assert_eq!(code, 0, "{report:#}");
+    assert_eq!(rules_of(&report), Vec::<String>::new());
+
+    // One file that gives an id to two classes is wrong by itself.
+    coco_split(&dir, "train", &[(1, "cat"), (1, "dog")], &[1], 1);
+    let (_, report) = json_lint(&[s(&dir.path().join("train/_annotations.coco.json"))]);
+    assert_eq!(
+        find(&report, "invalid-reference")["message"],
+        "category id 1 is both `cat` and `dog`"
+    );
+}
+
 #[test]
 fn coco_area_far_from_the_box_is_reported() {
     // Every box is 30 x 40 = 1200 px. COCO evaluation sorts objects into
