@@ -86,7 +86,11 @@ runs:
         curl -fsSL --retry 3 -o "$archive" "$url" ||
           { echo "::error title=labelint::cannot download $url"; exit 1; }
         mkdir -p "$DIR"
-        if [ "$ext" = zip ]; then unzip -oq "$archive" -d "$DIR"; else tar xzf "$archive" -C "$DIR"; fi
+        # Windows has its own tar, which reads zip files. The tar of Git Bash does
+        # not, and the runner images no longer have unzip.
+        tar=tar
+        if [ "$ext" = zip ]; then tar="$SYSTEMROOT/System32/tar.exe"; fi
+        "$tar" -xf "$archive" -C "$DIR"
         rm "$archive"
 
     - name: Save labelint to the cache

@@ -47,6 +47,8 @@ main { padding: 16px 20px 40px; min-width: 0; }
 .loc { color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
 .pics { display: flex; flex-wrap: wrap; gap: 16px; margin-top: 10px; }
 figure { margin: 0; width: 320px; max-width: 100%; }
+.zoom { display: block; width: 100%; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: zoom-in; border-radius: 0; }
+.zoom:focus-visible .frame { outline: 3px solid var(--link); outline-offset: 2px; }
 .frame { position: relative; display: block; line-height: 0; cursor: zoom-in; outline: 1px solid var(--line); }
 .frame.hit { outline: 3px solid var(--error); }
 .frame img { width: 100%; height: auto; image-orientation: none; }
@@ -61,12 +63,21 @@ figure { margin: 0; width: 320px; max-width: 100%; }
 figcaption { margin-top: 5px; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; line-height: 1.4; }
 figcaption b { color: var(--fg); font-weight: 600; }
 #more { display: block; margin: 16px auto; padding: 7px 16px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--fg); font: inherit; cursor: pointer; }
+#copy { padding: 6px 12px; margin-bottom: 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--fg); font: inherit; cursor: pointer; }
+#copy:hover { background: var(--hover); }
+#copy[hidden] { display: none; }
 .empty { color: var(--muted); padding: 30px 0; text-align: center; }
-#lightbox { position: fixed; inset: 0; z-index: 5; background: rgba(1, 4, 9, .88); display: flex; align-items: center; justify-content: center; padding: 30px; cursor: zoom-out; }
+#lightbox { position: fixed; inset: 0; z-index: 5; background: rgba(1, 4, 9, .88); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 30px; cursor: zoom-out; }
 #lightbox[hidden] { display: none; }
 #lightbox figure { width: min(1100px, 100%); }
-#lightbox .frame { cursor: zoom-out; }
+#lightbox .frame { cursor: zoom-out; outline-color: transparent; }
 #lightbox figcaption { font-size: 14px; color: #c9d1d9; }
+#lightbox .lb-nav { display: flex; align-items: center; gap: 16px; cursor: default; }
+#lightbox .lb-nav button { padding: 6px 14px; border: 1px solid #484f58; border-radius: 6px; background: #21262d; color: #e6edf3; font: inherit; cursor: pointer; }
+#lightbox .lb-nav button:hover:not(:disabled) { background: #30363d; }
+#lightbox .lb-nav button:disabled { opacity: .4; cursor: default; }
+#lightbox .lb-nav button:focus-visible { outline: 3px solid var(--link); outline-offset: 2px; }
+#lightbox .lb-pos { color: #c9d1d9; font-size: 13px; font-variant-numeric: tabular-nums; }
 footer { color: var(--muted); font-size: 12px; margin-top: 30px; }
 @media (max-width: 760px) {
   .layout { grid-template-columns: 1fr; }
@@ -92,12 +103,13 @@ footer { color: var(--muted); font-size: 12px; margin-top: 30px; }
   <main>
     <div id="notes"></div>
     <p id="about" class="about muted"></p>
+    <button id="copy" type="button" hidden>Copy file list</button>
     <div id="list"></div>
     <button id="more" type="button" hidden>Show more</button>
     <footer id="foot"></footer>
   </main>
 </div>
-<div id="lightbox" hidden></div>
+<div id="lightbox" role="dialog" aria-label="Enlarged picture" hidden></div>
 <script id="data" type="application/json">/*LABELINT_DATA*/</script>
 <script>
 "use strict";
@@ -134,13 +146,14 @@ function classColor(id) {
 const clamp = v => Math.min(1.12, Math.max(-0.12, v));
 
 // `region`: a box that is not a label, such as the model's prediction.
-function picture(index, hitBox, caption, large, region) {
+// `nav`: where the picture sits in the lightbox's list of issues.
+function picture(index, hitBox, caption, large, region, nav) {
   const item = D.items[index];
   if (!item) return null;
   const imageHit = hitBox === -1;
   let body;
   if (item.thumb) {
-    const frame = el("div", { class: "frame" + (imageHit ? " hit" : ""), title: large ? null : "Click to enlarge" },
+    const frame = el("div", { class: "frame" + (imageHit ? " hit" : "") },
       el("img", { src: item.thumb, alt: item.name, loading: "lazy" }));
     item.boxes.forEach(([cls, x0, y0, x1, y1], k) => {
       const hit = k === hitBox;
@@ -163,8 +176,13 @@ function picture(index, hitBox, caption, large, region) {
         style: { left: `${a * 100}%`, top: `${b * 100}%`, width: `${Math.max(0, c - a) * 100}%`, height: `${Math.max(0, d - b) * 100}%` },
       }, el("span", { class: "tag" }, label)));
     }
-    if (!large) frame.addEventListener("click", () => openLightbox(index, hitBox, caption, region));
-    body = frame;
+    if (large) {
+      body = frame;
+    } else {
+      // A button around the picture: Tab reaches it and Enter or Space opens it.
+      body = el("button", { type: "button", class: "zoom", title: "Click to enlarge", "aria-label": `Enlarge ${item.name}` }, frame);
+      body.addEventListener("click", () => openLightbox(nav, body));
+    }
   } else {
     body = el("div", { class: "missing" }, item.error || "no image");
   }
@@ -174,28 +192,91 @@ function picture(index, hitBox, caption, large, region) {
       item.split ? `${item.split} · ` : "", el("a", { href: item.href, target: "_blank", rel: "noopener" }, item.name), size));
 }
 
-function openLightbox(index, hitBox, caption, region) {
-  const lb = document.getElementById("lightbox");
-  lb.replaceChildren(picture(index, hitBox, caption, true, region));
-  lb.hidden = false;
+// The pictures of the lightbox's list: each is one issue of the current filter.
+let lightbox = null;
+
+function openLightbox(nav, opener) {
+  if (!nav.list[nav.at]) return;
+  lightbox = { nav, at: nav.at, opener };
+  drawLightbox();
 }
+
+function closeLightbox() {
+  const lb = document.getElementById("lightbox");
+  if (lb.hidden) return;
+  lb.hidden = true;
+  lb.replaceChildren();
+  const opener = lightbox && lightbox.opener;
+  lightbox = null;
+  if (opener && opener.isConnected) opener.focus();
+}
+
+function stepLightbox(delta) {
+  if (!lightbox) return;
+  const at = lightbox.at + delta;
+  if (!lightbox.nav.list[at]) return;
+  lightbox.at = at;
+  drawLightbox(delta < 0);
+}
+
+function drawLightbox(back) {
+  const lb = document.getElementById("lightbox");
+  const { nav, at } = lightbox;
+  const pos = at + 1, total = nav.list.length;
+  const pic = picture(nav.list[at].index, nav.list[at].hitBox, nav.list[at].caption, true, nav.list[at].region);
+  // Leave room for the caption and the buttons below a tall picture.
+  const [width, height] = D.items[nav.list[at].index].size || [1, 1];
+  pic.style.width = `min(1100px, 100%, (100vh - 160px) * ${width / height})`;
+  const prev = el("button", { type: "button", disabled: pos <= 1 }, "Previous");
+  const next = el("button", { type: "button", disabled: pos >= total }, "Next");
+  prev.addEventListener("click", () => stepLightbox(-1));
+  next.addEventListener("click", () => stepLightbox(1));
+  lb.replaceChildren(pic,
+    el("div", { class: "lb-nav" }, prev,
+      el("span", { class: "lb-pos" }, `${pos} of ${total}`), next));
+  lb.hidden = false;
+  // The button that had the focus is gone: focus the one that goes on in the
+  // same direction, so that pressing Enter again does not step back.
+  const [first, second] = back ? [prev, next] : [next, prev];
+  (first.disabled ? second : first).focus();
+}
+
 document.getElementById("lightbox").addEventListener("click", e => {
-  if (e.target.tagName !== "A") e.currentTarget.hidden = true;
+  if (e.target.tagName !== "A" && !e.target.closest(".lb-nav")) closeLightbox();
 });
 document.addEventListener("keydown", e => {
-  if (e.key === "Escape") document.getElementById("lightbox").hidden = true;
+  const lb = document.getElementById("lightbox");
+  if (lb.hidden) return;
+  if (e.key === "Escape") {
+    e.preventDefault();
+    closeLightbox();
+  } else if (e.key === "ArrowLeft") {
+    e.preventDefault();
+    stepLightbox(-1);
+  } else if (e.key === "ArrowRight") {
+    e.preventDefault();
+    stepLightbox(1);
+  }
 });
 
-function card(issue) {
-  const loc = issue.file ? issue.file + (issue.line ? `:${issue.line}` : "") : "dataset";
+// The pictures of one issue: the image the issue is about, then the image it
+// matches (a duplicate or a leaked one).
+function issuePictures(issue) {
   const pics = [];
   if (issue.item !== undefined) {
     // -1 marks the whole image, unless the issue is about a box of its own.
     const hit = issue.annotation !== undefined ? issue.annotation : issue.region ? null : -1;
-    pics.push(picture(issue.item, hit, issue.other !== undefined ? "This image:" : null, false, issue.region));
+    pics.push({ index: issue.item, hitBox: hit, caption: issue.other !== undefined ? "This image:" : null, region: issue.region });
   }
-  if (issue.other !== undefined) pics.push(picture(issue.other, null, "Matches:"));
-  const shown = pics.filter(Boolean);
+  if (issue.other !== undefined) pics.push({ index: issue.other, hitBox: null, caption: "Matches:", region: null });
+  return pics;
+}
+
+function card(issue, entries, nav) {
+  const loc = issue.file ? issue.file + (issue.line ? `:${issue.line}` : "") : "dataset";
+  const shown = entries
+    .map(e => picture(e.index, e.hitBox, e.caption, false, e.region, e.at === undefined ? null : { list: nav.list, at: e.at }))
+    .filter(Boolean);
   return el("article", { class: `card sev-${issue.severity}` },
     el("div", { class: "msg" }, el("span", { class: "code" }, `${issue.severity}[${issue.rule}]`), issue.message),
     el("div", { class: "loc mono" }, loc, issue.split ? ` · ${issue.split}` : ""),
@@ -212,17 +293,75 @@ function matches(issue) {
   return true;
 }
 
+// The files to copy: every issue that matches the filters, including the ones
+// behind "Show more", one path per line and each path once.
+function fileList(hits) {
+  const files = [];
+  const seen = new Set();
+  for (const issue of hits) {
+    if (!issue.file || seen.has(issue.file)) continue;
+    seen.add(issue.file);
+    files.push(issue.file);
+  }
+  return files;
+}
+
+// Reports are opened from disk, where the clipboard API is often denied:
+// fall back to copying from a hidden textarea.
+async function copyText(text) {
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch (e) {
+      // Not allowed here (file://, no permission): use the fallback below.
+    }
+  }
+  const area = el("textarea", {
+    readonly: true,
+    style: { position: "fixed", top: "0", left: "0", opacity: "0" },
+  });
+  area.value = text;
+  document.body.append(area);
+  area.select();
+  let ok = false;
+  try {
+    ok = document.execCommand("copy");
+  } catch (e) {
+    ok = false;
+  }
+  area.remove();
+  return ok;
+}
+
 function render() {
   const hits = D.issues.filter(matches);
+  const entries = new Map(hits.map(issue => [issue, issuePictures(issue)]));
+  // The pictures the lightbox steps through, in the order of the list: one
+  // entry per picture that has a thumbnail to show.
+  const nav = { list: [] };
+  for (const issue of hits) {
+    for (const e of entries.get(issue)) {
+      const item = D.items[e.index];
+      if (!item || !item.thumb) continue;
+      e.at = nav.list.length;
+      nav.list.push(e);
+    }
+  }
   const list = document.getElementById("list");
-  list.replaceChildren(...hits.slice(0, state.shown).map(card));
+  list.replaceChildren(...hits.slice(0, state.shown).map(issue => card(issue, entries.get(issue), nav)));
   if (!hits.length) {
     list.append(el("div", { class: "empty" }, D.issues.length ? "No issue matches the filters." : "No problems found."));
   }
+  // The list was rebuilt: an open lightbox would step through the old one.
+  if (lightbox) closeLightbox();
   const more = document.getElementById("more");
   const left = hits.length - Math.min(state.shown, hits.length);
   more.hidden = left <= 0;
   more.textContent = `Show ${num(Math.min(PAGE, left))} more (${num(left)} left)`;
+  const copy = document.getElementById("copy");
+  copy.hidden = fileList(hits).length === 0;
+  copy.textContent = "Copy file list";
   const rule = D.rules.find(r => r.rule === state.rule);
   document.getElementById("about").textContent = rule ? `${rule.rule}: ${rule.about}` : "";
   for (const b of document.querySelectorAll("#rules button")) {
@@ -268,6 +407,13 @@ function setup() {
   const q = document.getElementById("q");
   q.addEventListener("input", () => { state.q = q.value.trim().toLowerCase(); state.shown = PAGE; render(); });
   document.getElementById("more").addEventListener("click", () => { state.shown += PAGE; render(); });
+  document.getElementById("copy").addEventListener("click", async () => {
+    const button = document.getElementById("copy");
+    const files = fileList(D.issues.filter(matches));
+    if (!files.length) return;
+    const ok = await copyText(files.join("\n"));
+    button.textContent = ok ? `Copied ${plural(files.length, "file", "files")}` : "Copy failed";
+  });
 
   document.getElementById("foot").append("Generated by ",
     el("a", { href: "https://github.com/lehuuchinh/labelint-rust" }, `labelint ${D.labelint}`), ".");

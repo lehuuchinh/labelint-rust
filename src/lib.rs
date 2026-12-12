@@ -22,6 +22,7 @@
 #![warn(missing_docs)]
 
 pub mod baseline;
+pub mod classify;
 pub mod config;
 pub mod convert;
 pub mod draw;

@@ -106,7 +106,7 @@ pub enum Rule {
     SameSourceInSplits,
     /// A model finds an object where no box is labelled (`--predictions`).
     UnlabeledObject,
-    /// A model sees a labelled object as another class (`--predictions`).
+    /// A model sees a labelled object or image as another class (`--predictions`).
     WrongClass,
     /// A model's box for the same class only partly overlaps the label (`--predictions`).
     MisplacedBox,
@@ -297,7 +297,9 @@ impl Rule {
             Rule::UnlabeledObject => {
                 "A model finds an object where no box is labelled (--predictions)."
             }
-            Rule::WrongClass => "A model sees a labelled object as another class (--predictions).",
+            Rule::WrongClass => {
+                "A model sees a labelled object or image as another class (--predictions)."
+            }
             Rule::MisplacedBox => {
                 "A model's box for the same class only partly overlaps the label (--predictions)."
             }
@@ -408,12 +410,14 @@ impl Rule {
             Rule::UnlabeledObject => {
                 "Look at the image. If the model is right, add the missing box; if it is wrong, leave the labels as they are."
             }
-            Rule::WrongClass => "Look at the object and correct its class if the label is wrong.",
+            Rule::WrongClass => {
+                "Look at the object and correct its class if the label is wrong. In a classification dataset, move the image to the folder of its class."
+            }
             Rule::MisplacedBox => {
                 "Compare the label with the model's box, and draw the label again if it is off."
             }
             Rule::UnusablePrediction => {
-                "Check the predictions: their file names must match the images, and YOLO prediction lines need a confidence column (`save_conf=True`)."
+                "Check the predictions: their file names must match the images, and YOLO prediction lines need a confidence column (`save_conf=True`). For a classification dataset, the CSV columns must have the names of the class folders."
             }
         }
     }
