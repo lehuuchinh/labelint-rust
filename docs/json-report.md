@@ -77,7 +77,7 @@ raises `schema` and is listed in the changelog. Rule codes never change.
 | `image` | string, optional | The image the issue is about. |
 | `annotation` | integer, optional | 0-based index of the object among the image's objects, in file order. |
 | `other_image` | string, optional | The other image of a duplicate or a leak. |
-| `region` | object, optional | A box that is not one of the labels, such as the prediction behind `unlabeled-object`: `class_id`, `x0`, `y0`, `x1`, `y1` as fractions of the image size, and `confidence`. |
+| `region` | object, optional | A box that is not one of the labels, such as the prediction behind `unlabeled-object`: `class_id`, `x0`, `y0`, `x1`, `y1` as fractions of the image size, and `confidence`. For an image in the wrong class folder (`wrong-class`) it covers the whole image. |
 
 Paths are written as given on the command line, with forward slashes. Optional
 fields are left out, not set to `null`, when they do not apply.

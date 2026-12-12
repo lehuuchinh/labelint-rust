@@ -2660,6 +2660,50 @@ fn scene_png(dir: &TempDir, rel: &str, x: u32, y: u32) {
 }
 
 #[test]
+fn a_classifier_finds_images_in_the_wrong_class_folder() {
+    let dir = TempDir::new("classify-pred");
+    for i in 0..6u32 {
+        let class = ["cat", "dog"][i as usize % 2];
+        dir.noise(&format!("ds/train/{class}/{i}.png"), 64, 48, i + 1);
+    }
+    // 4.png is in `cat/`, and the model is sure that it is a dog.
+    dir.write(
+        "probs.csv",
+        "image,cat,dog\ncat/0.png,0.9,0.1\ndog/1.png,0.1,0.9\ncat/2.png,0.8,0.2\n\
+         dog/3.png,0.2,0.8\ncat/4.png,0.01,0.99\ndog/5.png,0.05,0.95\n",
+    );
+    let (ds, probs) = (dir.path().join("ds"), dir.path().join("probs.csv"));
+    let (code, report) = json_lint(&[s(&ds), "--predictions", s(&probs)]);
+    assert_eq!(code, 0, "a warning: {report:#}");
+    assert_eq!(rules_of(&report), ["wrong-class"]);
+    let issue = find(&report, "wrong-class");
+    assert!(issue["file"].as_str().unwrap().ends_with("cat/4.png"));
+    assert_eq!(issue["region"]["class_id"], 1);
+    assert_eq!(issue["region"]["confidence"], 0.99);
+
+    // The same from the files that Ultralytics writes, one per image.
+    for (i, text) in ["0.90 cat\n0.10 dog\n", "0.99 dog\n0.01 cat\n"]
+        .iter()
+        .enumerate()
+    {
+        dir.write(&format!("labels/{}.txt", [0, 4][i]), text);
+    }
+    dir.write("labels/1.txt", "0.95 dog\n0.05 cat\n");
+    let labels = dir.path().join("labels");
+    let (_, report) = json_lint(&[s(&ds), "--predictions", s(&labels)]);
+    assert_eq!(rules_of(&report), ["wrong-class"], "{report:#}");
+
+    // Boxes are not classes of images.
+    dir.write("labels/2.txt", "0 0.5 0.5 0.2 0.2 0.9\n");
+    let (code, _, stderr) = labelint(&["lint", s(&ds), "--predictions", s(&labels)]);
+    assert_eq!(code, 2);
+    assert!(
+        stderr.contains("expected `confidence class-name`"),
+        "{stderr}"
+    );
+}
+
+#[test]
 fn class_folders_in_images_are_not_a_yolo_dataset() {
     // The layout of CUB-200: images/<class>/, and lists next to it.
     let dir = TempDir::new("cub");
