@@ -21,6 +21,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- The GitHub Action works on the current Windows runners, which no longer have
+  the `unzip` command that it used to unpack labelint.
 - A classification dataset with its class folders in `images/`, such as
   CUB-200 and Stanford Dogs, is no longer read as a YOLO dataset without
   labels: labelint says to give it the `images` folder.
