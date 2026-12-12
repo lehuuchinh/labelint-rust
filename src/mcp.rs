@@ -95,6 +95,12 @@ struct LintParams {
     /// classification dataset: a .csv file with an `image` column and the
     /// probability of each class in a column named after it.
     predictions: Option<String>,
+    /// Also look at every labelled object with the vision model DINOv2 and
+    /// report those that look like another class (`suspect-class`). Needs no
+    /// trained model. Takes minutes for ten thousand objects. If the weights
+    /// are missing, the error says how the user can get them.
+    #[serde(default)]
+    embed: bool,
     /// Rules to leave out, such as `missing-label`.
     #[serde(default)]
     allow: Vec<String>,
@@ -212,6 +218,9 @@ impl Labelint {
         }
         if let Some(pred) = &p.predictions {
             args.extend(["--predictions".into(), pred.into()]);
+        }
+        if p.embed {
+            args.push("--embed".into());
         }
         for rule in &p.allow {
             args.extend(["--allow".into(), rule.into()]);

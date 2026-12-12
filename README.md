@@ -340,6 +340,47 @@ each class and reports images that are probably in the wrong folder
 (`wrong-class`): see [Find images in the wrong
 folder](https://github.com/lehuuchinh/labelint-rust/blob/main/docs/classification.md#find-images-in-the-wrong-folder).
 
+### Find wrong labels without a trained model
+
+`lint --embed` compares the labelled objects with each other. DINOv2, a vision
+model that was trained without labels, turns each one into a vector, and
+objects of one kind get similar vectors. An object that looks like those of
+another class is a `suspect-class`:
+
+```console
+$ hf download facebook/dinov2-small model.safetensors   # once, 88 MB
+$ labelint lint african-wildlife/data.yaml --embed
+warning[suspect-class]: labelled `zebra`, but looks like `rhino`: 20 of the 20 most similar objects in other images have that label
+  --> african-wildlife/labels/train/3 (373).txt:1
+```
+
+In this dataset of Ultralytics (2,685 boxes, 4 classes) labelint reports seven
+boxes, and all seven are wrong: four rhinos labelled as zebras and three zebras
+labelled as buffalo. In HomeObjects-3K (22,292 boxes, 12 classes of furniture)
+it reports 199. I looked at the first 24 of the list and at 48 drawn at random:
+
+| | Wrong label | Could be either, such as an armchair: chair or sofa? | False alarm |
+| --- | --- | --- | --- |
+| The first 24 | 19 | 4 | 1 |
+| 48 at random | 16 | 21 | 11 |
+
+So start at the top, and use `-o html --output-file review.html` to see the
+pictures. The two datasets took 46 seconds and 7 minutes on the CPU of a laptop
+(Ryzen 7 6800H).
+
+- An object is reported when two tests agree. Among the 20 most similar objects
+  in other images, the other label leads its own by at least 14; and a linear
+  classifier made from other images finds the other class more likely by at
+  least 0.7. It is left alone when a labelled object of that class covers part
+  of it, as chairs do with a table.
+- Classes with fewer than 10 objects, and objects with a side shorter than 24
+  pixels, are not checked. If most of a class has the same wrong label, that
+  label looks right.
+- Everything runs on your computer. labelint does not download the model: it
+  uses the copy in the Hugging Face cache, or the file you name with
+  `--embed-model`.
+- Class folders work too, with one vector per image.
+
 ### Formats
 
 The format is detected from the path. You can force it with `--format`.
@@ -393,6 +434,7 @@ The format is detected from the path. You can force it with `--format`.
 | `empty-label` | note | Label file is empty (background image). |
 | `no-class-names` | note | Class names not found, so class ids cannot be validated. |
 | `not-checked` | note | CVAT or Label Studio annotations that labelint does not check, such as lines and keypoints. |
+| `suspect-class` | warning | An object or image looks like those of another class (`--embed`). |
 | `unusable-prediction` | note | Predictions that cannot be read or match no image (`--predictions`). |
 
 Skip rules with `--allow missing-label,empty-label`. Thresholds can be changed
@@ -593,7 +635,7 @@ On carparts-seg, whose val and test images are cropped, turned and recoloured
 copies of training photos, it reports all of them with the help of Roboflow's
 file names (59% in 0.10.0), and 14% from the pixels alone. `labelint split`
 keeps all of them together. Finding such copies from the pixels is the job of
-the planned image-embedding checks.
+a planned check on image vectors.
 
 ## Performance
 
@@ -632,8 +674,8 @@ fn main() -> Result<(), labelint::Error> {
   today; [#132](https://github.com/lehuuchinh/labelint-rust/issues/132)).
 - More classification datasets: CSV files and Hugging Face parquet, next to
   the class folders read today.
-- Image-embedding checks: find labels whose crop looks like another class, and
-  near-duplicates that differ in more than pixels.
+- More from the vectors of `lint --embed`: near-duplicates that differ in more
+  than pixels, such as crops and frames a second apart.
 - An optional second opinion from a vision-language model, local or through an
   API, on the labels the other checks doubt.
 - Video and tracking datasets: track ids that jump, labels that flicker between

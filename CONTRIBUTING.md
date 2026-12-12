@@ -57,6 +57,8 @@ and a build with the minimum supported Rust version.
 | `src/phash.rs` | Perceptual hashing for duplicate and leakage detection. |
 | `src/predict.rs` | `lint --predictions`: reading a detector's predictions and comparing them with the labels. |
 | `src/classify.rs` | The same for classification datasets and a classifier's probabilities. |
+| `src/suspect.rs` | `lint --embed`: comparing the labelled objects with each other. |
+| `src/dinov2.rs`, `src/matrix.rs` | The vision model behind it, and the matrix products it spends its time on. After a change, compare it with PyTorch: `LABELINT_DINOV2=model.safetensors cargo test --release -- --ignored`. |
 | `src/stats.rs`, `src/convert.rs`, `src/split.rs`, `src/fix.rs` | The other subcommands. |
 | `src/report.rs` | Text, JSON and GitHub Actions output. |
 | `src/draw.rs` | Drawing an image with its labels (`labelint show`). |

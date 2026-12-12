@@ -606,7 +606,7 @@ pub fn check(ds: &Dataset, preds: &Predictions, min_confidence: f64) -> Vec<Issu
 }
 
 /// The share of `a`'s area that lies inside `b`.
-fn inside(a: &BBox, b: &BBox) -> f64 {
+pub(crate) fn inside(a: &BBox, b: &BBox) -> f64 {
     let iw = (a.x1.min(b.x1) - a.x0.max(b.x0)).max(0.0);
     let ih = (a.y1.min(b.y1) - a.y0.max(b.y0)).max(0.0);
     if a.area() <= 0.0 {
