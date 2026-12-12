@@ -120,6 +120,9 @@ struct ShowParams {
     /// for small objects.
     #[serde(default)]
     crop: bool,
+    /// A second image to draw to the right of the first, to compare them: the
+    /// `other_image` of a duplicate or leak.
+    other_image: Option<String>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -250,7 +253,7 @@ impl Labelint {
 
     /// Draws an image with its labels.
     #[tool(
-        description = "Draw an image of the dataset with its labels, to see what an issue is about. Every object is outlined in a color of its class and tagged with its number (the `annotation` of an issue); the one given as `annotation` is red. Returns the picture and a list of the objects with their classes and boxes. Use `crop` to enlarge a small object, and look at the `other_image` of a duplicate or leak too.",
+        description = "Draw an image of the dataset with its labels, to see what an issue is about. Every object is outlined in a color of its class and tagged with its number (the `annotation` of an issue); the one given as `annotation` is red. Returns the picture and a list of the objects with their classes and boxes. Use `crop` to enlarge a small object. For a duplicate or leak, pass its `other_image` as `other_image` to draw both images side by side.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn show_image(
@@ -267,6 +270,9 @@ impl Labelint {
         }
         if p.crop && p.annotation.is_some() {
             args.push("--crop".into());
+        }
+        if let Some(other) = p.other_image {
+            args.extend(["--other".into(), other.into()]);
         }
         args.extend(p.dataset.args());
         args.extend(["--".into(), p.image.into()]);
