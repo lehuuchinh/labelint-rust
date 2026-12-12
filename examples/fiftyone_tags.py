@@ -22,7 +22,7 @@ YAML_NAMES = ("data.yaml", "data.yml", "dataset.yaml", "dataset.yml")
 
 def yolo_splits(yaml_path: Path) -> list[str]:
     data = yaml.safe_load(yaml_path.read_text(encoding="utf-8")) or {}
-    splits = [split for split in SPLITS if split in data]
+    splits = [split for split in SPLITS if data.get(split)]
     if not splits:
         raise ValueError(f"{yaml_path} has no train, val or test entry")
     return splits
@@ -54,23 +54,12 @@ def load_dataset(path: Path) -> tuple[fo.Dataset, list[str]]:
         if (path / name).is_file():
             return load_yolo_yaml(path / name)
     name = dataset_name(path.stem)
-    try:
-        dataset = fo.Dataset.from_dir(
-            dataset_type=fo.types.YOLOv5Dataset,
-            dataset_dir=str(path),
-            name=name,
-            include_all_data=True,
-        )
-        return dataset, []
-    except Exception:
-        return (
-            fo.Dataset.from_dir(
-                dataset_type=fo.types.ImageClassificationDirectoryTree,
-                dataset_dir=str(path),
-                name=name,
-            ),
-            [],
-        )
+    dataset = fo.Dataset.from_dir(
+        dataset_type=fo.types.ImageClassificationDirectoryTree,
+        dataset_dir=str(path),
+        name=name,
+    )
+    return dataset, []
 
 
 def main() -> None:
