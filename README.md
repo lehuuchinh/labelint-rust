@@ -156,7 +156,7 @@ In GitLab CI, clear the image's entry point so the job script runs:
 ```yaml
 labelint:
   image:
-    name: ghcr.io/lehuuchinh/labelint:0.12.0
+    name: ghcr.io/lehuuchinh/labelint:0.13.0
     entrypoint: [""]
   script:
     - labelint lint datasets/pets --deep
@@ -358,10 +358,12 @@ warning[suspect-class]: labelled `zebra`, but looks like `rhino`: 20 of the 20 m
   --> african-wildlife/labels/train/3 (373).txt:1
 ```
 
-In this dataset of Ultralytics (2,685 boxes, 4 classes) labelint reports seven
-boxes, and all seven are wrong: four rhinos labelled as zebras and three zebras
-labelled as buffalo. In HomeObjects-3K (22,292 boxes, 12 classes of furniture)
-it reports 199. I looked at the first 24 of the list and at 48 drawn at random:
+In african-wildlife (2,685 boxes, 4 classes) labelint reports seven boxes, and
+all seven are wrong: four rhinos labelled as zebras and three zebras labelled as
+buffalo. In HomeObjects-3K (22,292 boxes, 12 classes of furniture) it reports
+199. (Both are datasets of Ultralytics, in the versions from before their
+rebuild of 8 December 2026.) I looked at the first 24 of the 199 and at 48 drawn
+at random:
 
 | | Wrong label | Unclear (is an armchair a chair or a sofa?) | False alarm |
 | --- | --- | --- | --- |
@@ -502,7 +504,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - uses: lehuuchinh/labelint-rust@v0.12.0
+      - uses: lehuuchinh/labelint-rust@v0.13.0
         with:
           path: datasets/my-data/data.yaml
           args: --deep
@@ -512,7 +514,7 @@ jobs:
 | --- | --- | --- |
 | `path` | `.` | Dataset directory, `data.yaml` or COCO `.json`, relative to the repository root. |
 | `args` | | More flags for `labelint lint`, separated by spaces: `--deep -D --allow missing-label`. |
-| `version` | `latest` | The labelint release to run, such as `0.12.0`. Set it to keep the binary fixed when a new release comes out. |
+| `version` | `latest` | The labelint release to run, such as `0.13.0`. Set it to keep the binary fixed when a new release comes out. |
 | `summary` | `counts` | What to write to the job summary: `counts` is one line with the number of errors, warnings and notes; `full` is the whole Markdown report, with a table per rule. `full` runs labelint a second time, so with `--deep` it takes about twice as long. A report above 1 MiB, or a labelint before 0.11.0, gets the counts. |
 
 The action works on Linux (x86_64 and ARM64), macOS (Apple silicon) and
@@ -564,7 +566,7 @@ To lint the dataset before each commit that changes it, add a hook for
 # .pre-commit-config.yaml
 repos:
   - repo: https://github.com/lehuuchinh/labelint-rust
-    rev: v0.12.0
+    rev: v0.13.0
     hooks:
       - id: labelint
         args: [datasets/my-data/data.yaml]
