@@ -219,6 +219,42 @@ pub fn draw(ds: &Dataset, index: usize, opts: &DrawOptions) -> Result<Drawing> {
     })
 }
 
+/// Puts `second` to the right of `first`, scaled to the height of `first`,
+/// with a small gap, to compare two copies. The legends follow one another.
+///
+/// When that would make `second` wider than `max_side`, both get the lower
+/// height at which it fits, so that a wide image next to a tall one does not
+/// make a huge picture.
+pub fn side_by_side(first: Drawing, second: Drawing, max_side: u32) -> Drawing {
+    const GAP: u32 = 8;
+    let scale = |size: u32, by: u32, of: u32| {
+        (u64::from(size) * u64::from(by) / u64::from(of.max(1))).max(1) as u32
+    };
+    let (first, second, legend) = (
+        first.image,
+        second.image,
+        format!("{}{}", first.legend, second.legend),
+    );
+    let fits = scale(second.height(), max_side, second.width());
+    let h = first.height().min(fits);
+    let at_height = |image: RgbImage| {
+        if image.height() == h {
+            return image;
+        }
+        let w = scale(image.width(), h, image.height());
+        imageops::resize(&image, w, h, FilterType::Triangle)
+    };
+    let (first, second) = (at_height(first), at_height(second));
+    let x = first.width() + GAP;
+    let mut canvas = RgbImage::from_pixel(x + second.width(), h, Rgb([32, 32, 32]));
+    imageops::overlay(&mut canvas, &first, 0, 0);
+    imageops::overlay(&mut canvas, &second, i64::from(x), 0);
+    Drawing {
+        image: canvas,
+        legend,
+    }
+}
+
 /// The box of an object in image pixels, or `None` without a known size.
 fn pixel_box(a: &Annotation, w: u32, h: u32) -> Option<[f64; 4]> {
     let b = a.pixel_bbox(Some((w, h)))?;

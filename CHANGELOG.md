@@ -8,6 +8,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- `labelint show --other IMAGE` draws a second image to the right of the
+  first, at the same height, with both sets of labels, to compare a duplicate
+  or leaked pair. `show_image` of `labelint mcp` takes it as `other_image`
+  (#142, by @jay23606; closes #54).
 - `labelint split` makes new splits of classification datasets: it copies the
   images of class folders to `<out>/<split>/<class>/`, with each class in
   proportion and near-identical images in one split. Every split gets a folder
@@ -17,6 +21,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- The GitHub Action works on the current Windows runners, which no longer have
+  the `unzip` command that it used to unpack labelint.
 - A classification dataset with its class folders in `images/`, such as
   CUB-200 and Stanford Dogs, is no longer read as a YOLO dataset without
   labels: labelint says to give it the `images` folder.
