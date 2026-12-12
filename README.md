@@ -131,6 +131,32 @@ Expand-Archive labelint.zip -DestinationPath .
 Put the `labelint` binary somewhere on your `PATH`. All archives are on the
 [releases page](https://github.com/lehuuchinh/labelint-rust/releases).
 
+Or use the container image from the GitHub Container Registry, for
+`linux/amd64` and `linux/arm64`, tagged with the release version and `latest`:
+
+```sh
+docker run --rm -v "$PWD:/data" ghcr.io/lehuuchinh/labelint:latest lint /data/datasets/pets
+```
+
+The image runs as the non-root user `10001:10001`. Files in a bind mount keep
+their owner on the host, so `fix --write` needs `--user` with your own ids:
+
+```sh
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/data" \
+  ghcr.io/lehuuchinh/labelint:latest fix --write /data/datasets/pets
+```
+
+In GitLab CI, clear the image's entry point so the job script runs:
+
+```yaml
+labelint:
+  image:
+    name: ghcr.io/lehuuchinh/labelint:0.11.0
+    entrypoint: [""]
+  script:
+    - labelint lint datasets/pets --deep
+```
+
 Or install from [crates.io](https://crates.io/crates/labelint) with
 [Rust](https://rustup.rs) 1.88 or newer:
 
