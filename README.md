@@ -3,10 +3,11 @@
 English | [Tiếng Việt](https://github.com/lehuuchinh/labelint-rust/blob/main/docs/i18n/README.vi.md) | [add your language](https://github.com/lehuuchinh/labelint-rust/issues/138)
 
 **A fast linter for computer-vision datasets.** labelint checks YOLO, COCO and
-Pascal VOC detection datasets, and image classification datasets in class
-folders, for the problems that silently hurt training: labels your trainer
-throws away, boxes outside the image, duplicate and conflicting boxes, missing
-files, and the same picture in both the training and the validation split.
+Pascal VOC detection datasets, the exports of CVAT and Label Studio, and image
+classification datasets in class folders, for the problems that silently hurt
+training: labels your trainer throws away, boxes outside the image, duplicate
+and conflicting boxes, missing files, and the same picture in both the training
+and the validation split.
 
 [![CI](https://github.com/lehuuchinh/labelint-rust/actions/workflows/ci.yml/badge.svg)](https://github.com/lehuuchinh/labelint-rust/actions/workflows/ci.yml)
 ![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)
@@ -178,6 +179,7 @@ labelint lint site-cam --deep
 ```sh
 labelint lint path/to/dataset            # directory, data.yaml or COCO .json
 labelint lint data.yaml --deep           # also decode images: corrupt files, duplicates, leakage
+labelint lint project-3.json --images photos/   # a Label Studio or CVAT export
 labelint lint coco/ --output json        # machine-readable
 labelint lint data.yaml --deep -o html --output-file report.html   # review in a browser
 labelint lint data.yaml -o markdown --output-file comment.md   # a pull-request comment
@@ -199,12 +201,12 @@ errors (or warnings, with `-D`/`--deny-warnings`), and **2** when the dataset
 cannot be read. The JSON report has a stable, versioned format, described in
 [docs/json-report.md](https://github.com/lehuuchinh/labelint-rust/blob/main/docs/json-report.md).
 
-`convert` writes YOLO or COCO from any of the three formats. Boxes,
+`convert` writes YOLO or COCO from any detection format. Boxes,
 segmentation polygons and keypoints carry over, clipped to the image. A YOLO
 dataset holds one kind of line, so the output is a pose dataset when any object
-has keypoints and a segmentation dataset when any object has a polygon. In a
-segmentation dataset, boxes become rectangles and a polygon in several parts is
-joined into one. From COCO keypoint names with `left` and `right` in them,
+has keypoints, a segmentation dataset when any object has a polygon, and an OBB
+dataset when boxes are turned. In a segmentation dataset, boxes become
+rectangles and a polygon in several parts is joined into one. From COCO keypoint names with `left` and `right` in them,
 `convert` also writes the `flip_idx` Ultralytics needs to flip pose images.
 The summary says what was changed.
 
@@ -347,6 +349,8 @@ The format is detected from the path. You can force it with `--format`.
 | **YOLO** (Ultralytics, Darknet, Roboflow export) | `data.yaml` with `train`/`val`/`test` as directories, `.txt` image lists or lists of either. Label paths follow the Ultralytics rule (`.../images/...` becomes `.../labels/...`). Works without `data.yaml` too: `images/` + `labels/`, optional `classes.txt`. Boxes, segmentation polygons, pose keypoints (`kpt_shape`) and oriented boxes (OBB, four corners) are supported. |
 | **COCO** | `instances_*.json` files, or a directory with `annotations/*.json`, or Roboflow's `<split>/_annotations.coco.json`. The image directory is found automatically or given with `--images`. |
 | **Pascal VOC** | `Annotations/*.xml` + `JPEGImages/`, splits from `ImageSets/Main/{train,val,test}.txt`, classes from the XML files or from `--classes`. |
+| **CVAT** | `annotations.xml` of "CVAT for images 1.1" or "CVAT for video 1.1", or the unzipped export. Boxes, polygons, ellipses and masks are checked, and a turned box as an oriented box. Subsets are the splits. `not-checked` counts what is left out: lines, points, skeletons, cuboids and image tags. |
+| **Label Studio** | The JSON or JSON-MIN export of an image project. It has only the addresses of the images, so give their directory with `--images`; the eight digits that Label Studio puts before the name of an upload may be missing. Boxes (also turned), polygons and ellipses are checked, and `not-checked` counts brush masks, keypoints and the rest. Of several annotations of a task, the oldest is checked, the one that Label Studio's YOLO export keeps. Classes are the labels in use, sorted by name, or the ones from `--classes`. |
 | **[Class folders](docs/classification.md)** (classification: torchvision `ImageFolder`, Ultralytics classify) | `<split>/<class>/<image>` with splits `train`, `val`, `valid`, `validation` and `test`, or `<class>/<image>` without splits. Each class folder is read with its subfolders, and class ids follow the sorted folder names. An image outside a class folder is reported as `missing-label`. `stats` counts the images of each class in each split, and `split --out NEW_DIR` copies the images into new splits. `convert` and `fix` work on detection datasets only. |
 
 ### Rules
@@ -362,7 +366,7 @@ The format is detected from the path. You can force it with `--format`.
 | `not-normalized` | error | YOLO coordinate outside `[-0.01, 1.01]`; Ultralytics skips the whole image. |
 | `degenerate-box` | error | Box has zero or negative width or height. |
 | `missing-image` | error | Annotation refers to an image file that does not exist. |
-| `images-not-found` | error | A split or COCO file points to images that cannot be found. |
+| `images-not-found` | error | A split or annotation file points to images that cannot be found. |
 | `corrupt-image` | error | Image file cannot be read or decoded. |
 | `image-too-small` | error | Image is smaller than 10 pixels; Ultralytics skips it. |
 | `size-mismatch` | error | Image size in the annotation differs from the real image. |
@@ -388,6 +392,7 @@ The format is detected from the path. You can force it with `--format`.
 | `misplaced-box` | warning | A model's box for the same class only partly overlaps the label (`--predictions`). |
 | `empty-label` | note | Label file is empty (background image). |
 | `no-class-names` | note | Class names not found, so class ids cannot be validated. |
+| `not-checked` | note | CVAT or Label Studio annotations that labelint does not check, such as lines and keypoints. |
 | `unusable-prediction` | note | Predictions that cannot be read or match no image (`--predictions`). |
 
 Skip rules with `--allow missing-label,empty-label`. Thresholds can be changed
@@ -634,7 +639,7 @@ fn main() -> Result<(), labelint::Error> {
 - Video and tracking datasets: track ids that jump, labels that flicker between
   frames, and splits by video.
 - Polygon and mask checks (self-intersection, tiny areas) and keypoint checks.
-- More formats: CVAT, LabelMe, Label Studio.
+- More formats: LabelMe.
 
 Ideas and bug reports are welcome, especially false positives. If a rule fires
 on something that is fine, please open an issue with a small example.

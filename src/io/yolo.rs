@@ -43,10 +43,10 @@ fn is_quad(g: &Geometry) -> bool {
     matches!(g.polygons.as_slice(), [ring] if ring.len() == 8)
 }
 
-/// Sets [`Dataset::oriented`]. A row of an oriented box looks like a polygon
-/// with four corners, and hardly any segmentation dataset has only those.
-/// The parser keeps the corners of such rows; for a segmentation dataset they
-/// are dropped again unless `geometry` asks for them.
+/// Tells oriented boxes from polygons. Both are rows of corners, but hardly
+/// any segmentation dataset has only polygons with four. The parser keeps the
+/// corners of such rows; for a segmentation dataset they are dropped again
+/// unless `geometry` asks for them.
 fn find_oriented_boxes(ds: &mut Dataset, geometry: bool) {
     let (mut quads, mut polygons) = (0usize, 0usize);
     for ann in ds.items.iter().flat_map(|i| &i.annotations) {
@@ -55,9 +55,11 @@ fn find_oriented_boxes(ds: &mut Dataset, geometry: bool) {
             quads += usize::from(ann.geometry.as_deref().is_some_and(is_quad));
         }
     }
-    ds.oriented = polygons > 0 && quads * 10 >= polygons * 9;
-    if !ds.oriented && !geometry {
-        for ann in ds.items.iter_mut().flat_map(|i| &mut i.annotations) {
+    let oriented = polygons > 0 && quads * 10 >= polygons * 9;
+    for ann in ds.items.iter_mut().flat_map(|i| &mut i.annotations) {
+        if oriented && ann.geometry.as_deref().is_some_and(is_quad) {
+            ann.shape = Shape::OrientedBox;
+        } else if !geometry {
             ann.geometry = None;
         }
     }
@@ -620,7 +622,7 @@ fn parse_label_bytes(
                         boxes += 1;
                         first_box_line.get_or_insert(line_no);
                     }
-                    Shape::Polygon => {
+                    Shape::Polygon | Shape::OrientedBox => {
                         polygons += 1;
                         first_poly_line.get_or_insert(line_no);
                     }

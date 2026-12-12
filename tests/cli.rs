@@ -1074,6 +1074,233 @@ fn names_the_box_files_of_a_polygon_split() {
     assert_eq!(issue["severity"], "warning");
 }
 
+/// The rule and message of every issue, in report order.
+fn messages(report: &Value) -> Vec<String> {
+    report["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| {
+            format!(
+                "{}: {}",
+                i["rule"].as_str().unwrap(),
+                i["message"].as_str().unwrap()
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn checks_and_converts_a_cvat_file() {
+    let dir = TempDir::new("cvat");
+    dir.png("images/Train/a b.png", 100, 100, 1);
+    dir.png("images/Validation/c.png", 100, 100, 2);
+    let xml = r#"<?xml version="1.0" encoding="utf-8"?>
+<annotations>
+  <version>1.1</version>
+  <meta><project><labels>
+    <label><name>ship</name><type>any</type></label>
+    <label><name>car</name><type>any</type></label>
+    <label><name>lane</name><type>any</type></label>
+    <label><name>bus</name><type>rectangle</type></label>
+    <label><name>body</name><type>skeleton</type></label>
+    <label><name>1</name><type>points</type><parent>body</parent></label>
+  </labels></project></meta>
+  <image id="0" name="a b.png" subset="Train" task_id="4" width="100" height="100">
+    <box label="ship" xtl="20.00" ytl="45.00" xbr="60.00" ybr="55.00" rotation="30.00" z_order="0"/>
+    <box label="ship" xtl="35.00" ytl="30.00" xbr="45.00" ybr="70.00" rotation="300.00" z_order="0"/>
+    <box label="ship" xtl="20.00" ytl="45.00" xbr="60.00" ybr="55.00" rotation="330.00" z_order="0"/>
+    <box label="car" xtl="70.00" ytl="70.00" xbr="80.00" ybr="70.00" z_order="0">
+      <attribute name="colour">red</attribute>
+    </box>
+    <box xtl="70.00" ytl="10.00" xbr="80.00" ybr="20.00"/>
+    <polyline label="lane" points="1.00,2.00;3.00,4.00"/>
+  </image>
+  <image id="1" name="c.png" subset="Validation" task_id="5" width="100" height="90">
+    <box label="car" xtl="70.00" ytl="70.00" xbr="80.00" ybr="80.00" occluded="0"/>
+    <box label="ship" xtl="10.00" ytl="10.00" xbr="30.00" ybr="30.00" rotation="45.00"/>
+  </image>
+</annotations>
+"#;
+    dir.write("annotations.xml", xml);
+    let (code, report) = json_lint(&[s(dir.path())]);
+    assert_eq!(code, 1);
+    assert_eq!(report["summary"]["format"], "cvat");
+    let mut found: Vec<(u64, &str)> = report["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| (i["line"].as_u64().unwrap_or(0), i["rule"].as_str().unwrap()))
+        .collect();
+    found.sort_unstable();
+    assert_eq!(
+        found,
+        [
+            (0, "not-checked"),
+            (0, "size-mismatch"),
+            (0, "unused-class"),
+            // The second box is the first one, drawn upright and turned.
+            (14, "duplicate-box"),
+            (16, "degenerate-box"),
+            (19, "parse-error"),
+        ],
+        "{report:#}"
+    );
+    let all = messages(&report).join("\n");
+    assert!(all.contains("parse-error: <box> has no label"), "{all}");
+    assert!(all.contains("not checked: polylines (1)"), "{all}");
+    // `lane` is used by a line, and the skeleton's labels are not for boxes.
+    assert!(
+        all.contains("1 of 3 classes have no annotations: bus"),
+        "{all}"
+    );
+
+    let (_, stdout, _) = labelint(&["fix", s(&dir.path().join("annotations.xml"))]);
+    assert!(stdout.contains("export again"), "{stdout}");
+
+    // Boxes and turned boxes make an OBB dataset, with the classes in the
+    // order of the file.
+    let out = dir.path().join("yolo");
+    let (code, _, stderr) = labelint(&["convert", s(dir.path()), "--to", "yolo", "--out", s(&out)]);
+    assert_eq!(code, 0, "{stderr}");
+    // Subsets keep their case, which Linux needs to find `images/Train`.
+    let mut splits: Vec<_> = fs::read_dir(out.join("labels"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    splits.sort();
+    assert_eq!(splits, ["Train", "Validation"]);
+    let rows = fs::read_to_string(out.join("labels/Validation/c.txt")).unwrap();
+    let rows: Vec<&str> = rows.lines().collect();
+    assert_eq!(
+        rows[0],
+        "1 0.700000 0.700000 0.800000 0.700000 0.800000 0.800000 0.700000 0.800000"
+    );
+    assert!(
+        rows[1].starts_with("0 0.200000 0.058579 0.341421 0.200000 "),
+        "{}",
+        rows[1]
+    );
+}
+
+#[test]
+fn reads_the_frames_of_a_cvat_video() {
+    let dir = TempDir::new("cvat-video");
+    dir.png("images/frame_000004.png", 64, 48, 1);
+    let track =
+        |label: &str, shapes: &str| format!(r#"<track id="0" label="{label}">{shapes}</track>"#);
+    let at = |frame: u32, outside: u32, x: u32| {
+        format!(
+            r#"<box frame="{frame}" keyframe="1" outside="{outside}" occluded="0" xtl="{x}" ytl="5" xbr="{}" ybr="15"/>"#,
+            x + 10
+        )
+    };
+    let xml = format!(
+        "<annotations><meta><task><id>5</id><original_size><width>64</width><height>48</height></original_size></task></meta>{}{}</annotations>",
+        track("car", &(at(4, 0, 5) + &at(5, 0, 60) + &at(6, 1, 5))),
+        track("car", &at(4, 0, 5)),
+    );
+    dir.write("annotations.xml", &xml);
+    let (_, report) = json_lint(&[s(&dir.path().join("annotations.xml"))]);
+    // Frame 6 is where the car left, and frame 5 was not exported.
+    assert_eq!(report["summary"]["images"], 2, "{report:#}");
+    assert_eq!(report["summary"]["annotations"], 3);
+    let mut rules = rules_of(&report);
+    rules.sort_unstable();
+    assert_eq!(
+        rules,
+        ["box-out-of-bounds", "duplicate-box", "missing-image"]
+    );
+}
+
+#[test]
+fn checks_and_converts_a_label_studio_export() {
+    let dir = TempDir::new("label-studio");
+    dir.png("photos/cat 1.png", 200, 100, 1);
+    dir.png("photos/dog.png", 200, 100, 2);
+    let region = |id: &str, value: Value| {
+        serde_json::json!({
+            "id": id, "type": "rectanglelabels", "from_name": "label", "to_name": "image",
+            "original_width": 200, "original_height": 100, "value": value
+        })
+    };
+    let rect = |x: f64, rotation: f64, labels: &[&str]| {
+        serde_json::json!({
+            "x": x, "y": 20, "width": 20, "height": 20, "rotation": rotation,
+            "rectanglelabels": labels
+        })
+    };
+    let task = |id: u32, image: &str, annotations: Value| serde_json::json!({"id": id, "data": {"image": image}, "annotations": annotations});
+    let tasks = serde_json::json!([
+        task(
+            11,
+            "/data/upload/3/1a2b3c4d-cat%201.png",
+            serde_json::json!([
+                {"created_at": "2026-02-02T10:00:00Z", "result": []},
+                {"created_at": "2026-02-01T10:00:00Z", "result": [
+                    region("a", rect(10.0, 0.0, &["cat"])),
+                    region("b", rect(10.5, 0.0, &["cat"])),
+                    region("c", rect(60.0, 90.0, &["cat", "dog"])),
+                    region("d", rect(70.0, 0.0, &[])),
+                    {"id": "e", "type": "keypointlabels", "to_name": "image",
+                     "value": {"x": 1, "y": 1, "width": 0.2, "keypointlabels": ["nose"]}},
+                ]},
+            ])
+        ),
+        task(12, "s3://bucket/photos/dog.png?x=1", serde_json::json!([])),
+        task(
+            13,
+            "/data/upload/3/00000000-bird.png",
+            serde_json::json!([{"was_cancelled": true, "result": []}])
+        ),
+    ]);
+    dir.write("project-3.json", &tasks.to_string());
+
+    let (code, report) = json_lint(&[s(dir.path()), "--images", s(&dir.path().join("photos"))]);
+    assert_eq!(code, 1);
+    assert_eq!(report["summary"]["format"], "labelstudio");
+    // The skipped task is in no export.
+    assert_eq!(report["summary"]["images"], 2);
+    let mut found = messages(&report);
+    found.sort_unstable();
+    let expected = [
+        "conflicting-labels: task 11, region 3 on `1a2b3c4d-cat 1.png`: box of class 1 (`dog`) overlaps region 3 of class 0 (`cat`) (IoU 1.00)",
+        "duplicate-box: task 11, region 2 on `1a2b3c4d-cat 1.png`: box duplicates region 1 (same class, IoU 0.95)",
+        "missing-label: task has no annotation",
+        "not-checked: not checked: further annotations of a task (1), keypoints (1)",
+        "parse-error: task 11, region 4 on `1a2b3c4d-cat 1.png`: has no label",
+    ];
+    assert_eq!(found.len(), expected.len(), "{found:#?}");
+    for (message, start) in found.iter().zip(expected) {
+        assert!(message.starts_with(start), "{message}");
+    }
+
+    let out = dir.path().join("yolo");
+    let export = dir.path().join("project-3.json");
+    let (code, _, stderr) = labelint(&["convert", s(&export), "--to", "yolo", "--out", s(&out)]);
+    assert_eq!(code, 0, "{stderr}");
+    let rows = fs::read_to_string(out.join("labels/all/1a2b3c4d-cat 1.txt")).unwrap();
+    // A turned box is 40 x 20 px, not 20% x 20% of something.
+    let turned = "0 0.600000 0.200000 0.600000 0.600000 0.500000 0.600000 0.500000 0.200000";
+    assert!(rows.lines().any(|l| l == turned), "{rows}");
+
+    // JSON-MIN has the same regions in another shape.
+    let mut value = rect(10.0, 0.0, &["cat"]);
+    value["original_width"] = 200.into();
+    value["original_height"] = 100.into();
+    let min =
+        serde_json::json!([{"id": 11, "image": "photos/dog.png", "label": [value.clone(), value]}]);
+    dir.write("min/export.json", &min.to_string());
+    let (_, report) = json_lint(&[s(&dir.path().join("min"))]);
+    assert_eq!(report["summary"]["annotations"], 2, "{report:#}");
+    assert_eq!(rules_of(&report), ["duplicate-box"]);
+
+    dir.write("min/export2.json", &min.to_string());
+    let (code, _, stderr) = labelint(&["lint", s(&dir.path().join("min"))]);
+    assert_eq!(code, 2);
+    assert!(stderr.contains("2 Label Studio .json files"), "{stderr}");
+}
+
 #[test]
 fn stats_and_rules_commands() {
     let dir = TempDir::new("stats");
@@ -1127,7 +1354,7 @@ fn stats_and_rules_commands() {
     let (code, stdout, _) = labelint(&["rules"]);
     assert_eq!(code, 0);
     let line_count = stdout.lines().count();
-    assert_eq!(line_count, 36);
+    assert_eq!(line_count, 37);
     assert!(stdout.contains("split-leakage") && stdout.contains("wrong-class"));
 
     let (code, stdout, _) = labelint(&["rules", "--output", "json"]);

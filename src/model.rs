@@ -1,7 +1,6 @@
 //! A format-independent view of a dataset.
 //!
-//! Every loader (YOLO, COCO, Pascal VOC, class folders) produces a
-//! [`Dataset`]; every check, statistic and converter works on this model only.
+//! Every loader (YOLO, COCO, Pascal VOC, CVAT, ...) produces a [`Dataset`]; every check, statistic and converter works on this model only.
 //! Detection datasets have objects ([`Item::annotations`]); classification
 //! datasets have classes for the whole image ([`Item::labels`]).
 
@@ -27,6 +26,10 @@ pub enum Format {
     /// Ultralytics' classify task.
     #[serde(rename = "imagefolder")]
     ImageFolder,
+    /// CVAT's own `annotations.xml` ("CVAT for images" or "for video" 1.1).
+    Cvat,
+    /// A JSON or JSON-MIN export of Label Studio.
+    LabelStudio,
 }
 
 impl Format {
@@ -37,6 +40,8 @@ impl Format {
             Format::Coco => "coco",
             Format::Voc => "voc",
             Format::ImageFolder => "imagefolder",
+            Format::Cvat => "cvat",
+            Format::LabelStudio => "labelstudio",
         }
     }
 
@@ -166,13 +171,13 @@ pub struct Annotation {
     pub shape: Shape,
     /// The polygon or keypoints, in the space of `bbox`. Loaded only when
     /// [`LoadOptions::geometry`](crate::LoadOptions::geometry) is set, since
-    /// the checks need only the box, and for the four corners of the objects
-    /// of an [oriented](Dataset::oriented) dataset.
+    /// the checks need only the box, and for the four corners of an
+    /// [oriented box](Shape::OrientedBox).
     #[serde(skip)]
     pub geometry: Option<Box<Geometry>>,
-    /// 1-based line in the label file (YOLO).
+    /// 1-based line in the label file (YOLO, VOC, CVAT).
     pub line: Option<usize>,
-    /// Annotation id (COCO) or object index (VOC).
+    /// Annotation id (COCO), object index (VOC) or region index (Label Studio).
     pub source_id: Option<i64>,
 }
 
@@ -189,7 +194,8 @@ pub struct Geometry {
 }
 
 /// What an annotation was drawn as in its source file. Checks use its box
-/// ([`Annotation::bbox`]); for a polygon, that is its bounding box.
+/// ([`Annotation::bbox`]); for a polygon, that is its bounding box. Only
+/// oriented boxes are checked by their corners.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Shape {
@@ -198,6 +204,11 @@ pub enum Shape {
     Box,
     /// A segmentation polygon (YOLO segment line, COCO `segmentation`).
     Polygon,
+    /// A turned rectangle, given by its four corners in
+    /// [`Annotation::geometry`]. A YOLO row with four corners can be either
+    /// this or a polygon; it is taken for an oriented box when at least 90% of
+    /// the polygons of the dataset have four corners.
+    OrientedBox,
     /// A box with keypoints (YOLO pose line, COCO `keypoints`).
     Keypoints,
 }
@@ -228,13 +239,15 @@ pub struct Item {
     pub image_unresolved: bool,
     /// The file the annotations come from (YOLO `.txt`, VOC `.xml`, COCO `.json`).
     pub label_path: Option<PathBuf>,
-    /// YOLO: the image has no label file.
+    /// YOLO: the image has no label file. Label Studio: the task has no
+    /// annotation.
     pub label_missing: bool,
     /// YOLO: the label file exists but holds no objects and no errors.
     pub label_empty: bool,
-    /// COCO / VOC image id or file stem, used in messages.
+    /// COCO / CVAT image id, VOC file stem or Label Studio task id, used in
+    /// messages.
     pub source_id: Option<String>,
-    /// Width and height written in the annotation (COCO / VOC).
+    /// Width and height written in the annotation (all formats but YOLO).
     pub declared_size: Option<(u32, u32)>,
     /// Width and height read from the image header.
     pub actual_size: Option<(u32, u32)>,
@@ -279,10 +292,6 @@ pub struct Dataset {
     pub classes_known: bool,
     /// YOLO pose datasets: keypoints per object and values per keypoint.
     pub kpt_shape: Option<(usize, usize)>,
-    /// YOLO: the objects are oriented boxes, given by their four corners. The
-    /// files do not say so; it is assumed when at least 90% of the polygons
-    /// have four corners.
-    pub oriented: bool,
     /// Keypoint names, from the COCO category that has them.
     pub kpt_names: Vec<String>,
     /// Keypoint connections as 1-based index pairs (COCO `skeleton`).
@@ -302,7 +311,6 @@ impl Dataset {
             classes: Vec::new(),
             classes_known: false,
             kpt_shape: None,
-            oriented: false,
             kpt_names: Vec::new(),
             kpt_skeleton: Vec::new(),
             items: Vec::new(),

@@ -50,7 +50,7 @@ and a build with the minimum supported Rust version.
 | Path | Contents |
 | --- | --- |
 | `src/model.rs` | The format-independent dataset model (`Dataset`, `Item`, `Annotation`). |
-| `src/io/` | Loaders: `yolo.rs`, `coco.rs`, `voc.rs`, and format detection in `mod.rs`. |
+| `src/io/` | Loaders: one file per format, and format detection and shared helpers in `mod.rs`. |
 | `src/rules.rs` | The list of rules, their severities and summaries. |
 | `src/lint.rs` | The checks. |
 | `src/obb.rs` | The geometry of oriented boxes. |

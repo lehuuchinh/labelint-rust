@@ -16,7 +16,8 @@ use labelint::{Dataset, Format, LintOptions, LoadOptions, Rule};
 #[cfg(feature = "mcp")]
 mod mcp;
 
-/// A fast linter for computer-vision datasets (YOLO, COCO, Pascal VOC).
+/// A fast linter for computer-vision datasets (YOLO, COCO, Pascal VOC, CVAT,
+/// Label Studio).
 #[derive(Parser)]
 #[command(name = "labelint", version, about, max_term_width = 100)]
 struct Cli {
@@ -72,16 +73,17 @@ enum Command {
 
 #[derive(Args)]
 struct DatasetArgs {
-    /// Dataset directory, YOLO data.yaml, or COCO .json file (a directory of
-    /// class folders is read as a classification dataset)
+    /// Dataset directory, YOLO data.yaml, COCO or Label Studio .json, or CVAT
+    /// .xml (a directory of class folders is read as a classification dataset)
     path: PathBuf,
     /// Input format (detected when omitted)
     #[arg(long, value_enum)]
     format: Option<FormatArg>,
-    /// Image directory for COCO files (searched for when omitted)
+    /// Image directory for COCO, CVAT and Label Studio files (searched for when
+    /// omitted)
     #[arg(long, value_name = "DIR")]
     images: Option<PathBuf>,
-    /// Class names, one per line (YOLO without data.yaml, VOC)
+    /// Class names, one per line (YOLO without data.yaml, VOC, Label Studio)
     #[arg(long, value_name = "FILE")]
     classes: Option<PathBuf>,
 }
@@ -112,6 +114,11 @@ enum FormatArg {
     /// One folder per class (classification)
     #[value(name = "imagefolder")]
     ImageFolder,
+    /// CVAT for images or video 1.1 (annotations.xml)
+    Cvat,
+    /// Label Studio JSON or JSON-MIN export
+    #[value(name = "labelstudio")]
+    LabelStudio,
 }
 
 impl From<FormatArg> for Format {
@@ -121,6 +128,8 @@ impl From<FormatArg> for Format {
             FormatArg::Coco => Format::Coco,
             FormatArg::Voc => Format::Voc,
             FormatArg::ImageFolder => Format::ImageFolder,
+            FormatArg::Cvat => Format::Cvat,
+            FormatArg::LabelStudio => Format::LabelStudio,
         }
     }
 }
@@ -1146,6 +1155,14 @@ fn split(args: SplitArgs) -> Result<ExitCode> {
         writeln!(
             out,
             "\nThe images were copied; the old dataset is unchanged. Train on `{dir}`"
+        )?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    if ds.format != Format::Yolo {
+        writeln!(
+            out,
+            "\nUltralytics reads YOLO labels, and this is a {} dataset: run `labelint convert --to yolo --copy-images` first, and split the result.",
+            ds.format
         )?;
         return Ok(ExitCode::SUCCESS);
     }

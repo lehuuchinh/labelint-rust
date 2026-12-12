@@ -55,7 +55,7 @@ raises `schema` and is listed in the changelog. Rule codes never change.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `format` | string | `yolo`, `coco`, `voc` or `imagefolder` (classification, one folder per class). |
+| `format` | string | `yolo`, `coco`, `voc`, `cvat`, `labelstudio` or `imagefolder` (classification, one folder per class). |
 | `images` | integer | Images checked. |
 | `annotations` | integer | Objects checked (0 for classification). |
 | `classes` | integer | Classes in the class list. |

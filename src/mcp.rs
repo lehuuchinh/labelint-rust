@@ -19,7 +19,7 @@ use rmcp::{ErrorData, ServerHandler, ServiceExt, schemars, tool, tool_handler, t
 use serde::Deserialize;
 use serde_json::Value;
 
-const INSTRUCTIONS: &str = "labelint checks computer-vision datasets (YOLO, COCO, Pascal VOC detection datasets, and classification datasets with one folder per class) for label errors, missing files and images shared between train and val.
+const INSTRUCTIONS: &str = "labelint checks computer-vision datasets (YOLO, COCO, Pascal VOC, CVAT and Label Studio detection datasets, and classification datasets with one folder per class) for label errors, missing files and images shared between train and val.
 
 Start with `lint` on the dataset. Each issue names its rule, file, line, `image` and `annotation` (the object's number in the image). `explain_rule` says what a rule means and how to fix its issues. `show_image` draws an image with its labels and highlights one object, so you can see whether a label is right before you change it.
 
@@ -30,12 +30,13 @@ Relative paths start from the directory the server was started in.";
 /// The dataset a tool works on.
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct DatasetParams {
-    /// Dataset directory, YOLO data.yaml or COCO .json file. A relative path
-    /// starts from the directory the server runs in.
+    /// Dataset directory, YOLO data.yaml, COCO or Label Studio .json, or CVAT
+    /// .xml file. A relative path starts from the directory the server runs in.
     path: String,
     /// The format, if detection picks the wrong one.
     format: Option<FormatParam>,
-    /// The image directory of a COCO file, if it is not found automatically.
+    /// The image directory of a COCO, CVAT or Label Studio file, if it is not
+    /// found automatically.
     images: Option<String>,
     /// A file of class names, one per line (YOLO without data.yaml, Pascal VOC).
     classes: Option<String>,
@@ -47,6 +48,8 @@ enum FormatParam {
     Yolo,
     Coco,
     Voc,
+    Cvat,
+    LabelStudio,
 }
 
 impl FormatParam {
@@ -55,6 +58,8 @@ impl FormatParam {
             FormatParam::Yolo => "yolo",
             FormatParam::Coco => "coco",
             FormatParam::Voc => "voc",
+            FormatParam::Cvat => "cvat",
+            FormatParam::LabelStudio => "labelstudio",
         }
     }
 }
