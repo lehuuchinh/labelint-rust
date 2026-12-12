@@ -53,6 +53,7 @@ and a build with the minimum supported Rust version.
 | `src/io/` | Loaders: `yolo.rs`, `coco.rs`, `voc.rs`, and format detection in `mod.rs`. |
 | `src/rules.rs` | The list of rules, their severities and summaries. |
 | `src/lint.rs` | The checks. |
+| `src/obb.rs` | The geometry of oriented boxes. |
 | `src/phash.rs` | Perceptual hashing for duplicate and leakage detection. |
 | `src/predict.rs` | `lint --predictions`: reading a detector's predictions and comparing them with the labels. |
 | `src/classify.rs` | The same for classification datasets and a classifier's probabilities. |

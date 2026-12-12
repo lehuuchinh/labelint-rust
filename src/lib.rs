@@ -33,6 +33,7 @@ pub mod html;
 pub mod io;
 pub mod lint;
 pub mod model;
+mod obb;
 pub mod phash;
 pub mod predict;
 mod progress;

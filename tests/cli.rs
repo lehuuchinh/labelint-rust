@@ -961,6 +961,119 @@ fn split_keeps_related_images_together() {
     assert!(stderr.contains("invalid regex"), "{stderr}");
 }
 
+/// The four corners of a `w` x `h` px box turned by `deg` degrees around
+/// `(cx, cy)`, as a line of a 100x100 image.
+fn turned(class: i64, cx: f64, cy: f64, w: f64, h: f64, deg: f64) -> String {
+    let (s, c) = deg.to_radians().sin_cos();
+    let corners = [(-w, -h), (w, -h), (w, h), (-w, h)].map(|(x, y)| {
+        let (x, y) = (x / 2.0, y / 2.0);
+        let (px, py) = (cx + x * c - y * s, cy + x * s + y * c);
+        format!(" {:.6} {:.6}", px / 100.0, py / 100.0)
+    });
+    format!("{class}{}\n", corners.concat())
+}
+
+#[test]
+fn oriented_boxes_are_checked_as_turned_boxes() {
+    let dir = TempDir::new("obb");
+    dir.write("classes.txt", "ship\nplane\n");
+    dir.png("images/a.png", 100, 100, 1);
+    let ship = turned(0, 40.0, 40.0, 40.0, 10.0, 30.0);
+    let v: Vec<&str> = ship.split_whitespace().collect();
+    // The same box, starting at another corner and going the other way round.
+    let again = [0, 5, 6, 3, 4, 1, 2, 7, 8].map(|i| v[i]).join(" ");
+    let rows = [
+        ship.clone(),
+        again + "\n",
+        ship.replacen('0', "1", 1),
+        // An X of two bars: the upright boxes around them are the same.
+        turned(1, 70.0, 70.0, 40.0, 4.0, 45.0),
+        turned(1, 70.0, 70.0, 40.0, 4.0, -45.0),
+        // Cut off at the border, which is normal for an oriented box.
+        turned(1, 97.0, 20.0, 20.0, 10.0, 20.0),
+        // Corners on one line, then 1 px wide along the diagonal.
+        String::from("1 0.1 0.6 0.2 0.7 0.3 0.8 0.15 0.65\n"),
+        turned(1, 20.0, 85.0, 15.0, 1.0, 45.0),
+    ];
+    dir.write("labels/a.txt", &rows.concat());
+    let (code, report) = json_lint(&[s(dir.path())]);
+    assert_eq!(code, 1);
+    let mut found: Vec<(u64, &str)> = report["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| (i["line"].as_u64().unwrap(), i["rule"].as_str().unwrap()))
+        .collect();
+    found.sort_unstable();
+    assert_eq!(
+        found,
+        [
+            (2, "duplicate-box"),
+            (3, "conflicting-labels"),
+            (7, "degenerate-box"),
+            (8, "tiny-box"),
+        ],
+        "{report:#}"
+    );
+
+    // With other polygons than quads it is a segmentation dataset, whose
+    // polygons are checked through the box around them.
+    let star = "1 0.1 0.6 0.2 0.7 0.3 0.8 0.15 0.65 0.12 0.9\n";
+    dir.write("labels/a.txt", &[&ship, star].concat());
+    let (_, report) = json_lint(&[s(dir.path())]);
+    assert_eq!(rules_of(&report), Vec::<String>::new());
+}
+
+#[test]
+fn names_the_box_files_of_a_polygon_split() {
+    let dir = TempDir::new("mixed-files");
+    dir.write(
+        "data.yaml",
+        "path: .\ntrain: images/train\nval: images/val\nnames: [ship]\n",
+    );
+    for (i, split) in ["train", "train", "train", "val"].iter().enumerate() {
+        dir.png(&format!("images/{split}/{i}.png"), 100, 100, i as u32);
+        dir.write(
+            &format!("labels/{split}/{i}.txt"),
+            &turned(0, 50.0, 50.0, 40.0, 10.0, 30.0),
+        );
+    }
+    let (code, report) = json_lint(&[s(dir.path())]);
+    assert_eq!((code, rules_of(&report)), (0, vec![]));
+
+    dir.write("labels/train/1.txt", "\n0 0.5 0.5 0.2 0.2\n");
+    let (code, report) = json_lint(&[s(dir.path())]);
+    assert_eq!((code, rules_of(&report).len()), (1, 1));
+    let issue = find(&report, "mixed-label-files");
+    assert!(
+        issue["file"]
+            .as_str()
+            .unwrap()
+            .ends_with("labels/train/1.txt")
+    );
+    assert_eq!(issue["line"], 2);
+    assert_eq!(issue["severity"], "error");
+    let message = issue["message"].as_str().unwrap();
+    assert!(
+        message.contains("2 of the 3 labelled images in split `train` have oriented boxes"),
+        "{message}"
+    );
+
+    // Now most files have boxes, so the one with a polygon is the odd one. A
+    // detection model can still train.
+    dir.write("labels/train/2.txt", "0 0.5 0.5 0.2 0.2\n");
+    let (code, report) = json_lint(&[s(dir.path())]);
+    assert_eq!((code, rules_of(&report).len()), (0, 1));
+    let issue = find(&report, "mixed-label-files");
+    assert!(
+        issue["file"]
+            .as_str()
+            .unwrap()
+            .ends_with("labels/train/0.txt")
+    );
+    assert_eq!(issue["severity"], "warning");
+}
+
 #[test]
 fn stats_and_rules_commands() {
     let dir = TempDir::new("stats");
@@ -1014,7 +1127,7 @@ fn stats_and_rules_commands() {
     let (code, stdout, _) = labelint(&["rules"]);
     assert_eq!(code, 0);
     let line_count = stdout.lines().count();
-    assert_eq!(line_count, 35);
+    assert_eq!(line_count, 36);
     assert!(stdout.contains("split-leakage") && stdout.contains("wrong-class"));
 
     let (code, stdout, _) = labelint(&["rules", "--output", "json"]);

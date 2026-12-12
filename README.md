@@ -344,7 +344,7 @@ The format is detected from the path. You can force it with `--format`.
 
 | Format | What labelint reads |
 | --- | --- |
-| **YOLO** (Ultralytics, Darknet, Roboflow export) | `data.yaml` with `train`/`val`/`test` as directories, `.txt` image lists or lists of either. Label paths follow the Ultralytics rule (`.../images/...` becomes `.../labels/...`). Works without `data.yaml` too: `images/` + `labels/`, optional `classes.txt`. Boxes, segmentation polygons and pose keypoints (`kpt_shape`) are supported. |
+| **YOLO** (Ultralytics, Darknet, Roboflow export) | `data.yaml` with `train`/`val`/`test` as directories, `.txt` image lists or lists of either. Label paths follow the Ultralytics rule (`.../images/...` becomes `.../labels/...`). Works without `data.yaml` too: `images/` + `labels/`, optional `classes.txt`. Boxes, segmentation polygons, pose keypoints (`kpt_shape`) and oriented boxes (OBB, four corners) are supported. |
 | **COCO** | `instances_*.json` files, or a directory with `annotations/*.json`, or Roboflow's `<split>/_annotations.coco.json`. The image directory is found automatically or given with `--images`. |
 | **Pascal VOC** | `Annotations/*.xml` + `JPEGImages/`, splits from `ImageSets/Main/{train,val,test}.txt`, classes from the XML files or from `--classes`. |
 | **[Class folders](docs/classification.md)** (classification: torchvision `ImageFolder`, Ultralytics classify) | `<split>/<class>/<image>` with splits `train`, `val`, `valid`, `validation` and `test`, or `<class>/<image>` without splits. Each class folder is read with its subfolders, and class ids follow the sorted folder names. An image outside a class folder is reported as `missing-label`. `stats` counts the images of each class in each split, and `split --out NEW_DIR` copies the images into new splits. `convert` and `fix` work on detection datasets only. |
@@ -355,6 +355,7 @@ The format is detected from the path. You can force it with `--format`.
 | --- | --- | --- |
 | `parse-error` | error | A label line or annotation record could not be parsed. |
 | `mixed-label-rows` | error | YOLO label file mixes box and polygon rows; Ultralytics skips the image. |
+| `mixed-label-files` | error | YOLO split has label files with boxes and others with polygons; Ultralytics refuses to train a segment or OBB model. A warning for the files with polygons when most files have boxes, since a detection model can still train. |
 | `class-count-mismatch` | error | `nc` in `data.yaml` does not match the number of `names`; Ultralytics refuses the file. |
 | `class-id-gap` | error | Class ids in `data.yaml` `names` do not run from 0 to n-1; Ultralytics refuses the file. |
 | `class-out-of-range` | error | Class id is negative or not defined in the class list. |

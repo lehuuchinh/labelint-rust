@@ -27,13 +27,40 @@ const SPLIT_KEYS: [&str; 3] = ["train", "val", "test"];
 const CLASS_FILES: [&str; 3] = ["classes.txt", "labels/classes.txt", "obj.names"];
 
 pub(crate) fn load(path: &Path, opts: &LoadOptions) -> Result<Dataset> {
-    if path.is_file() {
-        return load_yaml(path, opts);
+    let mut ds = if path.is_file() {
+        load_yaml(path, opts)?
+    } else if let Some(yaml) = find_data_yaml(path) {
+        load_yaml(&yaml, opts)?
+    } else {
+        load_dir(path, opts)?
+    };
+    find_oriented_boxes(&mut ds, opts.geometry);
+    Ok(ds)
+}
+
+/// Whether a geometry is one ring of four corners.
+fn is_quad(g: &Geometry) -> bool {
+    matches!(g.polygons.as_slice(), [ring] if ring.len() == 8)
+}
+
+/// Sets [`Dataset::oriented`]. A row of an oriented box looks like a polygon
+/// with four corners, and hardly any segmentation dataset has only those.
+/// The parser keeps the corners of such rows; for a segmentation dataset they
+/// are dropped again unless `geometry` asks for them.
+fn find_oriented_boxes(ds: &mut Dataset, geometry: bool) {
+    let (mut quads, mut polygons) = (0usize, 0usize);
+    for ann in ds.items.iter().flat_map(|i| &i.annotations) {
+        if ann.shape == Shape::Polygon {
+            polygons += 1;
+            quads += usize::from(ann.geometry.as_deref().is_some_and(is_quad));
+        }
     }
-    if let Some(yaml) = find_data_yaml(path) {
-        return load_yaml(&yaml, opts);
+    ds.oriented = polygons > 0 && quads * 10 >= polygons * 9;
+    if !ds.oriented && !geometry {
+        for ann in ds.items.iter_mut().flat_map(|i| &mut i.annotations) {
+            ann.geometry = None;
+        }
     }
-    load_dir(path, opts)
 }
 
 /// Finds a dataset YAML in `dir`: `data.yaml`, `dataset.yaml`, or any YAML with `names:`.
@@ -612,7 +639,10 @@ fn parse_label_bytes(
                     space: Space::Normalized,
                     crowd: false,
                     shape: parsed.shape,
-                    geometry: parsed.geometry.filter(|_| fmt.geometry).map(Box::new),
+                    geometry: parsed
+                        .geometry
+                        .filter(|g| fmt.geometry || is_quad(g))
+                        .map(Box::new),
                     line: Some(line_no),
                     source_id: None,
                 });
@@ -709,6 +739,17 @@ fn pose_out_of_range(values: &[f64], dims: usize) -> Option<String> {
     None
 }
 
+/// Whether `line` has the layout of DOTA's `labelTxt` files: eight
+/// coordinates, the name of the class and, often, a difficulty.
+fn is_dota_line(line: &str) -> bool {
+    let tokens: Vec<&str> = line.split_whitespace().collect();
+    let number = |t: &&str| t.parse::<f64>().is_ok();
+    matches!(tokens.len(), 9 | 10)
+        && tokens[..8].iter().all(number)
+        && !number(&tokens[8])
+        && tokens[9..].iter().all(number)
+}
+
 /// Parses one non-empty YOLO label line.
 ///
 /// Accepts `class cx cy w h`, segmentation polygons `class x1 y1 x2 y2 ...`
@@ -717,6 +758,11 @@ pub fn parse_line(
     line: &str,
     kpt_shape: Option<(usize, usize)>,
 ) -> std::result::Result<ParsedLine, String> {
+    if is_dota_line(line) {
+        return Err(String::from(
+            "this looks like a line of DOTA (`x1 y1 x2 y2 x3 y3 x4 y4 class difficulty`); YOLO wants the class id first, then the corners as fractions of the image size: `class x1 y1 x2 y2 x3 y3 x4 y4`",
+        ));
+    }
     let mut tokens = line.split_whitespace();
     let class_tok = tokens.next().ok_or_else(|| String::from("empty line"))?;
     let class: f64 = class_tok
@@ -804,6 +850,10 @@ pub fn parse_line(
                 format!(
                     "; if these are keypoints, add `kpt_shape: [{}, 3]` to data.yaml",
                     (n - 4) / 3
+                )
+            } else if n == 5 {
+                String::from(
+                    "; remove the fifth value if it is a confidence, and if it is the angle of an oriented box, write the four corners instead: `class x1 y1 x2 y2 x3 y3 x4 y4`",
                 )
             } else {
                 String::new()
@@ -959,6 +1009,18 @@ mod tests {
                 .unwrap()
                 .starts_with("height 1.5")
         );
+    }
+
+    #[test]
+    fn explains_other_layouts_of_oriented_boxes() {
+        let err = |line: &str| parse_line(line, None).unwrap_err();
+        let dota = "2753 2408 2861 2385 2888 2468 2805 2502 plane 0";
+        assert!(err(dota).contains("looks like a line of DOTA"));
+        assert!(err(&dota[..dota.len() - 2]).contains("looks like a line of DOTA"));
+        let angle = err("0 0.5 0.5 0.2 0.1 0.78");
+        assert!(angle.contains("found 5") && angle.contains("four corners"));
+        // Eight numbers and a word are DOTA; a typo in a polygon is not.
+        assert!(err("0 0.1 0.1 0.2 x 0.2 0.2 0.1 0.2").contains("`x` is not a number"));
     }
 
     #[test]
