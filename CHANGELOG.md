@@ -12,7 +12,7 @@ All notable changes to this project are documented here. The format follows
   `suspect-class`). DINOv2-small turns every labelled object, or every image of
   a class folder, into a vector, and labelint reports those that look like
   another class. In african-wildlife it reports seven boxes, and all seven are
-  wrong. The model runs on the CPU, inside labelint: no Python, no GPU and no
+  wrong; in CIFAR-10 it finds 545 of 600 images moved to a wrong folder. The model runs on the CPU, inside labelint: no Python, no GPU and no
   other library. labelint does not download the weights (88 MB); it finds them
   in the Hugging Face cache or takes `--embed-model FILE`.
 - labelint reads the files of two annotation tools, so mistakes can be found
