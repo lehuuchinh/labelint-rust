@@ -13,7 +13,7 @@ opening the images, and each report links to the full lists of files.
 | Ultralytics [HomeObjects-3K](https://docs.ultralytics.com/datasets/detect/homeobjects-3k/) | 8 val images are copies of train images | same issue | Fixed in the new release, 2026-12-08 |
 | Ultralytics [signature](https://docs.ultralytics.com/datasets/detect/signature/) | 34 val images are frames a few frames away from a train frame | same issue | Fixed in the new release, 2026-12-08 |
 | Ultralytics [medical-pills](https://docs.ultralytics.com/datasets/detect/medical-pills/) | 18 val images are frames a few frames away from a train frame | same issue | Fixed in the new release, 2026-12-08 |
-| Ultralytics [tiger-pose](https://docs.ultralytics.com/datasets/pose/tiger-pose/) | 52 val images are one or two frames from a train frame of the same walk | [#105](https://github.com/lehuuchinh/labelint-rust/issues/105#issuecomment-7643123228), 2026-12-12 | Reported, not sent upstream yet |
+| Ultralytics [tiger-pose](https://docs.ultralytics.com/datasets/pose/tiger-pose/) | 52 val images are one or two frames from a train frame of the same walk | [#105](https://github.com/lehuuchinh/labelint-rust/issues/105#issuecomment-7643123228), 2026-12-12 | Not reported upstream yet |
 
 All of these make validation and test scores look better than they are: the
 model is scored on images it was trained on.
@@ -83,7 +83,7 @@ paths relative to the dataset root, which are in this
 ## tiger-pose
 
 The 263 images are frames of one tiger walking in an enclosure, named
-`Frame_0.jpg` to `Frame_260.jpg`, split at random into 210 train and 53 val
+`Frame_0.jpg` to `Frame_262.jpg`, split at random into 210 train and 53 val
 images from the [v0.0.0 archive](https://github.com/ultralytics/assets/releases/download/v0.0.0/tiger-pose.zip)
 (2025-08-21). `labelint lint tiger-pose/tiger-pose.yaml --deep` reports 52
 `split-leakage` errors and 87 `duplicate-image` warnings. Every one of the 52
