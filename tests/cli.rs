@@ -2608,6 +2608,31 @@ fn scene_png(dir: &TempDir, rel: &str, x: u32, y: u32) {
 }
 
 #[test]
+fn split_keeps_moved_copies_together() {
+    // Six scenes, each with a copy moved 6 pixels right and 4 down.
+    let dir = TempDir::new("split-moved");
+    for i in 0..6u32 {
+        for (copy, (dx, dy)) in [(0, 0), (6, 4)].into_iter().enumerate() {
+            let name = format!("scene{i}_{copy}");
+            scene_png(&dir, &format!("images/{name}.png"), 1000 * i + dx, dy);
+            dir.write(&format!("labels/{name}.txt"), "0 0.5 0.5 0.5 0.5\n");
+        }
+    }
+    dir.write("classes.txt", "a\n");
+    let (code, stdout, stderr) = labelint(&["split", s(dir.path()), "--ratios", "0.5,0.5"]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(
+        stdout.contains("Kept 12 images together in 6 groups (largest: 2 images)"),
+        "{stdout}"
+    );
+    let val = fs::read_to_string(dir.path().join("val.txt")).unwrap();
+    for i in 0..6 {
+        let copies = val.lines().filter(|l| l.contains(&format!("scene{i}_")));
+        assert!(copies.count() % 2 == 0, "scene {i} was split: {val}");
+    }
+}
+
+#[test]
 fn a_moved_copy_in_val_leaks() {
     let dir = TempDir::new("moved-leak");
     dir.write("data.yaml", DATA_YAML);

@@ -491,18 +491,24 @@ every class, which a random split often misses. The same `--seed` always gives
 the same split.
 
 Frames of one video and re-saved copies of one photo must stay on the same
-side, or the validation score measures memory. So `split` first hashes every
-image, as `lint --deep` does, and keeps together near-identical images, frames
-of one scene taken seconds apart, and Roboflow exports of one source image
-(`--group none` turns this off). Images that belong together without looking
+side, or the validation score measures memory. So `split` first compares every
+image with the others, as `lint --deep` does, and keeps together near-identical
+images, copies that were moved, cropped or zoomed a little, frames of one scene
+taken seconds apart, and Roboflow exports of one source image (`--group none`
+turns this off). Images that belong together without looking
 alike, such as the slices of one scan, can be grouped by name:
 `--group-by '^(patient\d+)_'` keeps together the images whose paths give the
 same first capture group. Large groups make the ratios approximate, and `split`
 says when a split ends up more than 2 points off.
 
-On KITTI (7,481 images), a plain stratified 80/20 split puts 414 validation
-images next to a near-copy in train. The grouped split puts none there, and
-takes 3.4 s.
+Validation images with a near-copy in train, as `lint --deep` finds them after
+an 80/20 split of three Ultralytics datasets:
+
+| Dataset | `--group none` | Grouped (default) | Time |
+|---|---:|---:|---:|
+| tiger-pose, frames of one video (263 images) | 52 of 53 | 0 of 54 | 1.7 s |
+| african-wildlife (1,504 images) | 27 of 300 | 0 of 298 | 1.1 s |
+| HomeObjects-3K (2,689 images) | 11 of 522 | 0 of 529 | 5.3 s |
 
 ## How well it finds problems
 
