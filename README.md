@@ -300,6 +300,11 @@ not checked. In a COCO results file for a YOLO dataset, `category_id` is read
 the way Ultralytics writes it, as the class index plus 1. In the HTML report
 the model's box is drawn with a dashed line next to the labels.
 
+For class folders, `--predictions` takes a CSV file with the probability of
+each class and reports images that are probably in the wrong folder
+(`wrong-class`): see [Find images in the wrong
+folder](https://github.com/lehuuchinh/labelint-rust/blob/main/docs/classification.md#find-images-in-the-wrong-folder).
+
 ### Formats
 
 The format is detected from the path. You can force it with `--format`.
@@ -309,7 +314,7 @@ The format is detected from the path. You can force it with `--format`.
 | **YOLO** (Ultralytics, Darknet, Roboflow export) | `data.yaml` with `train`/`val`/`test` as directories, `.txt` image lists or lists of either. Label paths follow the Ultralytics rule (`.../images/...` becomes `.../labels/...`). Works without `data.yaml` too: `images/` + `labels/`, optional `classes.txt`. Boxes, segmentation polygons and pose keypoints (`kpt_shape`) are supported. |
 | **COCO** | `instances_*.json` files, or a directory with `annotations/*.json`, or Roboflow's `<split>/_annotations.coco.json`. The image directory is found automatically or given with `--images`. |
 | **Pascal VOC** | `Annotations/*.xml` + `JPEGImages/`, splits from `ImageSets/Main/{train,val,test}.txt`, classes from the XML files or from `--classes`. |
-| **[Class folders](docs/classification.md)** (classification: torchvision `ImageFolder`, Ultralytics classify) | `<split>/<class>/<image>` with splits `train`, `val`, `valid`, `validation` and `test`, or `<class>/<image>` without splits. Each class folder is read with its subfolders, and class ids follow the sorted folder names. An image outside a class folder is reported as `missing-label`. `stats` counts the images of each class in each split, and `split --out NEW_DIR` copies the images into new splits. `convert`, `fix` and `--predictions` work on detection datasets only. |
+| **[Class folders](docs/classification.md)** (classification: torchvision `ImageFolder`, Ultralytics classify) | `<split>/<class>/<image>` with splits `train`, `val`, `valid`, `validation` and `test`, or `<class>/<image>` without splits. Each class folder is read with its subfolders, and class ids follow the sorted folder names. An image outside a class folder is reported as `missing-label`. `stats` counts the images of each class in each split, and `split --out NEW_DIR` copies the images into new splits. `convert` and `fix` work on detection datasets only. |
 
 ### Rules
 
@@ -345,7 +350,7 @@ The format is detected from the path. You can force it with `--format`.
 | `duplicate-image` | warning | Near-identical images inside one split (`--deep`). |
 | `same-source-in-splits` | warning | Roboflow exports of one source photo appear in more than one split. |
 | `unlabeled-object` | warning | A model finds an object where no box is labelled (`--predictions`). |
-| `wrong-class` | warning | A model sees a labelled object as another class (`--predictions`). |
+| `wrong-class` | warning | A model sees a labelled object or image as another class (`--predictions`). |
 | `misplaced-box` | warning | A model's box for the same class only partly overlaps the label (`--predictions`). |
 | `empty-label` | note | Label file is empty (background image). |
 | `no-class-names` | note | Class names not found, so class ids cannot be validated. |
@@ -652,7 +657,8 @@ any new rule.
 - [@duc1409-aiv](https://github.com/duc1409-aiv): `--output markdown`, a report
   to post on a pull request (#124).
 - [@flaviomartil](https://github.com/flaviomartil): the audit of tiger-pose
-  (#125).
+  (#125), and the HTML report with the keyboard (#146) and with a button that
+  copies the file list (#145).
 - [@jay23606](https://github.com/jay23606): `show --other` draws a duplicate or
   leaked pair side by side (#142).
 

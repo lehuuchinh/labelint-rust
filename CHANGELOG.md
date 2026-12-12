@@ -18,13 +18,17 @@ All notable changes to this project are documented here. The format follows
   for every class, so that torchvision and Ultralytics give the classes the
   same ids. After an 80/20 split of CIFAR-10, `lint --deep` finds no val image
   with a copy in train, and 424 of 12,000 with `--group none`.
-- The GitHub Action has a `summary` input: `full` writes the whole Markdown
-  report to the job summary, instead of one line with the counts (#144, by
-  [@flaviomartil]; closes #131).
-- `counts` (the default) writes one line with the number of errors, warnings
-  and notes; `full` writes the whole Markdown report, with a table per rule.
-  `full` runs labelint a second time, so with `--deep` it takes about twice as
-  long. A report above 1 MiB, or a labelint before 0.11.0, gets the counts.
+- `lint --predictions` works on classification datasets: give it a CSV file
+  with the probability of each class, or the files of Ultralytics
+  `yolo classify predict save_txt=True`, and it reports images that are
+  probably in the wrong class folder (`wrong-class`).
+- The HTML report can be reviewed with the keyboard: each picture is a button
+  that Tab reaches and Enter or Space opens, the left and right arrow keys (or
+  the Previous and Next buttons) step through the pictures of the current
+  filter, and closing the enlarged picture puts the focus back on the one that
+  was opened (#146, by @flaviomartil; closes #129).
+- The HTML report has a "Copy file list" button, which copies the files of all
+  issues that match the filters (#145, by @flaviomartil; closes #130).
 
 ### Fixed
 
