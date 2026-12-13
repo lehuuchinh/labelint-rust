@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- A Colab notebook for classification datasets in class folders,
+  `examples/classification.ipynb`. By @sumitkhond111-del (#165).
+
 ## [0.13.1] - 2026-12-13
 
 ### Added

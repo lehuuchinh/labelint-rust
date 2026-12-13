@@ -105,6 +105,9 @@ and where it was reported.
 
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/lehuuchinh/labelint-rust/blob/main/examples/quickstart.ipynb)
 
+The button opens a notebook for a detection dataset; there is
+[another one for classification](https://colab.research.google.com/github/lehuuchinh/labelint-rust/blob/main/examples/classification.ipynb).
+
 With Python 3.8 or newer, on Linux, macOS or Windows:
 
 ```sh
@@ -719,7 +722,7 @@ any new rule.
   `stats` (#96) and `labelint init` (#97); then gaps in the class ids of
   `data.yaml` (#115), class names given twice (#116), Roboflow copies of one
   photo across splits (#117), two decimals for the class balance (#118) and
-  the Colab quickstart notebook (#119).
+  the Colab notebooks for detection (#119) and classification (#165).
 - [@suirindo](https://github.com/suirindo): `stats` counts label files without
   images and versions its JSON (#57).
 - [@Aadithya-kl](https://github.com/Aadithya-kl): `--diff` prints the planned
@@ -751,6 +754,8 @@ any new rule.
   summary (#144) and the FiftyOne example (#149).
 - [@jay23606](https://github.com/jay23606): `show --other` draws a duplicate or
   leaked pair side by side (#142).
+- [@IBCDuc](https://github.com/IBCDuc): the JSON Schema that lets editors complete
+  and check `labelint.toml` (#160).
 
 ## License
 
