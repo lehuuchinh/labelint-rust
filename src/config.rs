@@ -433,14 +433,9 @@ paths = ["images/train/*"]
         assert_eq!(left, vec![("a", Severity::Note), ("d", Severity::Warning)]);
     }
 
-    #[test]
-    fn starter_toml_is_valid_when_uncommented() {
-        let starter = starter_toml();
-        let raw: RawFile = toml::from_str(&starter).unwrap();
-        assert!(raw.lint.deep.is_none());
-
-        // Uncommenting every `# key = ...` line under `[lint]` must parse cleanly.
-        let uncommented: String = starter
+    /// The starter settings with every `# key = ...` line uncommented.
+    fn uncommented_starter() -> String {
+        starter_toml()
             .lines()
             .filter_map(|line| {
                 let trimmed = line.strip_prefix("# ").unwrap_or(line);
@@ -457,8 +452,15 @@ paths = ["images/train/*"]
                 }
             })
             .collect::<Vec<_>>()
-            .join("\n");
-        let parsed: RawFile = toml::from_str(&uncommented).unwrap();
+            .join("\n")
+    }
+
+    #[test]
+    fn starter_toml_is_valid_when_uncommented() {
+        let raw: RawFile = toml::from_str(&starter_toml()).unwrap();
+        assert!(raw.lint.deep.is_none());
+
+        let parsed: RawFile = toml::from_str(&uncommented_starter()).unwrap();
         assert_eq!(parsed.lint.hash_distance, Some(4));
         assert_eq!(parsed.lint.iou, Some(0.95));
         assert_eq!(parsed.lint.max_per_rule, Some(20));
@@ -468,5 +470,47 @@ paths = ["images/train/*"]
             Some("note")
         );
         assert_eq!(parsed.ignore.len(), 1);
+    }
+
+    /// `schemas/labelint.schema.json` is what editors know about the settings.
+    #[test]
+    fn schema_has_every_rule_and_setting() {
+        use serde_json::{Value, json};
+
+        let schema: Value =
+            serde_json::from_str(include_str!("../schemas/labelint.schema.json")).unwrap();
+        let codes: Vec<&str> = Rule::ALL.iter().map(|r| r.code()).collect();
+        assert_eq!(schema["definitions"]["rule"]["enum"], json!(codes));
+        let severity = schema["properties"]["severity"]["properties"]
+            .as_object()
+            .unwrap();
+        assert!(severity.keys().eq(&codes), "{severity:#?}");
+        for rule in Rule::ALL {
+            assert_eq!(
+                severity[rule.code()],
+                json!({
+                    "description": rule.summary(),
+                    "enum": ["error", "warning", "note", "off"],
+                })
+            );
+        }
+
+        let starter: toml::Table = toml::from_str(&uncommented_starter()).unwrap();
+        let lint = schema["properties"]["lint"]["properties"]
+            .as_object()
+            .unwrap();
+        let settings = starter["lint"].as_table().unwrap();
+        assert_eq!(lint.len(), settings.len());
+        for (key, value) in settings {
+            // `baseline` has an example in the starter file, and no default.
+            if key != "baseline" {
+                let default = &lint[key]["default"];
+                let same = match value.as_float() {
+                    Some(v) => default.as_f64() == Some(v),
+                    None => *default == json!(value),
+                };
+                assert!(same, "{key}: {value:?} and {default}");
+            }
+        }
     }
 }

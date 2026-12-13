@@ -1,0 +1,325 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://raw.githubusercontent.com/lehuuchinh/labelint-rust/main/schemas/labelint.schema.json",
+  "title": "labelint configuration",
+  "description": "Configuration schema for labelint.toml (and [tool.labelint] in pyproject.toml).",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "lint": {
+      "type": "object",
+      "description": "Defaults for `labelint lint`. Command-line flags take precedence.",
+      "additionalProperties": false,
+      "properties": {
+        "deep": {
+          "type": "boolean",
+          "default": false,
+          "description": "Decode every image: find corrupt files, duplicates and train/val leakage."
+        },
+        "deny-warnings": {
+          "type": "boolean",
+          "default": false,
+          "description": "Exit with status 1 on warnings too, not only on errors."
+        },
+        "allow": {
+          "type": "array",
+          "default": [],
+          "uniqueItems": true,
+          "description": "Rules to skip.",
+          "items": {
+            "$ref": "#/definitions/rule"
+          }
+        },
+        "no-probe": {
+          "type": "boolean",
+          "default": false,
+          "description": "Do not read image headers (faster; disables pixel-based checks for YOLO)."
+        },
+        "iou": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "default": 0.95,
+          "description": "IoU at or above which two boxes are duplicates."
+        },
+        "min-box": {
+          "type": "number",
+          "minimum": 0,
+          "default": 2,
+          "description": "Minimum box width/height in pixels."
+        },
+        "max-aspect": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "default": 20,
+          "description": "Maximum box aspect ratio."
+        },
+        "bounds-tolerance": {
+          "type": "number",
+          "minimum": 0,
+          "default": 1,
+          "description": "Pixels a box may extend past the image border."
+        },
+        "hash-distance": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 64,
+          "default": 4,
+          "description": "Max Hamming distance (0-64) between image hashes counted as duplicates (--deep)."
+        },
+        "max-per-rule": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 20,
+          "description": "Max issues per rule in text output or embedded in HTML (0 = all)."
+        },
+        "pred-conf": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "default": 0.5,
+          "description": "Ignore predictions below this confidence (--predictions)."
+        },
+        "baseline": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Hide issues listed in this baseline file, relative to labelint.toml."
+        }
+      }
+    },
+    "severity": {
+      "type": "object",
+      "description": "Override rule severities: error, warning, note, or off.",
+      "additionalProperties": false,
+      "properties": {
+        "parse-error": {
+          "description": "A label line or annotation record could not be parsed.",
+          "enum": ["error", "warning", "note", "off"]
+        },
+        "mixed-label-rows": {
+          "description": "YOLO label file mixes box and polygon rows; Ultralytics skips the image.",
+          "enum": ["error", "warning", "note", "off"]
+        },
+        "mixed-label-files": {
+          "description": "YOLO split has label files with boxes and others with polygons; Ultralytics refuses to train a segment or OBB model.",
+          "enum": ["error", "warning", "note", "off"]
+        },
+        "class-count-mismatch": {
+          "description": "`nc` in data.yaml does not match the number of names; Ultralytics refuses the file.",
+          "enum": ["error", "warning", "note", "off"]
+        },
+        "class-id-gap": {
+          "description": "Class ids in data.yaml `names` do not run from 0 to n-1; Ultralytics refuses the file.",
+          "enum": ["error", "warning", "note", "off"]
+        },
+        "class-out-of-range": {
+          "description": "Class id is negative or not defined in the class list.",
+          "enum": ["error", "warning", "note", "off"]
+        },
+        "not-normalized": {
+          "description": "YOLO coordinate outside [-0.01, 1.01]; Ultralytics skips the whole image.",
+          "enum": ["error", "warning", "note", "off"]
+        },
+        "degenerate-box": {
+          "description": "Box has zero or negative width or height.",
+          "enum": ["error", "warning", "note", "off"]
+        },
+        "box-out-of-bounds": {
+          "description": "Box extends beyond the image border.",
+          "enum": ["error", "warning", "note", "off"]
+        },
+        "missing-image": {
+          "description": "Annotation refers to an image file that does not exist.",
+          "enum": ["error", "warning", "note", "off"]
+        },
+        "images-not-found": {
+          "description": "A split or annotation file points to images that cannot be found.",
+          "enum": ["error", "warning", "note", "off"]
+        },
+        "corrupt-image": {
+          "description": "Image file cannot be read or decoded.",
+          "enum": ["error", "warning", "note", "off"]
+        },
+        "image-too-small": {
+          "description": "Image is smaller than 10 pixels; Ultralytics skips it.",
+          "enum": ["error", "warning", "note", "off"]
+        },
+        "size-mismatch": {
+          "description": "Image size in the annotation differs from the real image.",
+          "enum": ["error", "warning", "note", "off"]
+        },
+        "invalid-reference": {
+          "description": "COCO file has duplicate ids, dangling references, or a category id that is another class in another file.",
+          "enum": ["error", "warning", "note", "off"]
+        },
+        "missing-label": {
+          "description": "Image has no label file (trainers treat it as background).",
+          "enum": ["error", "warning", "note", "off"]
+        },
+        "empty-label": {
+          "description": "Label file is empty (background image).",
+          "enum": ["error", "warning", "note", "off"]
+        },
+        "duplicate-box": {
+          "description": "Two boxes of the same class cover the same object.",
+          "enum": ["error", "warning", "note", "off"]
+        },
+        "conflicting-labels": {
+          "description": "Two boxes of different classes cover the same object, or copies of an image are in different classes (--deep).",
+          "enum": ["error", "warning", "note", "off"]
+        },
+        "tiny-box": {
+          "description": "Box is smaller than --min-box pixels in width or height.",
+          "enum": ["error", "warning", "note", "off"]
+        },
+        "extreme-aspect-ratio": {
+          "description": "Box aspect ratio is above --max-aspect.",
+          "enum": ["error", "warning", "note", "off"]
+        },
+        "area-mismatch": {
+          "description": "COCO `area` of a box differs from its width x height by more than half.",
+          "enum": ["error", "warning", "note", "off"]
+        },
+        "unused-class": {
+          "description": "Class is defined but has no annotations.",
+          "enum": ["error", "warning", "note", "off"]
+        },
+        "duplicate-class-name": {
+          "description": "Two classes share the same name (ignoring case and outer spaces).",
+          "enum": ["error", "warning", "note", "off"]
+        },
+        "hidden-class-folder": {
+          "description": "Hidden folder in a split is a class for torchvision's ImageFolder.",
+          "enum": ["error", "warning", "note", "off"]
+        },
+        "ignored-image-file": {
+          "description": "Picture file in a class folder has an extension torchvision's ImageFolder skips.",
+          "enum": ["error", "warning", "note", "off"]
+        },
+        "empty-class-folder": {
+          "description": "Class folder has no images; torchvision's ImageFolder refuses to load the split.",
+          "enum": ["error", "warning", "note", "off"]
+        },
+        "class-missing-in-split": {
+          "description": "Class has boxes in training but none in a validation or test split.",
+          "enum": ["error", "warning", "note", "off"]
+        },
+        "no-class-names": {
+          "description": "Class names not found, so class ids cannot be validated.",
+          "enum": ["error", "warning", "note", "off"]
+        },
+        "not-checked": {
+          "description": "CVAT or Label Studio annotations that labelint does not check, such as lines and keypoints.",
+          "enum": ["error", "warning", "note", "off"]
+        },
+        "duplicate-image": {
+          "description": "Near-identical images inside one split (--deep).",
+          "enum": ["error", "warning", "note", "off"]
+        },
+        "split-leakage": {
+          "description": "The same image (or, with --deep, a near-identical one) is in two splits.",
+          "enum": ["error", "warning", "note", "off"]
+        },
+        "same-source-in-splits": {
+          "description": "Roboflow exports of one source photo appear in more than one split.",
+          "enum": ["error", "warning", "note", "off"]
+        },
+        "unlabeled-object": {
+          "description": "A model finds an object where no box is labelled (--predictions).",
+          "enum": ["error", "warning", "note", "off"]
+        },
+        "wrong-class": {
+          "description": "A model sees a labelled object or image as another class (--predictions).",
+          "enum": ["error", "warning", "note", "off"]
+        },
+        "misplaced-box": {
+          "description": "A model's box for the same class only partly overlaps the label (--predictions).",
+          "enum": ["error", "warning", "note", "off"]
+        },
+        "suspect-class": {
+          "description": "An object or image looks like those of another class (--embed).",
+          "enum": ["error", "warning", "note", "off"]
+        },
+        "unusable-prediction": {
+          "description": "Predictions that cannot be read or match no image (--predictions).",
+          "enum": ["error", "warning", "note", "off"]
+        }
+      }
+    },
+    "ignore": {
+      "type": "array",
+      "description": "Drop issues in matching files (rules = all rules when left out).",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["paths"],
+        "properties": {
+          "rules": {
+            "type": "array",
+            "default": [],
+            "uniqueItems": true,
+            "description": "Rules to drop; empty or omitted means every rule.",
+            "items": {
+              "$ref": "#/definitions/rule"
+            }
+          },
+          "paths": {
+            "type": "array",
+            "minItems": 1,
+            "description": "Glob patterns relative to labelint.toml (*, **, ?).",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      }
+    }
+  },
+  "definitions": {
+    "rule": {
+      "type": "string",
+      "description": "A labelint rule identifier.",
+      "enum": [
+        "parse-error",
+        "mixed-label-rows",
+        "mixed-label-files",
+        "class-count-mismatch",
+        "class-id-gap",
+        "class-out-of-range",
+        "not-normalized",
+        "degenerate-box",
+        "box-out-of-bounds",
+        "missing-image",
+        "images-not-found",
+        "corrupt-image",
+        "image-too-small",
+        "size-mismatch",
+        "invalid-reference",
+        "missing-label",
+        "empty-label",
+        "duplicate-box",
+        "conflicting-labels",
+        "tiny-box",
+        "extreme-aspect-ratio",
+        "area-mismatch",
+        "unused-class",
+        "duplicate-class-name",
+        "hidden-class-folder",
+        "ignored-image-file",
+        "empty-class-folder",
+        "class-missing-in-split",
+        "no-class-names",
+        "not-checked",
+        "duplicate-image",
+        "split-leakage",
+        "same-source-in-splits",
+        "unlabeled-object",
+        "wrong-class",
+        "misplaced-box",
+        "suspect-class",
+        "unusable-prediction"
+      ]
+    }
+  }
+}

@@ -6,6 +6,15 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- A JSON Schema for `labelint.toml`, in `schemas/labelint.schema.json`. An
+  editor that reads it completes the settings and the rule names, shows what
+  they mean, and underlines mistakes while you type. In VS Code with Even
+  Better TOML, put this line at the top of the file:
+  `#:schema https://raw.githubusercontent.com/lehuuchinh/labelint-rust/main/schemas/labelint.schema.json`.
+  By @IBCDuc (#160).
+
 ### Fixed
 
 - COCO files that give one category id to different classes: when `train` says
