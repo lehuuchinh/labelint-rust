@@ -156,7 +156,7 @@ In GitLab CI, clear the image's entry point so the job script runs:
 ```yaml
 labelint:
   image:
-    name: ghcr.io/lehuuchinh/labelint:0.13.0
+    name: ghcr.io/lehuuchinh/labelint:0.13.1
     entrypoint: [""]
   script:
     - labelint lint datasets/pets --deep
@@ -504,7 +504,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - uses: lehuuchinh/labelint-rust@v0.13.0
+      - uses: lehuuchinh/labelint-rust@v0.13.1
         with:
           path: datasets/my-data/data.yaml
           args: --deep
@@ -514,7 +514,7 @@ jobs:
 | --- | --- | --- |
 | `path` | `.` | Dataset directory, `data.yaml` or COCO `.json`, relative to the repository root. |
 | `args` | | More flags for `labelint lint`, separated by spaces: `--deep -D --allow missing-label`. |
-| `version` | `latest` | The labelint release to run, such as `0.13.0`. Set it to keep the binary fixed when a new release comes out. |
+| `version` | `latest` | The labelint release to run, such as `0.13.1`. Set it to keep the binary fixed when a new release comes out. |
 | `summary` | `counts` | What to write to the job summary: `counts` is one line with the number of errors, warnings and notes; `full` is the whole Markdown report, with a table per rule. `full` runs labelint a second time, so with `--deep` it takes about twice as long. A report above 1 MiB, or a labelint before 0.11.0, gets the counts. |
 
 The action works on Linux (x86_64 and ARM64), macOS (Apple silicon) and
@@ -566,7 +566,7 @@ To lint the dataset before each commit that changes it, add a hook for
 # .pre-commit-config.yaml
 repos:
   - repo: https://github.com/lehuuchinh/labelint-rust
-    rev: v0.13.0
+    rev: v0.13.1
     hooks:
       - id: labelint
         args: [datasets/my-data/data.yaml]

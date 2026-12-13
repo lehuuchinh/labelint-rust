@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.13.1] - 2026-12-13
+
 ### Added
 
 - A JSON Schema for `labelint.toml`, in `schemas/labelint.schema.json`. An
