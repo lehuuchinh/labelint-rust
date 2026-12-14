@@ -227,7 +227,7 @@ fn allow_and_deny_warnings_control_the_exit_code() {
     );
     let (code, _, stderr) = labelint(&["lint", path, "--allow", "no-such-rule"]);
     assert_eq!(code, 2);
-    assert!(stderr.contains("unknown rule"), "{stderr}");
+    assert!(stderr.contains("invalid value 'no-such-rule'"), "{stderr}");
 }
 
 #[test]
@@ -3124,9 +3124,31 @@ fn completions_prints_a_script_for_each_shell() {
         assert_eq!(code, 0, "{shell}: {stderr}");
         assert!(stdout.contains("labelint"), "{shell}: {stdout}");
         assert!(stdout.contains("lint"), "{shell}: {stdout}");
+        // Rule names complete after `rules` and `--allow`. (The
+        // PowerShell generator does not complete possible values at all.)
+        if shell != "powershell" {
+            assert!(stdout.contains("tiny-box"), "{shell}: {stdout}");
+        }
     }
     let (code, _, _) = labelint(&["completions", "tcsh"]);
     assert_ne!(code, 0);
+
+    // The 38 rule names stay out of `--help`.
+    for args in [&["lint", "--help"][..], &["rules", "--help"][..]] {
+        let (code, stdout, stderr) = labelint(args);
+        assert_eq!(code, 0, "{args:?}: {stderr}");
+        assert!(!stdout.contains("tiny-box"), "{args:?}: {stdout}");
+    }
+
+    // A wrong rule name still exits with 2.
+    let (code, _, _) = labelint(&["rules", "tiny-bxo"]);
+    assert_eq!(code, 2);
+
+    // `--allow` still takes a comma-separated list.
+    let dir = TempDir::new("allow-comma");
+    clean_yolo(&dir);
+    let (code, _, stderr) = labelint(&["lint", s(dir.path()), "-A", "tiny-box,empty-label"]);
+    assert_eq!(code, 0, "{stderr}");
 }
 
 #[test]

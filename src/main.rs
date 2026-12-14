@@ -5,6 +5,7 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
+use clap::builder::{MapValueParser, PossibleValuesParser, TypedValueParser};
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 
 use labelint::baseline::Baseline;
@@ -43,6 +44,17 @@ impl ColorArg {
             ColorArg::Never => false,
         })
     }
+}
+
+/// Parses a rule name, telling clap the possible values so shell
+/// completions can offer them (`hide_possible_values` keeps the 38 names
+/// out of `--help`).
+fn rule_parser() -> MapValueParser<PossibleValuesParser, fn(String) -> Rule> {
+    fn parse_rule(name: String) -> Rule {
+        name.parse().expect("possible values are rule names")
+    }
+    PossibleValuesParser::new(Rule::ALL.iter().map(|rule| rule.code()))
+        .map(parse_rule as fn(String) -> Rule)
 }
 
 #[derive(Subcommand)]
@@ -159,7 +171,14 @@ struct LintArgs {
     #[arg(long, short, value_enum, default_value = "text")]
     output: Output,
     /// Rules to skip (repeatable or comma-separated)
-    #[arg(long, short = 'A', value_name = "RULE", value_delimiter = ',')]
+    #[arg(
+        long,
+        short = 'A',
+        value_name = "RULE",
+        value_delimiter = ',',
+        value_parser = rule_parser(),
+        hide_possible_values = true
+    )]
     allow: Vec<Rule>,
     /// Exit with status 1 on warnings too, not only on errors
     #[arg(long, short = 'D')]
@@ -262,6 +281,7 @@ struct ShowArgs {
 #[derive(Args)]
 struct RulesArgs {
     /// The rule to explain
+    #[arg(value_parser = rule_parser(), hide_possible_values = true)]
     rule: Option<Rule>,
     /// Output format
     #[arg(long, short, value_enum, default_value = "text")]
