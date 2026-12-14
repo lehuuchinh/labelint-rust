@@ -200,6 +200,7 @@ labelint rules                           # every rule with its severity
 labelint rules tiny-box                  # what a rule means and how to fix it
 labelint rules --output json             # the same for scripts and agents
 labelint init                            # write a starter labelint.toml
+labelint completions bash                # print a shell completion script (bash, zsh, fish, powershell)
 labelint mcp                             # a server for coding agents
 ```
 

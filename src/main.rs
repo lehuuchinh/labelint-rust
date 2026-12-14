@@ -5,7 +5,7 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
-use clap::{Args, Parser, Subcommand, ValueEnum};
+use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 
 use labelint::baseline::Baseline;
 use labelint::config::Config;
@@ -65,6 +65,8 @@ enum Command {
     Rules(RulesArgs),
     /// Write a starter labelint.toml with every setting commented out
     Init(InitArgs),
+    /// Print a shell completion script (bash, zsh, fish or PowerShell)
+    Completions(CompletionsArgs),
     /// Serve labelint's commands to coding agents over the Model Context
     /// Protocol, on standard input and output
     #[cfg(feature = "mcp")]
@@ -267,6 +269,13 @@ struct RulesArgs {
 }
 
 #[derive(Args)]
+struct CompletionsArgs {
+    /// The shell to print completions for
+    #[arg(value_enum)]
+    shell: clap_complete::Shell,
+}
+
+#[derive(Args)]
 struct InitArgs {
     /// Directory to write labelint.toml into [default: current directory]
     #[arg(default_value = ".")]
@@ -438,6 +447,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Show(args) => show(args),
         Command::Rules(args) => rules(args),
         Command::Init(args) => init(args),
+        Command::Completions(args) => completions(args),
         #[cfg(feature = "mcp")]
         Command::Mcp => mcp::serve().map(|()| ExitCode::SUCCESS),
     }
@@ -1300,6 +1310,17 @@ impl RuleInfo {
             fixable: labelint::fix::FIXABLE.contains(&rule),
         }
     }
+}
+
+fn completions(args: CompletionsArgs) -> Result<ExitCode> {
+    let mut cmd = Cli::command();
+    let name = cmd.get_name().to_string();
+    // Generate into memory first: `generate` panics on a broken pipe
+    // (`labelint completions bash | head`), writing the buffer does not.
+    let mut script = Vec::new();
+    clap_complete::generate(args.shell, &mut cmd, name, &mut script);
+    std::io::stdout().lock().write_all(&script)?;
+    Ok(ExitCode::SUCCESS)
 }
 
 fn rules(args: RulesArgs) -> Result<ExitCode> {

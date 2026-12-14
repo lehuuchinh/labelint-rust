@@ -3118,6 +3118,18 @@ fn same_source_in_splits_warns_without_deep_and_dedups_with_deep() {
 }
 
 #[test]
+fn completions_prints_a_script_for_each_shell() {
+    for shell in ["bash", "zsh", "fish", "powershell"] {
+        let (code, stdout, stderr) = labelint(&["completions", shell]);
+        assert_eq!(code, 0, "{shell}: {stderr}");
+        assert!(stdout.contains("labelint"), "{shell}: {stdout}");
+        assert!(stdout.contains("lint"), "{shell}: {stdout}");
+    }
+    let (code, _, _) = labelint(&["completions", "tcsh"]);
+    assert_ne!(code, 0);
+}
+
+#[test]
 fn init_writes_starter_config_and_refuses_overwrite() {
     let dir = TempDir::new("init");
     clean_yolo(&dir);
