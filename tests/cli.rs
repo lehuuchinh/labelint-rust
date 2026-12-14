@@ -603,6 +603,134 @@ fn convert_yolo_to_coco_and_back() {
 }
 
 #[test]
+fn convert_yolo_to_voc_and_back() {
+    let src = TempDir::new("conv-voc-src");
+    clean_yolo(&src);
+    let voc = TempDir::new("conv-voc");
+    let (code, stdout, stderr) = labelint(&[
+        "convert",
+        s(src.path()),
+        "--to",
+        "voc",
+        "--out",
+        s(voc.path()),
+        "--force",
+        "--copy-images",
+    ]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(stdout.contains("Wrote 4 images and 8 objects"), "{stdout}");
+    let xml = fs::read_to_string(voc.path().join("Annotations/img0.xml")).unwrap();
+    for part in [
+        "<filename>img0.png</filename>",
+        "<width>64</width>",
+        "<height>48</height>",
+        "<name>cat</name>",
+        "<truncated>0</truncated>",
+        "<difficult>0</difficult>",
+        "<xmin>9.6</xmin>",
+        "<ymin>7.2</ymin>",
+        "<xmax>22.4</xmax>",
+        "<ymax>16.8</ymax>",
+    ] {
+        assert!(xml.contains(part), "{part} missing in\n{xml}");
+    }
+    let sets = voc.path().join("ImageSets/Main");
+    assert_eq!(
+        fs::read_to_string(sets.join("train.txt")).unwrap(),
+        "img0\nimg1\nimg2\n"
+    );
+    assert_eq!(fs::read_to_string(sets.join("val.txt")).unwrap(), "img3\n");
+    assert!(voc.path().join("JPEGImages/img3.png").is_file());
+
+    // The VOC reader finds the images and the splits, and nothing is wrong.
+    let (code, report) = json_lint(&[s(voc.path()), "--deep"]);
+    assert_eq!(code, 0, "{report:#}");
+    assert_eq!(report["summary"]["format"], "voc");
+    assert_eq!(report["summary"]["images"], 4);
+    assert_eq!(report["summary"]["annotations"], 8);
+    assert!(rules_of(&report).is_empty(), "{report:#}");
+
+    // Back to YOLO, with the same boxes, splits and class ids.
+    let back = TempDir::new("conv-voc-back");
+    let (code, stdout, stderr) = labelint(&[
+        "convert",
+        s(voc.path()),
+        "--to",
+        "yolo",
+        "--out",
+        s(back.path()),
+        "--force",
+    ]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    let label = fs::read_to_string(back.path().join("labels/train/img0.txt")).unwrap();
+    assert_eq!(
+        label,
+        "0 0.250000 0.250000 0.200000 0.200000\n1 0.700000 0.600000 0.300000 0.400000\n"
+    );
+    let yaml = fs::read_to_string(back.path().join("data.yaml")).unwrap();
+    assert!(
+        yaml.contains("train: images/train\nval: images/val\n"),
+        "{yaml}"
+    );
+    assert!(yaml.contains("  0: \"cat\"\n  1: \"dog\"\n"), "{yaml}");
+}
+
+#[test]
+fn convert_to_voc_renames_images_that_share_a_name() {
+    let src = TempDir::new("conv-voc-names");
+    src.write("data.yaml", DATA_YAML);
+    // The same file name in both splits, and polygons, one across the right
+    // edge of the 64 x 48 image.
+    src.png("images/train/a.png", 64, 48, 1);
+    src.write("labels/train/a.txt", "0 0.7 0.4 1.1 0.5 0.7 0.6\n");
+    src.png("images/val/a.png", 64, 48, 2);
+    src.write("labels/val/a.txt", "1 0.1 0.1 0.5 0.1 0.25 0.5\n");
+    let voc = TempDir::new("conv-voc-names-out");
+    let (code, stdout, stderr) = labelint(&[
+        "convert",
+        s(src.path()),
+        "--to",
+        "voc",
+        "--out",
+        s(voc.path()),
+        "--force",
+        "--copy-images",
+    ]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(
+        stdout.contains("2 polygons and oriented boxes were written as their bounding boxes"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("1 images were given a new name"),
+        "{stdout}"
+    );
+    let train = fs::read_to_string(voc.path().join("Annotations/a.xml")).unwrap();
+    assert!(train.contains("<filename>a.png</filename>"), "{train}");
+    assert!(train.contains("<truncated>1</truncated>"), "{train}");
+    assert!(train.contains("<xmax>64</xmax>"), "{train}");
+    let val = fs::read_to_string(voc.path().join("Annotations/val_a.xml")).unwrap();
+    assert!(val.contains("<filename>val_a.png</filename>"), "{val}");
+    assert!(val.contains("<name>dog</name>"), "{val}");
+    assert!(voc.path().join("JPEGImages/a.png").is_file());
+    assert!(voc.path().join("JPEGImages/val_a.png").is_file());
+    assert_eq!(
+        fs::read_to_string(voc.path().join("ImageSets/Main/val.txt")).unwrap(),
+        "val_a\n"
+    );
+
+    // Both images are found, in their splits.
+    let (code, report) = json_lint(&[s(voc.path())]);
+    assert_eq!(code, 0, "{report:#}");
+    assert_eq!(report["summary"]["images"], 2);
+    assert_eq!(report["summary"]["errors"], 0, "{report:#}");
+    assert_eq!(
+        find(&report, "class-missing-in-split")["message"],
+        "split `val` has no boxes of class 0 (`cat`)"
+    );
+}
+
+#[test]
 fn convert_keeps_polygons_both_ways() {
     let src = TempDir::new("conv-seg");
     clean_yolo(&src);

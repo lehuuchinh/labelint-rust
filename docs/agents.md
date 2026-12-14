@@ -96,7 +96,7 @@ in, usually the project root.
 | `plan_fixes` | no | The changes `labelint fix` would make, as JSON. |
 | `apply_fixes` | yes | Makes those changes in the label files. |
 | `split` | writes new lists | A new train/val/test split that keeps related images together, as `labelint split`. A dataset of class folders is copied into a new directory instead. Never overwrites a list or an image. |
-| `convert` | writes a new directory | `labelint convert` to YOLO or COCO. The source is not changed. |
+| `convert` | writes a new directory | `labelint convert` to YOLO, COCO or Pascal VOC. The source is not changed. |
 
 The tools carry the MCP hints `readOnlyHint` and `destructiveHint`, so an
 agent can let the read-only ones run on their own and ask you before

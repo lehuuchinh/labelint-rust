@@ -186,6 +186,7 @@ struct ConvertParams {
 enum TargetParam {
     Yolo,
     Coco,
+    Voc,
 }
 
 /// The labelint MCP server.
@@ -371,7 +372,7 @@ impl Labelint {
 
     /// Converts a dataset.
     #[tool(
-        description = "Convert a dataset to YOLO or COCO in a new directory, with boxes, polygons and keypoints. The source is not changed. Returns what was written and what had to change.",
+        description = "Convert a dataset to YOLO, COCO or Pascal VOC in a new directory, with boxes, polygons and keypoints (Pascal VOC: boxes only). The source is not changed. Returns what was written and what had to change.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -385,6 +386,7 @@ impl Labelint {
         let to = match p.to {
             TargetParam::Yolo => "yolo",
             TargetParam::Coco => "coco",
+            TargetParam::Voc => "voc",
         };
         let mut args: Vec<OsString> = vec!["convert".into()];
         args.extend(p.dataset.args());

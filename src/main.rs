@@ -63,7 +63,7 @@ enum Command {
     Lint(Box<LintArgs>),
     /// Print dataset statistics
     Stats(StatsArgs),
-    /// Convert a dataset to YOLO or COCO
+    /// Convert a dataset to YOLO, COCO or Pascal VOC
     Convert(ConvertArgs),
     /// Write a stratified train/val/test split as Ultralytics image lists
     Split(SplitArgs),
@@ -344,6 +344,7 @@ struct FixArgs {
 enum TargetArg {
     Yolo,
     Coco,
+    Voc,
 }
 
 #[derive(Args)]
@@ -964,7 +965,7 @@ fn convert(args: ConvertArgs) -> Result<ExitCode> {
     let mut ds = args.dataset.load_with(true)?;
     if ds.format.is_classification() {
         bail!(
-            "convert writes detection datasets (YOLO, COCO), and this is a classification dataset"
+            "convert writes detection datasets (YOLO, COCO, Pascal VOC), and this is a classification dataset"
         );
     }
     labelint::lint::probe_sizes(&mut ds, std::io::stderr().is_terminal());
@@ -972,6 +973,7 @@ fn convert(args: ConvertArgs) -> Result<ExitCode> {
         target: match args.to {
             TargetArg::Yolo => Target::Yolo,
             TargetArg::Coco => Target::Coco,
+            TargetArg::Voc => Target::Voc,
         },
         out_dir: args.out.clone(),
         copy_images: args.copy_images,
@@ -988,10 +990,28 @@ fn convert(args: ConvertArgs) -> Result<ExitCode> {
         group_digits(r.files_written)
     )?;
     if r.polygons_reduced > 0 {
+        let why = match opts.target {
+            Target::Voc => {
+                "polygons and oriented boxes were written as their bounding boxes, because Pascal VOC holds upright boxes only"
+            }
+            _ => {
+                "polygons were written as boxes, because a YOLO pose line holds a box and keypoints only"
+            }
+        };
+        writeln!(out, "  warning: {} {why}", group_digits(r.polygons_reduced))?;
+    }
+    if r.keypoints_dropped > 0 {
         writeln!(
             out,
-            "  warning: {} polygons were written as boxes, because a YOLO pose line holds a box and keypoints only",
-            group_digits(r.polygons_reduced)
+            "  warning: the keypoints of {} objects were left out, because Pascal VOC has no place for them",
+            group_digits(r.keypoints_dropped)
+        )?;
+    }
+    if r.renamed > 0 {
+        writeln!(
+            out,
+            "  {} images were given a new name, because Pascal VOC keeps all images in one folder, under names without spaces",
+            group_digits(r.renamed)
         )?;
     }
     if r.boxes_as_polygons > 0 {

@@ -16,6 +16,11 @@ All notable changes to this project are documented here. The format follows
   after `-A`/`--allow`. By @kanalia7355 (#175).
 - An example of labelint as a DVC stage before the training, in
   `examples/dvc/`. By @Thien021103 (#176).
+- `labelint convert --to voc` writes Pascal VOC: one XML file per image in
+  `Annotations/`, the images of each split in `ImageSets/Main/<split>.txt`
+  and, with `--copy-images`, the images in `JPEGImages/`. Polygons and
+  oriented boxes become their bounding boxes, keypoints are left out, and
+  crowd regions are marked `difficult`. By @ndp-hust (#178).
 
 ## [0.13.1] - 2026-12-13
 

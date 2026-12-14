@@ -225,13 +225,18 @@ errors (or warnings, with `-D`/`--deny-warnings`), and **2** when the dataset
 cannot be read. The JSON report has a stable, versioned format, described in
 [docs/json-report.md](https://github.com/lehuuchinh/labelint-rust/blob/main/docs/json-report.md).
 
-`convert` writes YOLO or COCO from any detection format. Boxes,
+`convert` writes YOLO, COCO or Pascal VOC from any detection format. Boxes,
 segmentation polygons and keypoints carry over, clipped to the image. A YOLO
 dataset holds one kind of line, so the output is a pose dataset when any object
 has keypoints, a segmentation dataset when any object has a polygon, and an OBB
 dataset when boxes are turned. In a segmentation dataset, boxes become
 rectangles and a polygon in several parts is joined into one. From COCO keypoint names with `left` and `right` in them,
 `convert` also writes the `flip_idx` Ultralytics needs to flip pose images.
+`--to voc` writes `Annotations/<image>.xml`, `ImageSets/Main/<split>.txt`
+and, with `--copy-images`, `JPEGImages/`. A VOC object is an upright box, so
+polygons and oriented boxes become their bounding boxes and keypoints are left
+out. VOC keeps all images in one folder, so an image whose name is already
+taken (`a.jpg` in both train and val) gets its split in front (`val_a.jpg`).
 The summary says what was changed.
 
 ### Fix what has one right answer
