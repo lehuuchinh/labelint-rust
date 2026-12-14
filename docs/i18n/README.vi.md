@@ -80,3 +80,6 @@ cùng một tập, chẳng hạn các khung hình của một video. Kết quả
 - [Dataset phân loại ảnh](../classification.md) (tiếng Anh).
 - [Báo lỗi hoặc góp ý](https://github.com/lehuuchinh/labelint-rust/issues). Bạn
   có thể viết bằng tiếng Việt.
+- [Những việc đang cần người làm](https://github.com/lehuuchinh/labelint-rust/issues/173) (tiếng Anh): xếp
+  theo thứ bạn biết, có việc không cần viết code. Đây là pull request đầu tiên
+  của bạn cũng không sao, cứ hỏi bằng tiếng Việt.

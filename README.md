@@ -9,6 +9,9 @@ training: labels your trainer throws away, boxes outside the image, duplicate
 and conflicting boxes, missing files, and the same picture in both the training
 and the validation split.
 
+**Contributors wanted:** [this list](https://github.com/lehuuchinh/labelint-rust/issues/173) shows what is free, for Python,
+TypeScript, YAML and Rust, and some of it needs no code.
+
 [![CI](https://github.com/lehuuchinh/labelint-rust/actions/workflows/ci.yml/badge.svg)](https://github.com/lehuuchinh/labelint-rust/actions/workflows/ci.yml)
 ![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)
 [![crates.io](https://img.shields.io/crates/v/labelint.svg)](https://crates.io/crates/labelint)
