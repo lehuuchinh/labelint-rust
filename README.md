@@ -792,6 +792,8 @@ any new rule.
   rule names (#175).
 - [@Thien021103](https://github.com/Thien021103): the example of labelint as a
   DVC stage before the training (#176).
+- [@ndp-hust](https://github.com/ndp-hust): `convert --to voc` writes Pascal VOC
+  (#178).
 
 ## License
 
