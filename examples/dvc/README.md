@@ -61,12 +61,13 @@ Checked 10 images and 20 boxes (yolo) in 0.01s: 4 errors, 2 warnings, 0 notes
 
 ### Fix the errors and run again
 
-Remove the label with an undefined class and the one that is not normalized,
-the label file without an image, and the validation image copied from the
-training split:
+Remove the label with an undefined class and the one that is not normalized
+(both files keep their first label), the label file without an image, and the
+validation image copied from the training split:
 
 ```sh
-sed -i 2d data/labels/train/frame_003.txt data/labels/train/frame_005.txt
+echo "0 0.30 0.45 0.20 0.50" > data/labels/train/frame_003.txt
+echo "0 0.30 0.45 0.20 0.50" > data/labels/train/frame_005.txt
 rm data/labels/val/frame_011.txt data/images/val/frame_010.png data/labels/val/frame_010.txt
 ```
 

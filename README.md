@@ -783,7 +783,10 @@ any new rule.
 - [@IBCDuc](https://github.com/IBCDuc): the JSON Schema that lets editors complete
   and check `labelint.toml` (#160).
 - [@kanalia7355](https://github.com/kanalia7355): `labelint completions`, Tab
-  completion for bash, zsh, fish and PowerShell (#168).
+  completion for bash, zsh, fish and PowerShell (#168), which also knows the
+  rule names (#175).
+- [@Thien021103](https://github.com/Thien021103): the example of labelint as a
+  DVC stage before the training (#176).
 
 ## License
 
