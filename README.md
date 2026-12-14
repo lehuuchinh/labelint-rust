@@ -204,6 +204,19 @@ labelint completions bash                # print a shell completion script (bash
 labelint mcp                             # a server for coding agents
 ```
 
+To complete commands and options with Tab, add the line for your shell to the
+file it reads at the start:
+
+```sh
+source <(labelint completions bash)      # ~/.bashrc
+source <(labelint completions zsh)       # ~/.zshrc, after compinit
+labelint completions fish | source       # ~/.config/fish/config.fish
+```
+
+```powershell
+labelint completions powershell | Out-String | Invoke-Expression   # $PROFILE
+```
+
 `lint` exits with status **0** when there are no errors, **1** when there are
 errors (or warnings, with `-D`/`--deny-warnings`), and **2** when the dataset
 cannot be read. The JSON report has a stable, versioned format, described in
@@ -757,6 +770,8 @@ any new rule.
   leaked pair side by side (#142).
 - [@IBCDuc](https://github.com/IBCDuc): the JSON Schema that lets editors complete
   and check `labelint.toml` (#160).
+- [@kanalia7355](https://github.com/kanalia7355): `labelint completions`, Tab
+  completion for bash, zsh, fish and PowerShell (#168).
 
 ## License
 
