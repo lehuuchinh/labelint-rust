@@ -731,6 +731,92 @@ fn convert_to_voc_renames_images_that_share_a_name() {
 }
 
 #[test]
+fn convert_rounding_overhang_is_not_clipped() {
+    let src = TempDir::new("conv-round-overhang");
+    src.write("data.yaml", DATA_YAML);
+    // 640 x 480: width 1.000001 puts x1 at 640.00032, which rounds to 640.00.
+    src.png("images/train/img0.png", 640, 480, 1);
+    src.write(
+        "labels/train/img0.txt",
+        "0 0.500000 0.500000 1.000001 0.500000\n",
+    );
+
+    for (target, dir) in [
+        ("voc", "out-voc"),
+        ("coco", "out-coco"),
+        ("yolo", "out-yolo"),
+    ] {
+        let out = TempDir::new(dir);
+        let (code, stdout, stderr) = labelint(&[
+            "convert",
+            s(src.path()),
+            "--to",
+            target,
+            "--out",
+            s(out.path()),
+            "--force",
+        ]);
+        assert_eq!(code, 0, "{target}: {stdout}{stderr}");
+        assert!(
+            !stdout.contains("clipped to the image border"),
+            "{target} unexpectedly counted rounding overhang as clipped:\n{stdout}"
+        );
+        if target == "voc" {
+            let xml = fs::read_to_string(out.path().join("Annotations/img0.xml")).unwrap();
+            assert!(xml.contains("<truncated>0</truncated>"), "{xml}");
+            assert!(xml.contains("<xmax>640</xmax>"), "{xml}");
+        }
+    }
+}
+
+#[test]
+fn convert_coco_named_splits_to_voc() {
+    let src = TempDir::new("conv-coco-splits");
+    src.png("train2017/a.png", 64, 48, 1);
+    src.png("val2017/b.png", 64, 48, 2);
+    src.write(
+        "annotations/instances_train2017.json",
+        r#"{
+            "images": [{"id": 1, "file_name": "a.png", "width": 64, "height": 48}],
+            "annotations": [{"id": 1, "image_id": 1, "category_id": 1, "bbox": [10, 10, 20, 20], "area": 400, "iscrowd": 0}],
+            "categories": [{"id": 1, "name": "cat"}]
+        }"#,
+    );
+    src.write(
+        "annotations/instances_val2017.json",
+        r#"{
+            "images": [{"id": 2, "file_name": "b.png", "width": 64, "height": 48}],
+            "annotations": [{"id": 2, "image_id": 2, "category_id": 1, "bbox": [10, 10, 20, 20], "area": 400, "iscrowd": 0}],
+            "categories": [{"id": 1, "name": "cat"}]
+        }"#,
+    );
+
+    let voc = TempDir::new("conv-coco-splits-voc");
+    let (code, stdout, stderr) = labelint(&[
+        "convert",
+        s(src.path()),
+        "--to",
+        "voc",
+        "--out",
+        s(voc.path()),
+        "--force",
+        "--copy-images",
+    ]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    let sets = voc.path().join("ImageSets/Main");
+    assert_eq!(fs::read_to_string(sets.join("train.txt")).unwrap(), "a\n");
+    assert_eq!(fs::read_to_string(sets.join("val.txt")).unwrap(), "b\n");
+    assert!(!sets.join("train2017.txt").exists());
+    assert!(!sets.join("val2017.txt").exists());
+
+    let (code, stdout, stderr) = labelint(&["stats", s(voc.path())]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(stdout.contains("train"), "{stdout}");
+    assert!(stdout.contains("val"), "{stdout}");
+    assert!(!stdout.contains("(none)"), "{stdout}");
+}
+
+#[test]
 fn convert_keeps_polygons_both_ways() {
     let src = TempDir::new("conv-seg");
     clean_yolo(&src);

@@ -418,7 +418,7 @@ fn to_yolo(ds: &Dataset, opts: &ConvertOptions) -> Result<ConvertReport> {
                 continue;
             }
             let geometry = pixel_geometry(ann, fw, fh);
-            let mut was_clipped = clipped != pb;
+            let mut was_clipped = round2_box(&clipped) != round2_box(&pb);
             let mut line = class.to_string();
             match kind {
                 YoloKind::Oriented => {
@@ -644,6 +644,10 @@ fn round2(v: f64) -> f64 {
     (v * 100.0).round() / 100.0
 }
 
+fn round2_box(b: &BBox) -> (f64, f64, f64, f64) {
+    (round2(b.x0), round2(b.y0), round2(b.x1), round2(b.y1))
+}
+
 fn to_coco(ds: &Dataset, opts: &ConvertOptions) -> Result<ConvertReport> {
     let out = &opts.out_dir;
     let mut report = ConvertReport::default();
@@ -708,11 +712,10 @@ fn to_coco(ds: &Dataset, opts: &ConvertOptions) -> Result<ConvertReport> {
                     continue;
                 }
                 let geometry = pixel_geometry(ann, fw, fh);
-                let mut was_clipped = clipped != pb;
                 // Round the edges, not the size, so that x + width stays
                 // inside the image.
-                let (x0, y0) = (round2(clipped.x0), round2(clipped.y0));
-                let (x1, y1) = (round2(clipped.x1), round2(clipped.y1));
+                let (x0, y0, x1, y1) = round2_box(&clipped);
+                let mut was_clipped = (x0, y0, x1, y1) != round2_box(&pb);
                 let bbox = [x0, y0, round2(x1 - x0), round2(y1 - y0)];
                 let mut area = round2(bbox[2] * bbox[3]);
                 let mut segmentation = Vec::new();
@@ -804,6 +807,7 @@ fn to_coco(ds: &Dataset, opts: &ConvertOptions) -> Result<ConvertReport> {
 /// `ImageSets`. Returns each name and whether it differs from the image's.
 fn voc_names(items: &[Item]) -> Vec<(String, bool)> {
     let mut taken = HashSet::new();
+    let mut next_n: HashMap<String, usize> = HashMap::new();
     items
         .iter()
         .map(|item| {
@@ -815,12 +819,26 @@ fn voc_names(items: &[Item]) -> Vec<(String, bool)> {
                 b if b.is_empty() => String::from("image"),
                 b => b,
             };
+            let base_lower = base.to_lowercase();
             let split = voc_name(&item.split);
-            let name = std::iter::once(base.clone())
-                .chain((!split.is_empty()).then(|| format!("{split}_{base}")))
-                .chain((2..).map(|n| format!("{base}_{n}")))
-                .find(|n| taken.insert(n.to_lowercase()))
-                .expect("the numbered names never run out");
+            let name = if taken.insert(base_lower.clone()) {
+                base
+            } else {
+                let split_base = (!split.is_empty()).then(|| format!("{split}_{base}"));
+                if let Some(sb) = split_base.filter(|sb| taken.insert(sb.to_lowercase())) {
+                    sb
+                } else {
+                    let mut n = *next_n.get(&base_lower).unwrap_or(&2);
+                    loop {
+                        let candidate = format!("{base}_{n}");
+                        n += 1;
+                        if taken.insert(candidate.to_lowercase()) {
+                            next_n.insert(base_lower, n);
+                            break candidate;
+                        }
+                    }
+                }
+            };
             let renamed = name != stem;
             (name, renamed)
         })
@@ -838,6 +856,18 @@ fn voc_name(s: &str) -> String {
             }
         })
         .collect()
+}
+
+/// Maps a split name to the standard VOC `ImageSets/Main` name when it
+/// contains `train`, `val` or `test`, or sanitizes it otherwise.
+fn voc_split(split: &str) -> String {
+    let lower = split.to_ascii_lowercase();
+    for std in ["train", "val", "test"] {
+        if lower.contains(std) {
+            return std.to_string();
+        }
+    }
+    voc_name(split)
 }
 
 /// Escapes text for an XML element.
@@ -871,7 +901,7 @@ fn to_voc(ds: &Dataset, opts: &ConvertOptions) -> Result<ConvertReport> {
     let annotations = out.join("Annotations");
     fs::create_dir_all(&annotations).map_err(|e| Error::io(&annotations, e))?;
     // Split name and its list of image names, in the order of the dataset.
-    let mut image_sets: Vec<(&str, String)> = Vec::new();
+    let mut image_sets: Vec<(String, String)> = Vec::new();
 
     for (item, (name, renamed)) in ds.items.iter().zip(&names) {
         let Some((w, h)) = item.size() else {
@@ -902,7 +932,8 @@ fn to_voc(ds: &Dataset, opts: &ConvertOptions) -> Result<ConvertReport> {
                 report.skipped_annotations += 1;
                 continue;
             }
-            let truncated = clipped != pb;
+            let (x0, y0, x1, y1) = round2_box(&clipped);
+            let truncated = (x0, y0, x1, y1) != round2_box(&pb);
             if truncated {
                 report.clipped += 1;
             }
@@ -920,10 +951,10 @@ fn to_voc(ds: &Dataset, opts: &ConvertOptions) -> Result<ConvertReport> {
                 xml_escape(class),
                 u8::from(truncated),
                 u8::from(ann.crowd),
-                round2(clipped.x0),
-                round2(clipped.y0),
-                round2(clipped.x1),
-                round2(clipped.y1),
+                x0,
+                y0,
+                x1,
+                y1,
             ));
             report.annotations += 1;
         }
@@ -933,10 +964,11 @@ fn to_voc(ds: &Dataset, opts: &ConvertOptions) -> Result<ConvertReport> {
         report.files_written += 1;
 
         if !item.split.is_empty() {
-            let at = match image_sets.iter().position(|(s, _)| *s == item.split) {
+            let split_name = voc_split(&item.split);
+            let at = match image_sets.iter().position(|(s, _)| *s == split_name) {
                 Some(at) => at,
                 None => {
-                    image_sets.push((&item.split, String::new()));
+                    image_sets.push((split_name, String::new()));
                     image_sets.len() - 1
                 }
             };
@@ -959,7 +991,7 @@ fn to_voc(ds: &Dataset, opts: &ConvertOptions) -> Result<ConvertReport> {
         let path = out
             .join("ImageSets")
             .join("Main")
-            .join(format!("{}.txt", voc_name(split)));
+            .join(format!("{split}.txt"));
         create_parent(&path)?;
         fs::write(&path, list).map_err(|e| Error::io(&path, e))?;
         report.files_written += 1;
@@ -1057,6 +1089,34 @@ mod tests {
             expect.map(|(n, r)| (n.to_string(), r)).to_vec(),
             "{names:?}"
         );
+
+        // Pre-existing numbered names are skipped, and many duplicates stay fast.
+        let pre = [
+            item("train", "a_2.jpg"),
+            item("train", "a.jpg"),
+            item("train", "a.jpg"),
+            item("train", "a.jpg"),
+        ];
+        let pre_names: Vec<String> = voc_names(&pre).into_iter().map(|(n, _)| n).collect();
+        assert_eq!(pre_names, ["a_2", "a", "train_a", "a_3"]);
+
+        let many: Vec<Item> = (0..8_000)
+            .map(|i| item("train", &format!("s{i}/000001.png")))
+            .collect();
+        let many_names = voc_names(&many);
+        assert_eq!(many_names.len(), 8_000);
+        assert_eq!(many_names[0].0, "000001");
+        assert_eq!(many_names[1].0, "train_000001");
+        assert_eq!(many_names[2].0, "000001_2");
+        assert_eq!(many_names[7_999].0, "000001_7999");
+    }
+
+    #[test]
+    fn voc_split_maps_standard_names() {
+        assert_eq!(voc_split("train2017"), "train");
+        assert_eq!(voc_split("val2017"), "val");
+        assert_eq!(voc_split("Test_Set"), "test");
+        assert_eq!(voc_split("custom split"), "custom_split");
     }
 
     #[test]
