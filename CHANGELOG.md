@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-15
+
 ### Added
 
 - A Colab notebook for classification datasets in class folders,
@@ -20,7 +22,17 @@ All notable changes to this project are documented here. The format follows
   `Annotations/`, the images of each split in `ImageSets/Main/<split>.txt`
   and, with `--copy-images`, the images in `JPEGImages/`. Polygons and
   oriented boxes become their bounding boxes, keypoints are left out, and
-  crowd regions are marked `difficult`. By @ndp-hust (#178).
+  crowd regions are marked `difficult`. By @ndp-hust (#178), with fixes by
+  @sumitkhond111-del (#181): splits such as `train2017` go to `train.txt`, the
+  name VOC tools look for, and many images with one file name no longer slow
+  the writer down.
+
+### Fixed
+
+- `convert` no longer counts a box as clipped, or marks it `truncated` in VOC,
+  when it leaves the image by less than the two decimals it is written with.
+  The last digit of a YOLO file is often enough: COCO128 has 42 such boxes.
+  By @sumitkhond111-del (#181).
 
 ## [0.13.1] - 2026-12-13
 
