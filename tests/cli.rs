@@ -1381,10 +1381,7 @@ fn mot_stats_counts_videos_tracks_and_lengths() {
 
     let (code, stdout, _) = labelint(&["stats", s(&dir.path().join("MOT"))]);
     assert_eq!(code, 0);
-    assert!(
-        stdout.contains("Videos: 3 videos, 4 tracks"),
-        "{stdout}"
-    );
+    assert!(stdout.contains("Videos: 3 videos, 4 tracks"), "{stdout}");
     assert!(
         stdout.contains("Track length (frames): shortest 2, median 3.5, longest 6"),
         "{stdout}"
@@ -1434,10 +1431,7 @@ fn mot_tracks_are_checked() {
         stdout.contains("mot dataset: 12 images, 37 boxes"),
         "{stdout}"
     );
-    assert!(
-        stdout.contains("Videos: 1 video, 3 tracks"),
-        "{stdout}"
-    );
+    assert!(stdout.contains("Videos: 1 video, 3 tracks"), "{stdout}");
     assert!(
         stdout.contains("Track length (frames): shortest 12, median 12, longest 12"),
         "{stdout}"

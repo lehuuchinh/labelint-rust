@@ -336,8 +336,12 @@ fn compute_videos(ds: &Dataset, splits: &[SplitStats]) -> Option<VideoStats> {
         .iter()
         .map(|sp| VideoSplitStats {
             name: sp.name.clone(),
-            videos: videos_per_split.get(sp.name.as_str()).map_or(0, HashSet::len),
-            tracks: tracks_per_split.get(sp.name.as_str()).map_or(0, HashSet::len),
+            videos: videos_per_split
+                .get(sp.name.as_str())
+                .map_or(0, HashSet::len),
+            tracks: tracks_per_split
+                .get(sp.name.as_str())
+                .map_or(0, HashSet::len),
         })
         .collect();
 
@@ -550,8 +554,22 @@ mod tests {
         assert_eq!(v.videos, 2);
         assert_eq!(v.tracks, 3);
         assert_eq!(v.splits.len(), 2);
-        assert_eq!((v.splits[0].name.as_str(), v.splits[0].videos, v.splits[0].tracks), ("train", 1, 2));
-        assert_eq!((v.splits[1].name.as_str(), v.splits[1].videos, v.splits[1].tracks), ("val", 1, 1));
+        assert_eq!(
+            (
+                v.splits[0].name.as_str(),
+                v.splits[0].videos,
+                v.splits[0].tracks
+            ),
+            ("train", 1, 2)
+        );
+        assert_eq!(
+            (
+                v.splits[1].name.as_str(),
+                v.splits[1].videos,
+                v.splits[1].tracks
+            ),
+            ("val", 1, 1)
+        );
         let tl = v.track_length.expect("track_length");
         assert_eq!(tl.min, 2);
         assert_eq!(tl.median, 4.0);
