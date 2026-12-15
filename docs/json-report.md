@@ -96,6 +96,11 @@ and `background_images` counts the images that are not in a class folder.
 When at least two defined classes have images, `class_balance` gives
 `largest` and `smallest` (each with `id`, `name` and `images`) and `ratio`
 (`largest.images / smallest.images`).
+For a dataset of video frames (MOT, CVAT for video), `videos` gives the number
+of `videos` and of `tracks` (a track id counts once per video), `splits` with
+the same two counts per split (each with `name`), and `track_frames` with the
+`shortest`, `median` and `longest` track, in frames from the first box of a
+track to its last. `track_frames` is left out when no box has a track id.
 
 ## `labelint fix --output json`
 

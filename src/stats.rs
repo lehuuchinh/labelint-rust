@@ -36,6 +36,47 @@ pub struct Stats {
     pub box_sizes: BoxSizes,
     /// Most common image sizes.
     pub image_sizes: Vec<ImageSizeCount>,
+    /// Videos and their tracks, for a dataset of video frames (MOT, CVAT for
+    /// video).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub videos: Option<VideoStats>,
+}
+
+/// Videos and tracks of a dataset of video frames.
+#[derive(Debug, Clone, Serialize)]
+pub struct VideoStats {
+    /// Number of videos.
+    pub videos: usize,
+    /// Number of tracks: one per track id and video.
+    pub tracks: usize,
+    /// Track lengths, in frames from the first box of a track to its last,
+    /// when there are tracks.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub track_frames: Option<TrackLengths>,
+    /// Per-split counts.
+    pub splits: Vec<VideoSplitStats>,
+}
+
+/// Videos and tracks of one split.
+#[derive(Debug, Clone, Serialize)]
+pub struct VideoSplitStats {
+    /// Split name (empty when the dataset has no splits).
+    pub name: String,
+    /// Number of videos in the split.
+    pub videos: usize,
+    /// Number of tracks in the split.
+    pub tracks: usize,
+}
+
+/// The shortest, median and longest track, in frames.
+#[derive(Debug, Clone, Serialize)]
+pub struct TrackLengths {
+    /// Shortest track.
+    pub shortest: u64,
+    /// Median track.
+    pub median: f64,
+    /// Longest track.
+    pub longest: u64,
 }
 
 /// Counts for one split.
@@ -245,7 +286,70 @@ pub fn compute(ds: &Dataset) -> Stats {
         boxes_per_image: distribution(&mut per_image),
         box_sizes: sizes,
         image_sizes,
+        videos: compute_videos(ds),
     }
+}
+
+/// The first and last frame of each track id in one video.
+type TrackSpans = HashMap<i64, (u64, u64)>;
+
+/// Counts videos and tracks, when the dataset has video frames.
+fn compute_videos(ds: &Dataset) -> Option<VideoStats> {
+    // Keyed by (split, video).
+    let mut videos: BTreeMap<(&str, &str), TrackSpans> = BTreeMap::new();
+    for item in &ds.items {
+        let Some(frame) = &item.frame else {
+            continue;
+        };
+        let tracks = videos
+            .entry((item.split.as_str(), frame.sequence.as_str()))
+            .or_default();
+        for track in item.annotations.iter().filter_map(|a| a.track) {
+            let span = tracks.entry(track).or_insert((frame.number, frame.number));
+            span.0 = span.0.min(frame.number);
+            span.1 = span.1.max(frame.number);
+        }
+    }
+    if videos.is_empty() {
+        return None;
+    }
+    let mut splits: Vec<VideoSplitStats> = ds
+        .splits()
+        .into_iter()
+        .map(|name| VideoSplitStats {
+            name,
+            videos: 0,
+            tracks: 0,
+        })
+        .collect();
+    let mut lengths = Vec::new();
+    for ((split, _), tracks) in &videos {
+        if let Some(sp) = splits.iter_mut().find(|s| s.name == *split) {
+            sp.videos += 1;
+            sp.tracks += tracks.len();
+        }
+        lengths.extend(tracks.values().map(|(first, last)| last - first + 1));
+    }
+    lengths.sort_unstable();
+    let track_frames = (!lengths.is_empty()).then(|| {
+        let n = lengths.len();
+        let median = if !n.is_multiple_of(2) {
+            lengths[n / 2] as f64
+        } else {
+            (lengths[n / 2 - 1] + lengths[n / 2]) as f64 / 2.0
+        };
+        TrackLengths {
+            shortest: lengths[0],
+            median,
+            longest: lengths[n - 1],
+        }
+    });
+    Some(VideoStats {
+        videos: videos.len(),
+        tracks: lengths.len(),
+        track_frames,
+        splits,
+    })
 }
 
 fn compute_class_balance(classes: &[ClassStats]) -> Option<ClassBalance> {
@@ -378,5 +482,54 @@ mod tests {
         assert_eq!(b.smallest.name, "a");
         assert_eq!(b.smallest.images, 1);
         assert!((b.ratio - 2.0).abs() < 1e-12);
+        assert!(s.videos.is_none());
+    }
+
+    #[test]
+    fn counts_videos_and_tracks() {
+        use crate::model::Frame;
+        let a = |track| Annotation {
+            class_id: 1,
+            bbox: BBox::from_xywh(0.0, 0.0, 5.0, 5.0),
+            space: Space::Pixel,
+            crowd: false,
+            shape: crate::model::Shape::Box,
+            geometry: None,
+            line: None,
+            source_id: None,
+            track: Some(track),
+        };
+        let frame = |split: &str, sequence: &str, number, tracks: &[i64]| Item {
+            split: split.into(),
+            image_exists: true,
+            annotations: tracks.iter().map(|&t| a(t)).collect(),
+            frame: Some(Frame {
+                sequence: sequence.into(),
+                number,
+            }),
+            ..Item::default()
+        };
+        let mut ds = Dataset::new(Format::Mot, ".");
+        ds.items = vec![
+            // Track 1 of A runs over frames 1 to 4 with a gap; track 2 is one frame.
+            frame("train", "A", 1, &[1]),
+            frame("train", "A", 2, &[1, 2]),
+            frame("train", "A", 4, &[1]),
+            // Track 1 of B is another object than track 1 of A.
+            frame("train", "B", 7, &[1]),
+            frame("train", "B", 8, &[1]),
+            // A video without boxes still counts.
+            frame("test", "C", 1, &[]),
+        ];
+        let v = compute(&ds).videos.expect("videos");
+        assert_eq!((v.videos, v.tracks), (3, 3));
+        let t = v.track_frames.expect("track_frames");
+        assert_eq!((t.shortest, t.median, t.longest), (1, 2.0, 4));
+        let splits: Vec<_> = v
+            .splits
+            .iter()
+            .map(|s| (s.name.as_str(), s.videos, s.tracks))
+            .collect();
+        assert_eq!(splits, [("train", 2, 3), ("test", 1, 0)]);
     }
 }

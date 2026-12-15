@@ -1379,6 +1379,18 @@ fn mot_tracks_are_checked() {
         stdout.contains("mot dataset: 12 images, 37 boxes"),
         "{stdout}"
     );
+    assert!(stdout.contains("Videos: 1 videos, 3 tracks"), "{stdout}");
+    assert!(
+        stdout.contains("track length (frames): shortest 12, median 12, longest 12"),
+        "{stdout}"
+    );
+    let (code, stdout, _) = labelint(&["stats", s(&dir.path().join("MOT")), "--output", "json"]);
+    assert_eq!(code, 0);
+    let v: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(v["videos"]["videos"], 1);
+    assert_eq!(v["videos"]["tracks"], 3);
+    assert_eq!(v["videos"]["track_frames"]["longest"], 12);
+    assert_eq!(v["videos"]["splits"][0]["name"], "train");
 
     let (code, report) = json_lint(&[s(&dir.path().join("MOT"))]);
     assert_eq!(code, 1, "{report:#}");

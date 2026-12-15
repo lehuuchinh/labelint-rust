@@ -798,6 +798,34 @@ fn stats(args: StatsArgs, p: &Palette) -> Result<ExitCode> {
             group_digits(sp.background_images)
         )?;
     }
+    if let Some(v) = &s.videos {
+        writeln!(
+            out,
+            "\n{bold}Videos{bold:#}: {} videos, {} tracks",
+            group_digits(v.videos),
+            group_digits(v.tracks)
+        )?;
+        if v.splits.len() > 1 {
+            for sp in &v.splits {
+                writeln!(
+                    out,
+                    "  {:<12} {:>9} videos {:>10} tracks",
+                    sp.name,
+                    group_digits(sp.videos),
+                    group_digits(sp.tracks)
+                )?;
+            }
+        }
+        if let Some(t) = &v.track_frames {
+            writeln!(
+                out,
+                "track length (frames): shortest {}, median {}, longest {}",
+                group_digits(t.shortest as usize),
+                t.median,
+                group_digits(t.longest as usize)
+            )?;
+        }
+    }
     writeln!(out, "\n{bold}Classes{bold:#}")?;
     let name_width = s
         .classes

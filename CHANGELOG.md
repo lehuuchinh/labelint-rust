@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `stats` counts the videos and tracks of a MOT or CVAT for video dataset,
+  per split, and gives the shortest, median and longest track in frames.
+  `--output json` has them under a new `videos` object.
+
 ## [0.15.0] - 2026-12-15
 
 ### Added
