@@ -143,6 +143,7 @@ pub(crate) fn load(path: &Path, opts: &LoadOptions) -> Result<Dataset> {
                             geometry: geometry.clone().map(Box::new),
                             line: None,
                             source_id: Some(k as i64 + 1),
+                            track: None,
                         });
                     }
                     None

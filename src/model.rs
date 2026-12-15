@@ -30,6 +30,9 @@ pub enum Format {
     Cvat,
     /// A JSON or JSON-MIN export of Label Studio.
     LabelStudio,
+    /// MOT Challenge tracking ground truth: one `gt/gt.txt` per video, with
+    /// its frames in `img1/`.
+    Mot,
 }
 
 impl Format {
@@ -42,6 +45,7 @@ impl Format {
             Format::ImageFolder => "imagefolder",
             Format::Cvat => "cvat",
             Format::LabelStudio => "labelstudio",
+            Format::Mot => "mot",
         }
     }
 
@@ -179,6 +183,10 @@ pub struct Annotation {
     pub line: Option<usize>,
     /// Annotation id (COCO), object index (VOC) or region index (Label Studio).
     pub source_id: Option<i64>,
+    /// The object's track id in a video (MOT, CVAT for video): the same id in
+    /// two frames of one sequence is the same object.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub track: Option<i64>,
 }
 
 /// The points of a polygon or pose annotation, in the space of its box.
@@ -257,6 +265,19 @@ pub struct Item {
     /// datasets). Empty for detection datasets.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub labels: Vec<i64>,
+    /// The video and frame number, for a frame of a video (MOT, CVAT for
+    /// video).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub frame: Option<Frame>,
+}
+
+/// Where a frame is in its video.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize)]
+pub struct Frame {
+    /// The video: a MOT sequence folder or a CVAT task.
+    pub sequence: String,
+    /// The frame number, as written in the annotations.
+    pub number: u64,
 }
 
 impl Item {

@@ -47,7 +47,7 @@ impl ColorArg {
 }
 
 /// Parses a rule name, telling clap the possible values so shell
-/// completions can offer them (`hide_possible_values` keeps the 38 names
+/// completions can offer them (`hide_possible_values` keeps the 41 names
 /// out of `--help`).
 fn rule_parser() -> MapValueParser<PossibleValuesParser, fn(String) -> Rule> {
     fn parse_rule(name: String) -> Rule {
@@ -133,6 +133,8 @@ enum FormatArg {
     /// Label Studio JSON or JSON-MIN export
     #[value(name = "labelstudio")]
     LabelStudio,
+    /// MOT Challenge tracking ground truth (gt/gt.txt per video)
+    Mot,
 }
 
 impl From<FormatArg> for Format {
@@ -144,6 +146,7 @@ impl From<FormatArg> for Format {
             FormatArg::ImageFolder => Format::ImageFolder,
             FormatArg::Cvat => Format::Cvat,
             FormatArg::LabelStudio => Format::LabelStudio,
+            FormatArg::Mot => Format::Mot,
         }
     }
 }
@@ -1101,13 +1104,14 @@ fn split(args: SplitArgs) -> Result<ExitCode> {
             }
         }
     }
-    let mut links = Vec::new();
+    // The frames of a video always stay together.
+    let mut links = labelint::split::sequence_links(&ds);
     if args.group == Grouping::NearDuplicates {
-        links = labelint::phash::near_duplicate_links(
+        links.extend(labelint::phash::near_duplicate_links(
             &ds,
             args.hash_distance,
             std::io::stderr().is_terminal(),
-        );
+        ));
     }
     let mut unmatched = 0;
     if let Some(pattern) = &args.group_by {

@@ -10,6 +10,24 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- labelint reads tracking videos in the MOT Challenge format, which MOT15 to
+  MOT20, DanceTrack, SportsMOT and CVAT's "MOT 1.1" export use: a folder per
+  video with `gt/gt.txt`, the frames in `img1/`, and `seqinfo.ini` and
+  `gt/labels.txt` when they are there. Give the video folder, a folder of
+  videos, or `MOT17/` with its splits. A box that evaluation ignores (flag 0)
+  counts as a crowd region, so `convert` writes it as one.
+- Three rules check the objects that a video follows, in MOT and in CVAT for
+  video, whose track ids labelint now keeps:
+  - `repeated-track-id` (error): a track id on two boxes of one frame.
+    TrackEval stops at it.
+  - `track-class-change`: a track that changes class.
+  - `track-jump`: a box that lands far from where its track was going, or
+    changes size at once, compared with the steps just before and after.
+    Often another object took the id. `show --other` draws both frames.
+- `split` keeps the frames of each video in one split.
+
+### Added
+
 - A Colab notebook for classification datasets in class folders,
   `examples/classification.ipynb`. By @sumitkhond111-del (#165).
 - `labelint completions <shell>` prints a completion script for bash, zsh,

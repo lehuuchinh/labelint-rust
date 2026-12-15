@@ -488,6 +488,7 @@ fn load_file(
             geometry,
             line: None,
             source_id: ann.id.as_ref().and_then(CocoId::as_i64),
+            track: None,
         });
     }
     Ok(())

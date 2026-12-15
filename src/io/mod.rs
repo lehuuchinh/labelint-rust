@@ -4,6 +4,7 @@ mod coco;
 mod cvat;
 mod folder;
 mod labelstudio;
+mod mot;
 mod voc;
 mod yolo;
 
@@ -56,6 +57,7 @@ pub fn load(path: &Path, opts: &LoadOptions) -> Result<Dataset> {
         Format::ImageFolder => folder::load(path, opts),
         Format::Cvat => cvat::load(path, opts),
         Format::LabelStudio => labelstudio::load(path, opts),
+        Format::Mot => mot::load(path, opts),
     }
 }
 
@@ -67,8 +69,9 @@ pub fn detect_format(path: &Path) -> Result<Format> {
             Some("json") if labelstudio::is_label_studio(path) => Ok(Format::LabelStudio),
             Some("json") => Ok(Format::Coco),
             Some("xml") if cvat::is_cvat(path) => Ok(Format::Cvat),
+            Some("txt") if mot::is_gt_file(path) => Ok(Format::Mot),
             _ => Err(Error::Invalid(format!(
-                "cannot tell the format of `{}`; pass a dataset directory, a data.yaml, a COCO or Label Studio .json or a CVAT .xml",
+                "cannot tell the format of `{}`; pass a dataset directory, a data.yaml, a COCO or Label Studio .json, a CVAT .xml or a MOT gt/gt.txt",
                 path.display()
             ))),
         };
@@ -103,6 +106,9 @@ pub fn detect_format(path: &Path) -> Result<Format> {
     if has_extension(path, "json") || coco::find_nested_json(path).is_some() {
         return Ok(Format::Coco);
     }
+    if mot::looks_like(path) {
+        return Ok(Format::Mot);
+    }
     // Before the loose YOLO signs below: a `classes.txt` next to the class
     // folders does not make them a YOLO dataset.
     if folder::looks_like(path) {
@@ -122,7 +128,7 @@ pub fn detect_format(path: &Path) -> Result<Format> {
         return Ok(Format::Yolo);
     }
     Err(Error::Invalid(format!(
-        "cannot detect the dataset format of `{}`; use --format yolo|coco|voc|imagefolder|cvat|labelstudio",
+        "cannot detect the dataset format of `{}`; use --format yolo|coco|voc|imagefolder|cvat|labelstudio|mot",
         path.display()
     )))
 }

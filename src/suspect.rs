@@ -729,6 +729,7 @@ mod tests {
             geometry: None,
             line: None,
             source_id: None,
+            track: None,
         };
         let table = object(0, 0.0, 0.0, 100.0, 100.0);
         let chair = object(1, 50.0, 50.0, 60.0, 60.0);

@@ -81,6 +81,7 @@ pub fn lint(ds: &mut Dataset, opts: &LintOptions) -> Vec<Issue> {
     issues.extend(check_duplicate_class_names(ds));
     issues.extend(check_classes_in_splits(ds));
     issues.extend(check_repeated_images(ds));
+    issues.extend(crate::track::check_tracks(ds));
     if opts.deep {
         issues.extend(crate::phash::find_duplicates(
             ds,
@@ -398,7 +399,7 @@ pub(crate) struct Where {
     /// Message prefix for formats without line numbers (COCO).
     pub(crate) prefix: String,
     /// Short reference used by other messages ("line 3", "annotation 17").
-    name: String,
+    pub(crate) name: String,
 }
 
 pub(crate) fn locate(format: Format, item: &Item, ann: &Annotation) -> Where {
@@ -429,7 +430,7 @@ pub(crate) fn locate(format: Format, item: &Item, ann: &Annotation) -> Where {
                 name,
             }
         }
-        Format::Yolo | Format::Voc | Format::Cvat | Format::ImageFolder => Where {
+        Format::Yolo | Format::Voc | Format::Cvat | Format::ImageFolder | Format::Mot => Where {
             file,
             line: ann.line,
             prefix: String::new(),
@@ -1050,6 +1051,7 @@ mod tests {
             geometry: None,
             line: Some(line),
             source_id: None,
+            track: None,
         }
     }
 

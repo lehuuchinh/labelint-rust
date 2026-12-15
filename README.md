@@ -3,11 +3,12 @@
 English | [Tiếng Việt](https://github.com/lehuuchinh/labelint-rust/blob/main/docs/i18n/README.vi.md) | [add your language](https://github.com/lehuuchinh/labelint-rust/issues/138)
 
 **A fast linter for computer-vision datasets.** labelint checks YOLO, COCO and
-Pascal VOC detection datasets, the exports of CVAT and Label Studio, and image
-classification datasets in class folders, for the problems that silently hurt
-training: labels your trainer throws away, boxes outside the image, duplicate
-and conflicting boxes, missing files, and the same picture in both the training
-and the validation split.
+Pascal VOC detection datasets, the exports of CVAT and Label Studio, tracking
+videos in the MOT format, and image classification datasets in class folders,
+for the problems that silently hurt training: labels your trainer throws away,
+boxes outside the image, duplicate and conflicting boxes, missing files, track
+ids that jump to another object, and the same picture in both the training and
+the validation split.
 
 **Contributors wanted:** [this list](https://github.com/lehuuchinh/labelint-rust/issues/173) shows what is free, for Python,
 TypeScript, YAML and Rust, and some of it needs no code.
@@ -425,6 +426,7 @@ The format is detected from the path. You can force it with `--format`.
 | **Pascal VOC** | `Annotations/*.xml` + `JPEGImages/`, splits from `ImageSets/Main/{train,val,test}.txt`, classes from the XML files or from `--classes`. |
 | **CVAT** | `annotations.xml` of "CVAT for images 1.1" or "CVAT for video 1.1", or the unzipped export. Boxes, polygons, ellipses and masks are checked, and a turned box as an oriented box. Subsets are the splits. `not-checked` counts what is left out: lines, points, skeletons, cuboids and image tags. |
 | **Label Studio** | The JSON or JSON-MIN export of an image project. It has only the addresses of the images, so give their directory with `--images`; the eight digits that Label Studio puts before the name of an upload may be missing. Boxes (also turned), polygons and ellipses are checked, and `not-checked` counts brush masks, keypoints and the rest. Of several annotations of a task, the oldest is checked, the one that Label Studio's YOLO export keeps. Classes are the labels in use, sorted by name, or the ones from `--classes`. |
+| **MOT** (tracking: MOT15 to MOT20, DanceTrack, SportsMOT, CVAT's "MOT 1.1" export) | One folder per video with `gt/gt.txt` and its frames in `img1/`, given as the video folder, a folder of videos, or a folder of splits of videos (`MOT17/` reads `train/` and leaves out the test videos, which have no `gt.txt`). `seqinfo.ini` gives the image size, the number of frames and where they are, and `gt/labels.txt` the classes; without it, the classes are MOT's own (1 `pedestrian` to 13 `crowd`). A box that evaluation ignores (flag 0) counts as a crowd region. Every check works on the frames, and the track rules check the objects through each video, as they do for CVAT for video. `split` keeps each video in one split. `fix` leaves the files alone. |
 | **[Class folders](docs/classification.md)** (classification: torchvision `ImageFolder`, Ultralytics classify) | `<split>/<class>/<image>` with splits `train`, `val`, `valid`, `validation` and `test`, or `<class>/<image>` without splits. Each class folder is read with its subfolders, and class ids follow the sorted folder names. An image outside a class folder is reported as `missing-label`. `stats` counts the images of each class in each split, and `split --out NEW_DIR` copies the images into new splits. `convert` and `fix` work on detection datasets only. |
 
 ### Rules
@@ -459,6 +461,9 @@ The format is detected from the path. You can force it with `--format`.
 | `hidden-class-folder` | warning | Hidden folder in a split is a class for torchvision's ImageFolder. |
 | `ignored-image-file` | warning | Picture file in a class folder has an extension torchvision's ImageFolder skips. |
 | `class-missing-in-split` | warning | Class has boxes in training but none in a validation or test split. |
+| `repeated-track-id` | error | A track id is on two boxes of one video frame (MOT, CVAT for video). TrackEval stops with "Ground-truth has the same ID more than once in a single timestep". |
+| `track-class-change` | warning | A track changes class from one frame to another: one id is one object. |
+| `track-jump` | warning | A track's box lands far from where the track was going, or changes size at once, compared with its steps just before and after: often another object took the id, or a number has a typo. Smooth fast motion is not reported, and a track may come back anywhere after more than 10 frames. |
 | `duplicate-image` | warning | Near-identical images inside one split (`--deep`). |
 | `same-source-in-splits` | warning | Roboflow exports of one source photo appear in more than one split. |
 | `unlabeled-object` | warning | A model finds an object where no box is labelled (`--predictions`). |
