@@ -854,6 +854,7 @@ fn stats(args: StatsArgs, p: &Palette) -> Result<ExitCode> {
             .collect();
         writeln!(out, "{bold}Image sizes{bold:#}: {}", sizes.join(", "))?;
     }
+    write_video_stats(&mut out, &s, p)?;
     out.flush()?;
     Ok(ExitCode::SUCCESS)
 }
@@ -931,6 +932,49 @@ fn write_class_stats(out: &mut dyn Write, s: &labelint::stats::Stats, p: &Palett
             "
 {bold}Image sizes{bold:#}: {}",
             sizes.join(", ")
+        )?;
+    }
+    write_video_stats(out, s, p)?;
+    Ok(())
+}
+
+fn write_video_stats(out: &mut dyn Write, s: &labelint::stats::Stats, p: &Palette) -> Result<()> {
+    let Some(v) = &s.videos else {
+        return Ok(());
+    };
+    let bold = p.bold;
+    writeln!(
+        out,
+        "\n{bold}Videos{bold:#}: {} {}, {} {}",
+        group_digits(v.videos),
+        if v.videos == 1 { "video" } else { "videos" },
+        group_digits(v.tracks),
+        if v.tracks == 1 { "track" } else { "tracks" },
+    )?;
+    if v.splits.len() > 1 || v.splits.iter().any(|sp| !sp.name.is_empty()) {
+        for sp in &v.splits {
+            let name = if sp.name.is_empty() {
+                "(none)"
+            } else {
+                &sp.name
+            };
+            writeln!(
+                out,
+                "  {name:<12} {:>9} {} {:>10} {}",
+                group_digits(sp.videos),
+                if sp.videos == 1 { "video" } else { "videos" },
+                group_digits(sp.tracks),
+                if sp.tracks == 1 { "track" } else { "tracks" },
+            )?;
+        }
+    }
+    if let Some(tl) = &v.track_length {
+        writeln!(
+            out,
+            "{bold}Track length{bold:#} (frames): shortest {}, median {}, longest {}",
+            group_digits(tl.min),
+            tl.median,
+            group_digits(tl.max),
         )?;
     }
     Ok(())
