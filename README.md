@@ -426,7 +426,7 @@ The format is detected from the path. You can force it with `--format`.
 | **Pascal VOC** | `Annotations/*.xml` + `JPEGImages/`, splits from `ImageSets/Main/{train,val,test}.txt`, classes from the XML files or from `--classes`. |
 | **CVAT** | `annotations.xml` of "CVAT for images 1.1" or "CVAT for video 1.1", or the unzipped export. Boxes, polygons, ellipses and masks are checked, and a turned box as an oriented box. Subsets are the splits. `not-checked` counts what is left out: lines, points, skeletons, cuboids and image tags. |
 | **Label Studio** | The JSON or JSON-MIN export of an image project. It has only the addresses of the images, so give their directory with `--images`; the eight digits that Label Studio puts before the name of an upload may be missing. Boxes (also turned), polygons and ellipses are checked, and `not-checked` counts brush masks, keypoints and the rest. Of several annotations of a task, the oldest is checked, the one that Label Studio's YOLO export keeps. Classes are the labels in use, sorted by name, or the ones from `--classes`. |
-| **MOT** (tracking: MOT15 to MOT20, DanceTrack, SportsMOT, CVAT's "MOT 1.1" export) | One folder per video with `gt/gt.txt` and its frames in `img1/`, given as the video folder, a folder of videos, or a folder of splits of videos (`MOT17/` reads `train/` and leaves out the test videos, which have no `gt.txt`). `seqinfo.ini` gives the image size, the number of frames and where they are, and `gt/labels.txt` the classes; without it, the classes are MOT's own (1 `pedestrian` to 13 `crowd`). A box that evaluation ignores (flag 0) counts as a crowd region. Every check works on the frames, and the track rules check the objects through each video, as they do for CVAT for video. `split` keeps each video in one split. `fix` leaves the files alone. |
+| **MOT** (tracking: MOT15 to MOT20, DanceTrack, SportsMOT, CVAT's "MOT 1.1" export) | One folder per video with `gt/gt.txt` and its frames in `img1/`, given as the video folder, a folder of videos, or a folder of splits of videos (`MOT17/` reads `train/` and leaves out the test videos, which have no `gt.txt`). `seqinfo.ini` gives the image size, the number of frames and where they are, and `gt/labels.txt` the classes; without it, the classes are MOT's own (1 `pedestrian` to 13 `crowd`). A box that evaluation ignores (flag 0), such as a pole or a crowd, counts as a crowd region. Every check works on the frames, and the track rules check the objects through each video, as they do for CVAT for video. MOT17 draws the whole of a person who is partly out of the picture, so `box-out-of-bounds` reports only boxes that miss the picture altogether, and a sliver at the border is someone walking out, not a `tiny-box`. `split` keeps each video in one split. `fix` leaves the files alone. |
 | **[Class folders](docs/classification.md)** (classification: torchvision `ImageFolder`, Ultralytics classify) | `<split>/<class>/<image>` with splits `train`, `val`, `valid`, `validation` and `test`, or `<class>/<image>` without splits. Each class folder is read with its subfolders, and class ids follow the sorted folder names. An image outside a class folder is reported as `missing-label`. `stats` counts the images of each class in each split, and `split --out NEW_DIR` copies the images into new splits. `convert` and `fix` work on detection datasets only. |
 
 ### Rules
@@ -677,6 +677,16 @@ ciFAIR's hand-checked list gives a near-copy in train (153 in 0.9.0), and
 reports 211 that the list misses: 209 of them show the same photo, mirrored,
 recoloured or moved, and 2 do not
 ([bench/README.md](bench/README.md#copies-of-training-images-in-cifars-test-sets)).
+
+On the ground truth of MOT17 and MOT20, with 40 mistakes of each kind planted
+in pedestrian tracks three times over, the track rules find 114 and 120 of 120
+id swaps (all swaps between people at least one box size apart), 118 and 120
+boxes moved out of place, and all boxes of the wrong size, ids given twice in a
+frame and tracks that change class. They raise no false alarm, and on the
+ground truth as it is they report nothing. Of what the other rules report
+there, two tracks on one person (2 frames in MOT17, 20 in MOT20) and three
+boxes outside the picture are mistakes in the ground truth
+([bench/README.md](bench/README.md#mistakes-in-tracks)).
 
 On carparts-seg, whose val and test images are cropped, turned and recoloured
 copies of training photos, it reports all of them with the help of Roboflow's

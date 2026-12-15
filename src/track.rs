@@ -18,6 +18,8 @@ const JUMP_RATIO: f64 = 5.0;
 const GROWTH_MIN: f64 = 2.0;
 /// Steps around a jump that tell how the track moves.
 const AROUND: usize = 3;
+/// ...and its box overlaps the one before by less than this.
+const JUMP_IOU: f64 = 0.3;
 /// Frames without the object after which it may come back anywhere.
 const MAX_GAP: u64 = 10;
 
@@ -158,8 +160,8 @@ struct Step {
     moved: f64,
     /// How many times larger (or smaller) the box gets per frame.
     grown: f64,
-    /// Whether the two boxes overlap.
-    overlap: bool,
+    /// How much the two boxes overlap.
+    iou: f64,
     /// The distance in pixels and the frames it took.
     pixels: f64,
     frames: u64,
@@ -178,7 +180,7 @@ fn step(a: &BBox, b: &BBox, frames: u64) -> Option<Step> {
     Some(Step {
         moved: pixels / ((sa + sb) / 2.0) / n,
         grown: (sa.max(sb) / sa.min(sb)).powf(1.0 / n),
-        overlap: a.iou(b) > 0.0,
+        iou: a.iou(b),
         pixels,
         frames,
     })
@@ -223,7 +225,8 @@ fn jumps(ds: &Dataset, name: &str, seen: &[Seen]) -> Vec<Issue> {
         }
         let usual_move = median(around.iter().map(|s| s.moved).collect()).unwrap_or(0.0);
         let usual_growth = median(around.iter().map(|s| s.grown).collect()).unwrap_or(1.0);
-        let moved = st.moved >= JUMP_MIN && !st.overlap && st.moved >= JUMP_RATIO * usual_move;
+        let moved =
+            st.moved >= JUMP_MIN && st.iou < JUMP_IOU && st.moved >= JUMP_RATIO * usual_move;
         let grew = st.grown >= GROWTH_MIN && usual_growth < 1.0 + (GROWTH_MIN - 1.0) / JUMP_RATIO;
         if !moved && !grew {
             continue;
@@ -237,7 +240,19 @@ fn jumps(ds: &Dataset, name: &str, seen: &[Seen]) -> Vec<Issue> {
                 from.frame, to.frame, st.frames
             )
         };
-        let what = if moved {
+        let change = {
+            let (a, b) = (boxes[k], boxes[k + 1]);
+            let ratio = (b.area() / a.area()).sqrt();
+            if ratio >= 1.0 {
+                format!("grows {} times", fmt_num((ratio * 10.0).round() / 10.0))
+            } else {
+                format!("shrinks {} times", fmt_num((10.0 / ratio).round() / 10.0))
+            }
+        };
+        let pixels = fmt_num(st.pixels.round());
+        let what = if moved && grew {
+            format!("moves {pixels} px and {change} {between}")
+        } else if moved {
             let usual = if usual_move > 0.0 {
                 format!(
                     "and {} times its usual step",
@@ -247,18 +262,10 @@ fn jumps(ds: &Dataset, name: &str, seen: &[Seen]) -> Vec<Issue> {
                 String::from("while it stood still in the frames around")
             };
             format!(
-                "moves {} px {between}, {} times its size {usual}",
-                fmt_num(st.pixels.round()),
+                "moves {pixels} px {between}, {} times its size {usual}",
                 fmt_num((st.moved * st.frames as f64 * 10.0).round() / 10.0),
             )
         } else {
-            let (a, b) = (boxes[k], boxes[k + 1]);
-            let ratio = (b.area() / a.area()).sqrt();
-            let change = if ratio >= 1.0 {
-                format!("grows {} times", fmt_num((ratio * 10.0).round() / 10.0))
-            } else {
-                format!("shrinks {} times", fmt_num((10.0 / ratio).round() / 10.0))
-            };
             format!("{change} {between}")
         };
         let mut found = issue(
@@ -421,7 +428,7 @@ mod tests {
         assert!(
             found[0]
                 .message
-                .starts_with("track 1 grows 4 times between frames 10 and 11"),
+                .starts_with("track 1 moves 68 px and grows 4 times between frames 10 and 11"),
             "{}",
             found[0].message
         );

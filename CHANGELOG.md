@@ -13,7 +13,10 @@ All notable changes to this project are documented here. The format follows
   video with `gt/gt.txt`, the frames in `img1/`, and `seqinfo.ini` and
   `gt/labels.txt` when they are there. Give the video folder, a folder of
   videos, or `MOT17/` with its splits. A box that evaluation ignores (flag 0)
-  counts as a crowd region, so `convert` writes it as one.
+  counts as a crowd region, so `convert` writes it as one. MOT17 draws the
+  whole of a person who is partly out of the picture, so in MOT
+  `box-out-of-bounds` reports only boxes that miss the picture altogether,
+  and a sliver at the border is someone walking out, not a `tiny-box`.
 - Three rules check the objects that a video follows, in MOT and in CVAT for
   video, whose track ids labelint now keeps:
   - `repeated-track-id` (error): a track id on two boxes of one frame.
@@ -23,6 +26,17 @@ All notable changes to this project are documented here. The format follows
     changes size at once, compared with the steps just before and after.
     Often another object took the id. `show --other` draws both frames.
 - `split` keeps the frames of each video in one split.
+
+On the ground truth of MOT17 and MOT20, with 40 mistakes of each kind planted
+three times over (`bench/tracks.py`), the track rules find 114 and 120 of 120
+id swaps, 118 and 120 boxes moved out of place, and every size typo, repeated
+id and class change, with no false alarm. The other rules find two tracks on
+one person in both datasets.
+
+### Changed
+
+- `tiny-box` and `extreme-aspect-ratio` leave out crowd regions (COCO
+  `iscrowd`), which trainers and evaluation ignore.
 
 ## [0.14.0] - 2026-12-15
 

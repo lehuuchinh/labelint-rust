@@ -10,9 +10,11 @@ vary); the scripts work on any copy you download.
 | [`planted.py`](planted.py) | problems planted in a copy of a real YOLO dataset | every label and file rule, and leakage of copies changed in ten ways |
 | [`roboflow.py`](roboflow.py) | Roboflow file names, which name the photo each image comes from | leakage of heavily augmented copies, with and without the names |
 | [`cifair.py`](cifair.py) | ciFAIR, the CIFAR test images that people found to have a copy in train | leakage in classification datasets: copies moved, cropped, zoomed or mirrored |
+| [`tracks.py`](tracks.py) | mistakes planted in a copy of MOT ground truth | the track rules: swapped ids, boxes out of place or of the wrong size, ids given twice, class changes |
 
-All need Python 3 and Pillow (`pip install pillow`), and a labelint binary;
-`cifair.py` also needs numpy and pyarrow.
+All need Python 3 and a labelint binary. `planted.py`, `roboflow.py` and
+`cifair.py` also need Pillow (`pip install pillow`); `cifair.py` also needs
+numpy and pyarrow.
 
 ## Planted problems
 
@@ -56,6 +58,44 @@ picture is kept, even mirrored, turned, recoloured or recompressed. Copies cut
 or tilted a little are found when their pixels still match at one of the
 shifts and zooms tried; heavier crops and tilts are what the planned
 image-embedding checks are for.
+
+## Mistakes in tracks
+
+```sh
+python bench/tracks.py --labelint target/release/labelint \
+    --mot MOT17/train --out bench-work/mot17 --per-kind 40 --seed 0
+```
+
+The script needs only the labels: `MOT17Labels.zip` (10 MB) and
+`MOT20Labels.zip` (19 MB) from motchallenge.net. It copies `seqinfo.ini` and
+`gt/` of every video, lints the copy, plants mistakes in long pedestrian
+tracks, one per track, and lints again. A mistake counts as found when a track
+rule reports one of the lines it changed; any other new track issue is a false
+alarm. MOT17 has each video three times (`-DPM`, `-FRCNN`, `-SDP`) with the
+same ground truth; the numbers use the `-SDP` copies.
+
+labelint on main after #183, 40 of each kind, seeds 0, 1 and 2 added up:
+
+| Planted mistake | Rule | MOT17 (7 videos) | MOT20 (4 videos) |
+| --- | --- | ---: | ---: |
+| two tracks trade ids from one frame on | `track-jump` | 114/120 | 120/120 |
+| ... people less than one box size apart | | 12/18 | 3/3 |
+| ... one to two sizes apart | | 22/22 | 11/11 |
+| ... two or more sizes apart | | 80/80 | 106/106 |
+| one box moved by 1 to 3 times its size | `track-jump` | 118/120 | 120/120 |
+| one box 2.5 to 4 times larger or smaller | `track-jump` | 120/120 | 120/120 |
+| another box in the frame given the id | `repeated-track-id` | 120/120 | 120/120 |
+| the track is `static_person` from one frame on | `track-class-change` | 120/120 | 120/120 |
+| **False alarms** | | **0** | **0** |
+
+Before planting, the track rules report nothing. Two people who walk close
+together and trade ids take a step that looks like walking, and is not
+reported. The other rules find real mistakes in the ground truth: in MOT17-05,
+tracks 28 and 29 cover one person in frames 274 and 275, and in MOT20 five
+pairs of tracks do, in 20 frames: 32 and 33, 176 and 177 in MOT20-02, and
+132 and 233, 544 and 552, 460 and 726 (15 frames between 2501 and 2616) in
+MOT20-05. In MOT17, track 45 goes on for two frames after it has left the
+picture, and an `occluder_on_ground` lies outside it.
 
 ## Augmented copies in a Roboflow export
 

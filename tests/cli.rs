@@ -1474,6 +1474,20 @@ fn mot_without_frames_or_labels_txt() {
 }
 
 #[test]
+fn mot_boxes_at_the_border_and_ignored_boxes() {
+    // A person partly out of the picture, as MOT17 draws them, a box wholly
+    // out of it, and a thin pole that evaluation ignores (flag 0).
+    let dir = TempDir::new("mot-border");
+    // A person walking out on the left is a sliver, not a thin box.
+    let gt =
+        "1,1,-20,5,30,30,1,1,1\n1,2,70,5,10,10,1,1,1\n1,3,5,5,1,40,0,9,1\n1,4,0,5,1,30,1,1,1\n";
+    mot_sequence(&dir, "V", 1, gt);
+    let (_, report) = json_lint(&[s(&dir.path().join("V"))]);
+    assert_eq!(rules_of(&report), ["box-out-of-bounds"], "{report:#}");
+    assert_eq!(find(&report, "box-out-of-bounds")["line"], 2);
+}
+
+#[test]
 fn split_keeps_each_video_in_one_split() {
     let dir = TempDir::new("mot-split");
     for v in 1..=4 {
