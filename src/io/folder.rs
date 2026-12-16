@@ -114,31 +114,37 @@ pub(crate) fn load(root: &Path, opts: &LoadOptions) -> Result<Dataset> {
             if split.eq_ignore_ascii_case(&reference) {
                 continue;
             }
-            for missing in reference_names.difference(set) {
-                // Name the first class after the missing one that both splits
-                // have and that gets another id. An extra folder before it
-                // can make up for the missing one, and then nothing shifts.
-                let position = |names: &BTreeSet<String>, name: &str| {
-                    names.iter().position(|n| n == name).unwrap_or(0)
-                };
-                let shifted = reference_names
+            // Names the first class after a missing or extra folder that both
+            // splits have and that gets another id. A missing folder lowers
+            // the ids after it and an extra one raises them; another folder
+            // before the class can make up for it, and then nothing shifts.
+            let position = |names: &BTreeSet<String>, name: &str| {
+                names.iter().position(|n| n == name).unwrap_or(0)
+            };
+            let shift_after = |folder: &str| {
+                reference_names
                     .iter()
-                    .skip_while(|name| name.as_str() <= missing.as_str())
+                    .skip_while(|name| name.as_str() <= folder)
                     .filter(|name| set.contains(*name))
                     .map(|name| (name, position(set, name), position(&reference_names, name)))
-                    .find(|(_, here, there)| here != there);
-                let message = match shifted {
-                    Some((next, here, there)) => format!(
-                        "split `{split}` has no folder for class `{missing}`, so torchvision numbers `{next}` {here} there and {there} in `{reference}`"
-                    ),
-                    None => format!("split `{split}` has no folder for class `{missing}`"),
-                };
+                    .find(|(_, here, there)| here != there)
+                    .map(|(next, here, there)| {
+                        format!(", so torchvision numbers `{next}` {here} there and {there} in `{reference}`")
+                    })
+                    .unwrap_or_default()
+            };
+            for missing in reference_names.difference(set) {
+                let message = format!(
+                    "split `{split}` has no folder for class `{missing}`{}",
+                    shift_after(missing)
+                );
                 ds.issues
                     .push(Issue::new(Rule::ClassFoldersDiffer, message).file(display_path(dir)));
             }
             for extra in set.difference(&reference_names) {
                 let mut message = format!(
-                    "split `{split}` has a class `{extra}` that `{reference}` does not have"
+                    "split `{split}` has a class `{extra}` that `{reference}` does not have{}",
+                    shift_after(extra)
                 );
                 if let Some(similar) = reference_names
                     .iter()
@@ -551,6 +557,28 @@ mod tests {
         assert!(
             found[0].contains("numbers `fox` 1 there and 2 in `train`"),
             "{found:?}"
+        );
+
+        // val has an extra folder, which sorts before the others, so cat
+        // shifts from 0 in train to 1 in val and dog from 1 to 2.
+        let t = Tmp::new("differ-extra-shift");
+        t.touch("train/cat/a.jpg");
+        t.touch("train/dog/b.jpg");
+        t.touch("val/Fox/c.jpg");
+        t.touch("val/cat/d.jpg");
+        t.touch("val/dog/e.jpg");
+        let ds = load(&t.0, &LoadOptions::default()).unwrap();
+        let found: Vec<&str> = ds
+            .issues
+            .iter()
+            .filter(|i| i.rule == Rule::ClassFoldersDiffer)
+            .map(|i| i.message.as_str())
+            .collect();
+        assert_eq!(
+            found,
+            [
+                "split `val` has a class `Fox` that `train` does not have, so torchvision numbers `cat` 1 there and 0 in `train`"
+            ]
         );
 
         // A class renamed in one split, only by case: `fox` is missing from

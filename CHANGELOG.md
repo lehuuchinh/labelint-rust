@@ -13,9 +13,10 @@ All notable changes to this project are documented here. The format follows
   in `--output json`. By @namn44241 (#189).
 - `class-folders-differ`, an error: a split whose class folders are not those
   of `train`. torchvision numbers the classes of each split on its own, so a
-  missing folder shifts the ids of the classes after it, and validation is
-  scored against the wrong ids. The message names the first class whose id
-  changes, and a folder that differs from a class only by case or spaces.
+  missing or extra folder shifts the ids of the classes after it, and
+  validation is scored against the wrong ids. The message names the first
+  class whose id changes, and a folder that differs from a class only by case
+  or spaces.
   By @yztutu (#72).
 - A Python module comes with `pip install labelint`: `labelint.lint(path)`
   and `labelint.stats(path)` return the JSON report as a dict, and
