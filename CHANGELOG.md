@@ -16,8 +16,7 @@ All notable changes to this project are documented here. The format follows
   missing or extra folder shifts the ids of the classes after it, and
   validation is scored against the wrong ids. The message names the first
   class whose id changes, and a folder that differs from a class only by case
-  or spaces.
-  By @yztutu (#72).
+  or spaces. By @yztutu (#72); extra folders by @Moaz-Khur (#194).
 - A Python module comes with `pip install labelint`: `labelint.lint(path)`
   and `labelint.stats(path)` return the JSON report as a dict, and
   `python -m labelint` runs the command. By @sumitkhond111-del (#163).
