@@ -9,6 +9,9 @@
 //! dataset otherwise. A pose line has no room
 //! for a polygon, and a segmentation dataset writes boxes as rectangles; the
 //! [`ConvertReport`] counts both.
+//!
+//! Pascal VOC holds upright boxes only, so polygons and oriented boxes are
+//! written as their bounding box and keypoints are left out.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
@@ -27,6 +30,8 @@ pub enum Target {
     Yolo,
     /// COCO: `annotations/instances_<split>.json`.
     Coco,
+    /// Pascal VOC: `Annotations/<name>.xml` and `ImageSets/Main/<split>.txt`.
+    Voc,
 }
 
 /// Conversion settings.
@@ -55,8 +60,9 @@ pub struct ConvertReport {
     pub skipped_annotations: usize,
     /// Objects that were clipped to the image border.
     pub clipped: usize,
-    /// Polygons written as their bounding box, because the YOLO output is a
-    /// pose dataset, whose lines hold a box and keypoints only.
+    /// Polygons written as their bounding box: in a YOLO pose dataset, whose
+    /// lines hold a box and keypoints only, and in Pascal VOC, whose objects
+    /// are upright boxes (there, oriented boxes are counted too).
     pub polygons_reduced: usize,
     /// Boxes written as four-point polygons, because every line of a YOLO
     /// segmentation dataset must be a polygon.
@@ -66,6 +72,12 @@ pub struct ConvertReport {
     pub polygons_joined: usize,
     /// Labelled keypoints outside the image, written as not labelled.
     pub keypoints_cleared: usize,
+    /// Objects whose keypoints were left out, because Pascal VOC has no
+    /// place for them.
+    pub keypoints_dropped: usize,
+    /// Images written under another name, because Pascal VOC keeps every
+    /// image in one folder, under a name without spaces.
+    pub renamed: usize,
     /// Files created.
     pub files_written: usize,
 }
@@ -93,6 +105,7 @@ pub fn convert(ds: &Dataset, opts: &ConvertOptions) -> Result<ConvertReport> {
     match opts.target {
         Target::Yolo => to_yolo(ds, opts),
         Target::Coco => to_coco(ds, opts),
+        Target::Voc => to_voc(ds, opts),
     }
 }
 
@@ -405,7 +418,7 @@ fn to_yolo(ds: &Dataset, opts: &ConvertOptions) -> Result<ConvertReport> {
                 continue;
             }
             let geometry = pixel_geometry(ann, fw, fh);
-            let mut was_clipped = clipped != pb;
+            let mut was_clipped = round2_box(&clipped) != round2_box(&pb);
             let mut line = class.to_string();
             match kind {
                 YoloKind::Oriented => {
@@ -631,6 +644,10 @@ fn round2(v: f64) -> f64 {
     (v * 100.0).round() / 100.0
 }
 
+fn round2_box(b: &BBox) -> (f64, f64, f64, f64) {
+    (round2(b.x0), round2(b.y0), round2(b.x1), round2(b.y1))
+}
+
 fn to_coco(ds: &Dataset, opts: &ConvertOptions) -> Result<ConvertReport> {
     let out = &opts.out_dir;
     let mut report = ConvertReport::default();
@@ -695,11 +712,10 @@ fn to_coco(ds: &Dataset, opts: &ConvertOptions) -> Result<ConvertReport> {
                     continue;
                 }
                 let geometry = pixel_geometry(ann, fw, fh);
-                let mut was_clipped = clipped != pb;
                 // Round the edges, not the size, so that x + width stays
                 // inside the image.
-                let (x0, y0) = (round2(clipped.x0), round2(clipped.y0));
-                let (x1, y1) = (round2(clipped.x1), round2(clipped.y1));
+                let (x0, y0, x1, y1) = round2_box(&clipped);
+                let mut was_clipped = (x0, y0, x1, y1) != round2_box(&pb);
                 let bbox = [x0, y0, round2(x1 - x0), round2(y1 - y0)];
                 let mut area = round2(bbox[2] * bbox[3]);
                 let mut segmentation = Vec::new();
@@ -782,6 +798,213 @@ fn to_coco(ds: &Dataset, opts: &ConvertOptions) -> Result<ConvertReport> {
     Ok(report)
 }
 
+/// The name of every item in Pascal VOC: the stem of its XML file, its line in
+/// `ImageSets/Main`, and the stem of its image in `JPEGImages`. VOC keeps all
+/// images in one folder, so an image whose name is taken (`a.jpg` in both
+/// train and val) gets its split in front (`val_a`), or else a number
+/// (`a_2`). Names are compared without case, as file systems on macOS and
+/// Windows do, and whitespace becomes `_`, since it ends a line's id in
+/// `ImageSets`. Returns each name and whether it differs from the image's.
+fn voc_names(items: &[Item]) -> Vec<(String, bool)> {
+    let mut taken = HashSet::new();
+    let mut next_n: HashMap<String, usize> = HashMap::new();
+    items
+        .iter()
+        .map(|item| {
+            let stem = Path::new(&item.rel_name)
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let base = match voc_name(&stem) {
+                b if b.is_empty() => String::from("image"),
+                b => b,
+            };
+            let base_lower = base.to_lowercase();
+            let split = voc_name(&item.split);
+            let name = if taken.insert(base_lower.clone()) {
+                base
+            } else {
+                let split_base = (!split.is_empty()).then(|| format!("{split}_{base}"));
+                if let Some(sb) = split_base.filter(|sb| taken.insert(sb.to_lowercase())) {
+                    sb
+                } else {
+                    let mut n = *next_n.get(&base_lower).unwrap_or(&2);
+                    loop {
+                        let candidate = format!("{base}_{n}");
+                        n += 1;
+                        if taken.insert(candidate.to_lowercase()) {
+                            next_n.insert(base_lower, n);
+                            break candidate;
+                        }
+                    }
+                }
+            };
+            let renamed = name != stem;
+            (name, renamed)
+        })
+        .collect()
+}
+
+/// `s` with whitespace and path separators replaced by `_`.
+fn voc_name(s: &str) -> String {
+    s.chars()
+        .map(|c| {
+            if c.is_whitespace() || c == '/' || c == '\\' {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect()
+}
+
+/// Maps a split name to the standard VOC `ImageSets/Main` name when it
+/// contains `train`, `val` or `test`, or sanitizes it otherwise.
+fn voc_split(split: &str) -> String {
+    let lower = split.to_ascii_lowercase();
+    for std in ["train", "val", "test"] {
+        if lower.contains(std) {
+            return std.to_string();
+        }
+    }
+    voc_name(split)
+}
+
+/// Escapes text for an XML element.
+fn xml_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Writes one `Annotations/<name>.xml` per image, the names of each split in
+/// `ImageSets/Main/<split>.txt` and the class names in id order in
+/// `classes.txt`, so that reading the result back keeps the class ids.
+///
+/// A box cut by the image border is `truncated`, as in VOC. A crowd region
+/// is `difficult`: VOC evaluation ignores those, as COCO's ignores crowds.
+fn to_voc(ds: &Dataset, opts: &ConvertOptions) -> Result<ConvertReport> {
+    let out = &opts.out_dir;
+    let mut report = ConvertReport::default();
+    let class_names: HashMap<i64, &str> =
+        ds.classes.iter().map(|c| (c.id, c.name.as_str())).collect();
+    let names = voc_names(&ds.items);
+    let annotations = out.join("Annotations");
+    fs::create_dir_all(&annotations).map_err(|e| Error::io(&annotations, e))?;
+    // Split name and its list of image names, in the order of the dataset.
+    let mut image_sets: Vec<(String, String)> = Vec::new();
+
+    for (item, (name, renamed)) in ds.items.iter().zip(&names) {
+        let Some((w, h)) = item.size() else {
+            report.skipped_images += 1;
+            continue;
+        };
+        let (fw, fh) = (f64::from(w), f64::from(h));
+        let file_name = match Path::new(&item.rel_name)
+            .extension()
+            .or_else(|| item.image_path.extension())
+        {
+            Some(ext) => format!("{name}.{}", ext.to_string_lossy()),
+            None => name.clone(),
+        };
+        let mut xml = format!(
+            "<annotation>\n  <filename>{}</filename>\n  <size>\n    <width>{w}</width>\n    <height>{h}</height>\n    <depth>3</depth>\n  </size>\n",
+            xml_escape(&file_name)
+        );
+        for ann in &item.annotations {
+            let (Some(class), Some(pb)) =
+                (class_names.get(&ann.class_id), ann.pixel_bbox(Some((w, h))))
+            else {
+                report.skipped_annotations += 1;
+                continue;
+            };
+            let clipped = pb.clip(fw, fh);
+            if clipped.width() <= 0.0 || clipped.height() <= 0.0 {
+                report.skipped_annotations += 1;
+                continue;
+            }
+            let (x0, y0, x1, y1) = round2_box(&clipped);
+            let truncated = (x0, y0, x1, y1) != round2_box(&pb);
+            if truncated {
+                report.clipped += 1;
+            }
+            let geometry = ann.geometry.as_deref();
+            if geometry.is_some_and(|g| !g.polygons.is_empty())
+                || matches!(ann.shape, Shape::Polygon | Shape::OrientedBox)
+            {
+                report.polygons_reduced += 1;
+            }
+            if geometry.is_some_and(|g| !g.keypoints.is_empty()) {
+                report.keypoints_dropped += 1;
+            }
+            xml.push_str(&format!(
+                "  <object>\n    <name>{}</name>\n    <truncated>{}</truncated>\n    <difficult>{}</difficult>\n    <bndbox>\n      <xmin>{}</xmin>\n      <ymin>{}</ymin>\n      <xmax>{}</xmax>\n      <ymax>{}</ymax>\n    </bndbox>\n  </object>\n",
+                xml_escape(class),
+                u8::from(truncated),
+                u8::from(ann.crowd),
+                x0,
+                y0,
+                x1,
+                y1,
+            ));
+            report.annotations += 1;
+        }
+        xml.push_str("</annotation>\n");
+        let path = annotations.join(format!("{name}.xml"));
+        fs::write(&path, xml).map_err(|e| Error::io(&path, e))?;
+        report.files_written += 1;
+
+        if !item.split.is_empty() {
+            let split_name = voc_split(&item.split);
+            let at = match image_sets.iter().position(|(s, _)| *s == split_name) {
+                Some(at) => at,
+                None => {
+                    image_sets.push((split_name, String::new()));
+                    image_sets.len() - 1
+                }
+            };
+            image_sets[at].1.push_str(name);
+            image_sets[at].1.push('\n');
+        }
+        if opts.copy_images && item.image_exists {
+            let dest = out.join("JPEGImages").join(&file_name);
+            create_parent(&dest)?;
+            fs::copy(&item.image_path, &dest).map_err(|e| Error::io(&item.image_path, e))?;
+            report.files_written += 1;
+        }
+        if *renamed {
+            report.renamed += 1;
+        }
+        report.images += 1;
+    }
+
+    for (split, list) in image_sets {
+        let path = out
+            .join("ImageSets")
+            .join("Main")
+            .join(format!("{split}.txt"));
+        create_parent(&path)?;
+        fs::write(&path, list).map_err(|e| Error::io(&path, e))?;
+        report.files_written += 1;
+    }
+    let mut classes: Vec<_> = ds.classes.iter().collect();
+    classes.sort_by_key(|c| c.id);
+    let list: String = classes.iter().map(|c| format!("{}\n", c.name)).collect();
+    let path = out.join("classes.txt");
+    fs::write(&path, list).map_err(|e| Error::io(&path, e))?;
+    report.files_written += 1;
+    Ok(report)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -835,6 +1058,74 @@ mod tests {
             }
         }
         assert_eq!(join_rings(std::slice::from_ref(&a)), a);
+    }
+
+    #[test]
+    fn voc_names_are_unique_in_one_folder() {
+        let item = |split: &str, rel: &str| Item {
+            split: split.into(),
+            rel_name: rel.into(),
+            ..Item::default()
+        };
+        let items = [
+            item("train", "a.jpg"),
+            item("val", "a.png"),
+            item("val", "sub/A.jpg"),
+            item("", "a.jpg"),
+            item("train", "my photo.jpg"),
+            item("train", "b.jpg"),
+        ];
+        let names: Vec<(String, bool)> = voc_names(&items);
+        let expect = [
+            ("a", false),
+            ("val_a", true),
+            ("A_2", true),
+            ("a_3", true),
+            ("my_photo", true),
+            ("b", false),
+        ];
+        assert_eq!(
+            names,
+            expect.map(|(n, r)| (n.to_string(), r)).to_vec(),
+            "{names:?}"
+        );
+
+        // Pre-existing numbered names are skipped, and many duplicates stay fast.
+        let pre = [
+            item("train", "a_2.jpg"),
+            item("train", "a.jpg"),
+            item("train", "a.jpg"),
+            item("train", "a.jpg"),
+        ];
+        let pre_names: Vec<String> = voc_names(&pre).into_iter().map(|(n, _)| n).collect();
+        assert_eq!(pre_names, ["a_2", "a", "train_a", "a_3"]);
+
+        let many: Vec<Item> = (0..8_000)
+            .map(|i| item("train", &format!("s{i}/000001.png")))
+            .collect();
+        let many_names = voc_names(&many);
+        assert_eq!(many_names.len(), 8_000);
+        assert_eq!(many_names[0].0, "000001");
+        assert_eq!(many_names[1].0, "train_000001");
+        assert_eq!(many_names[2].0, "000001_2");
+        assert_eq!(many_names[7_999].0, "000001_7999");
+    }
+
+    #[test]
+    fn voc_split_maps_standard_names() {
+        assert_eq!(voc_split("train2017"), "train");
+        assert_eq!(voc_split("val2017"), "val");
+        assert_eq!(voc_split("Test_Set"), "test");
+        assert_eq!(voc_split("custom split"), "custom_split");
+    }
+
+    #[test]
+    fn xml_text_is_escaped() {
+        assert_eq!(
+            xml_escape("a&b <c> \"d\" 'e'"),
+            "a&amp;b &lt;c&gt; &quot;d&quot; &apos;e&apos;"
+        );
+        assert_eq!(xml_escape("traffic light"), "traffic light");
     }
 
     #[test]

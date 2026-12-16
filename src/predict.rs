@@ -708,6 +708,7 @@ mod tests {
             geometry: None,
             line: Some(line),
             source_id: None,
+            track: None,
         }
     }
 

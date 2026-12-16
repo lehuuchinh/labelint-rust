@@ -647,6 +647,7 @@ fn parse_label_bytes(
                         .map(Box::new),
                     line: Some(line_no),
                     source_id: None,
+                    track: None,
                 });
             }
             Err(msg) => {

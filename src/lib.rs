@@ -44,6 +44,7 @@ pub mod rules;
 pub mod split;
 pub mod stats;
 pub mod suspect;
+pub mod track;
 
 pub use error::{Error, Result};
 pub use io::{LoadOptions, detect_format, load};

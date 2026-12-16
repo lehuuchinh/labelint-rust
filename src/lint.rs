@@ -81,6 +81,7 @@ pub fn lint(ds: &mut Dataset, opts: &LintOptions) -> Vec<Issue> {
     issues.extend(check_duplicate_class_names(ds));
     issues.extend(check_classes_in_splits(ds));
     issues.extend(check_repeated_images(ds));
+    issues.extend(crate::track::check_tracks(ds));
     if opts.deep {
         issues.extend(crate::phash::find_duplicates(
             ds,
@@ -398,7 +399,7 @@ pub(crate) struct Where {
     /// Message prefix for formats without line numbers (COCO).
     pub(crate) prefix: String,
     /// Short reference used by other messages ("line 3", "annotation 17").
-    name: String,
+    pub(crate) name: String,
 }
 
 pub(crate) fn locate(format: Format, item: &Item, ann: &Annotation) -> Where {
@@ -429,7 +430,7 @@ pub(crate) fn locate(format: Format, item: &Item, ann: &Annotation) -> Where {
                 name,
             }
         }
-        Format::Yolo | Format::Voc | Format::Cvat | Format::ImageFolder => Where {
+        Format::Yolo | Format::Voc | Format::Cvat | Format::ImageFolder | Format::Mot => Where {
             file,
             line: ann.line,
             prefix: String::new(),
@@ -597,15 +598,24 @@ fn check_item(ctx: &Ctx<'_>, item: &Item) -> Vec<Issue> {
             }
         } else if let Some(msg) = out_of_bounds(ann, size, opts.bounds_tolerance_px) {
             // An oriented box at the border keeps its corners outside the
-            // image: clipped, it would not be a rectangle anymore.
-            out.push(issue(Rule::BoxOutOfBounds, msg));
+            // image: clipped, it would not be a rectangle anymore. MOT17 draws
+            // the whole of a person who is partly out of the picture, so in
+            // MOT only a box that misses the picture altogether is wrong.
+            if ctx.ds.format != Format::Mot || wholly_outside(ann, size) {
+                out.push(issue(Rule::BoxOutOfBounds, msg));
+            }
         }
 
         let pixels = match &turned {
             Some(hull) => (size.is_some() || ann.space == Space::Pixel).then(|| obb::sides(hull)),
             None => ann.pixel_bbox(size).map(|b| (b.width(), b.height())),
         };
-        if let Some((w, h)) = pixels {
+        // Trainers and evaluation leave out crowd regions (COCO `iscrowd`, the
+        // MOT boxes that evaluation ignores, such as poles), so their shape
+        // does not matter. A video follows an object until it has left the
+        // picture, so in MOT a sliver at the border is someone walking out.
+        let sliver = ctx.ds.format == Format::Mot && at_border(ann, size);
+        if let Some((w, h)) = pixels.filter(|_| !ann.crowd && !sliver) {
             if w < opts.min_box_px || h < opts.min_box_px {
                 out.push(issue(
                     Rule::TinyBox,
@@ -692,6 +702,26 @@ fn check_item(ctx: &Ctx<'_>, item: &Item) -> Vec<Issue> {
         }
     }
     out
+}
+
+/// Whether the box reaches the border of the image.
+fn at_border(ann: &Annotation, size: Option<(u32, u32)>) -> bool {
+    match (ann.pixel_bbox(size), size) {
+        (Some(b), Some((w, h))) => {
+            b.x0 <= 1.0 || b.y0 <= 1.0 || b.x1 >= f64::from(w) - 1.0 || b.y1 >= f64::from(h) - 1.0
+        }
+        _ => false,
+    }
+}
+
+/// Whether the box has no part inside the image.
+fn wholly_outside(ann: &Annotation, size: Option<(u32, u32)>) -> bool {
+    match (ann.pixel_bbox(size), size) {
+        (Some(b), Some((w, h))) => {
+            b.x1 <= 0.0 || b.y1 <= 0.0 || b.x0 >= f64::from(w) || b.y0 >= f64::from(h)
+        }
+        _ => false,
+    }
 }
 
 fn out_of_bounds(ann: &Annotation, size: Option<(u32, u32)>, tol_px: f64) -> Option<String> {
@@ -1050,6 +1080,7 @@ mod tests {
             geometry: None,
             line: Some(line),
             source_id: None,
+            track: None,
         }
     }
 

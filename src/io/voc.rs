@@ -249,6 +249,7 @@ fn load_xml(
             geometry: None,
             line: Some(line),
             source_id: Some(k as i64 + 1),
+            track: None,
         });
     }
     (item, names)

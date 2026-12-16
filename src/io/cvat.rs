@@ -13,7 +13,7 @@ use super::{
 };
 use crate::error::{Error, Result};
 use crate::model::{
-    Annotation, BBox, Class, Dataset, Format, Geometry, Item, Shape, Space, display_path,
+    Annotation, BBox, Class, Dataset, Format, Frame, Geometry, Item, Shape, Space, display_path,
 };
 use crate::rules::{Issue, Rule};
 
@@ -83,6 +83,7 @@ pub(crate) fn load(path: &Path, opts: &LoadOptions) -> Result<Dataset> {
                         geometry: geometry.map(Box::new),
                         line: Some(line),
                         source_id: None,
+                        track: None,
                     });
                     None
                 }
@@ -115,6 +116,7 @@ pub(crate) fn load(path: &Path, opts: &LoadOptions) -> Result<Dataset> {
             names.push(item_names);
         } else if node.has_tag_name("track") {
             let task = node.attribute("task_id").unwrap_or_default();
+            let track = node.attribute("id").and_then(|id| id.trim().parse().ok());
             for child in node.children().filter(Node::is_element) {
                 let Some(frame) = child.attribute("frame").and_then(|f| f.parse().ok()) else {
                     continue;
@@ -128,11 +130,20 @@ pub(crate) fn load(path: &Path, opts: &LoadOptions) -> Result<Dataset> {
                     let mut item = new_item(&file, node.attribute("subset"), &name);
                     item.source_id = Some(frame.to_string());
                     item.declared_size = sizes.get(task).copied();
+                    item.frame = Some(Frame {
+                        sequence: if task.is_empty() {
+                            String::new()
+                        } else {
+                            format!("task {task}")
+                        },
+                        number: frame,
+                    });
                     ds.items.push(item);
                     names.push(Vec::new());
                     ds.items.len() - 1
                 });
                 let label = node.attribute("label");
+                let before = ds.items[i].annotations.len();
                 shape(
                     child,
                     label,
@@ -140,6 +151,9 @@ pub(crate) fn load(path: &Path, opts: &LoadOptions) -> Result<Dataset> {
                     &mut names[i],
                     &mut ds.issues,
                 );
+                if ds.items[i].annotations.len() > before {
+                    ds.items[i].annotations[before].track = track;
+                }
             }
         }
     }

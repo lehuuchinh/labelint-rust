@@ -204,6 +204,18 @@
           "description": "Class has boxes in training but none in a validation or test split.",
           "enum": ["error", "warning", "note", "off"]
         },
+        "repeated-track-id": {
+          "description": "Track id is on two boxes of one video frame; TrackEval refuses the file.",
+          "enum": ["error", "warning", "note", "off"]
+        },
+        "track-class-change": {
+          "description": "Track changes class from one frame to another.",
+          "enum": ["error", "warning", "note", "off"]
+        },
+        "track-jump": {
+          "description": "Track's box jumps far, or changes size at once, between two frames.",
+          "enum": ["error", "warning", "note", "off"]
+        },
         "no-class-names": {
           "description": "Class names not found, so class ids cannot be validated.",
           "enum": ["error", "warning", "note", "off"]
@@ -309,6 +321,9 @@
         "ignored-image-file",
         "empty-class-folder",
         "class-missing-in-split",
+        "repeated-track-id",
+        "track-class-change",
+        "track-jump",
         "no-class-names",
         "not-checked",
         "duplicate-image",

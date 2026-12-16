@@ -3,11 +3,15 @@
 English | [Tiếng Việt](https://github.com/lehuuchinh/labelint-rust/blob/main/docs/i18n/README.vi.md) | [add your language](https://github.com/lehuuchinh/labelint-rust/issues/138)
 
 **A fast linter for computer-vision datasets.** labelint checks YOLO, COCO and
-Pascal VOC detection datasets, the exports of CVAT and Label Studio, and image
-classification datasets in class folders, for the problems that silently hurt
-training: labels your trainer throws away, boxes outside the image, duplicate
-and conflicting boxes, missing files, and the same picture in both the training
-and the validation split.
+Pascal VOC detection datasets, the exports of CVAT and Label Studio, tracking
+videos in the MOT format, and image classification datasets in class folders,
+for the problems that silently hurt training: labels your trainer throws away,
+boxes outside the image, duplicate and conflicting boxes, missing files, track
+ids that jump to another object, and the same picture in both the training and
+the validation split.
+
+**Contributors wanted:** [this list](https://github.com/lehuuchinh/labelint-rust/issues/173) shows what is free, for Python,
+TypeScript, YAML and Rust, and some of it needs no code.
 
 [![CI](https://github.com/lehuuchinh/labelint-rust/actions/workflows/ci.yml/badge.svg)](https://github.com/lehuuchinh/labelint-rust/actions/workflows/ci.yml)
 ![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)
@@ -105,6 +109,9 @@ and where it was reported.
 
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/lehuuchinh/labelint-rust/blob/main/examples/quickstart.ipynb)
 
+The button opens a notebook for a detection dataset; there is
+[another one for classification](https://colab.research.google.com/github/lehuuchinh/labelint-rust/blob/main/examples/classification.ipynb).
+
 With Python 3.8 or newer, on Linux, macOS or Windows:
 
 ```sh
@@ -156,7 +163,7 @@ In GitLab CI, clear the image's entry point so the job script runs:
 ```yaml
 labelint:
   image:
-    name: ghcr.io/lehuuchinh/labelint:0.13.1
+    name: ghcr.io/lehuuchinh/labelint:0.15.0
     entrypoint: [""]
   script:
     - labelint lint datasets/pets --deep
@@ -197,7 +204,21 @@ labelint rules                           # every rule with its severity
 labelint rules tiny-box                  # what a rule means and how to fix it
 labelint rules --output json             # the same for scripts and agents
 labelint init                            # write a starter labelint.toml
+labelint completions bash                # print a shell completion script (bash, zsh, fish, powershell)
 labelint mcp                             # a server for coding agents
+```
+
+To complete commands and options with Tab, add the line for your shell to the
+file it reads at the start:
+
+```sh
+source <(labelint completions bash)      # ~/.bashrc
+source <(labelint completions zsh)       # ~/.zshrc, after compinit
+labelint completions fish | source       # ~/.config/fish/config.fish
+```
+
+```powershell
+labelint completions powershell | Out-String | Invoke-Expression   # $PROFILE
 ```
 
 `lint` exits with status **0** when there are no errors, **1** when there are
@@ -205,13 +226,18 @@ errors (or warnings, with `-D`/`--deny-warnings`), and **2** when the dataset
 cannot be read. The JSON report has a stable, versioned format, described in
 [docs/json-report.md](https://github.com/lehuuchinh/labelint-rust/blob/main/docs/json-report.md).
 
-`convert` writes YOLO or COCO from any detection format. Boxes,
+`convert` writes YOLO, COCO or Pascal VOC from any detection format. Boxes,
 segmentation polygons and keypoints carry over, clipped to the image. A YOLO
 dataset holds one kind of line, so the output is a pose dataset when any object
 has keypoints, a segmentation dataset when any object has a polygon, and an OBB
 dataset when boxes are turned. In a segmentation dataset, boxes become
 rectangles and a polygon in several parts is joined into one. From COCO keypoint names with `left` and `right` in them,
 `convert` also writes the `flip_idx` Ultralytics needs to flip pose images.
+`--to voc` writes `Annotations/<image>.xml`, `ImageSets/Main/<split>.txt`
+and, with `--copy-images`, `JPEGImages/`. A VOC object is an upright box, so
+polygons and oriented boxes become their bounding boxes and keypoints are left
+out. VOC keeps all images in one folder, so an image whose name is already
+taken (`a.jpg` in both train and val) gets its split in front (`val_a.jpg`).
 The summary says what was changed.
 
 ### Fix what has one right answer
@@ -400,6 +426,7 @@ The format is detected from the path. You can force it with `--format`.
 | **Pascal VOC** | `Annotations/*.xml` + `JPEGImages/`, splits from `ImageSets/Main/{train,val,test}.txt`, classes from the XML files or from `--classes`. |
 | **CVAT** | `annotations.xml` of "CVAT for images 1.1" or "CVAT for video 1.1", or the unzipped export. Boxes, polygons, ellipses and masks are checked, and a turned box as an oriented box. Subsets are the splits. `not-checked` counts what is left out: lines, points, skeletons, cuboids and image tags. |
 | **Label Studio** | The JSON or JSON-MIN export of an image project. It has only the addresses of the images, so give their directory with `--images`; the eight digits that Label Studio puts before the name of an upload may be missing. Boxes (also turned), polygons and ellipses are checked, and `not-checked` counts brush masks, keypoints and the rest. Of several annotations of a task, the oldest is checked, the one that Label Studio's YOLO export keeps. Classes are the labels in use, sorted by name, or the ones from `--classes`. |
+| **MOT** (tracking: MOT15 to MOT20, DanceTrack, SportsMOT, CVAT's "MOT 1.1" export) | One folder per video with `gt/gt.txt` and its frames in `img1/`, given as the video folder, a folder of videos, or a folder of splits of videos (`MOT17/` reads `train/` and leaves out the test videos, which have no `gt.txt`). `seqinfo.ini` gives the image size, the number of frames and where they are, and `gt/labels.txt` the classes; without it, the classes are MOT's own (1 `pedestrian` to 13 `crowd`). A box that evaluation ignores (flag 0), such as a pole or a crowd, counts as a crowd region. Every check works on the frames, and the track rules check the objects through each video, as they do for CVAT for video. MOT17 draws the whole of a person who is partly out of the picture, so `box-out-of-bounds` reports only boxes that miss the picture altogether, and a sliver at the border is someone walking out, not a `tiny-box`. `split` keeps each video in one split. `fix` leaves the files alone. |
 | **[Class folders](docs/classification.md)** (classification: torchvision `ImageFolder`, Ultralytics classify) | `<split>/<class>/<image>` with splits `train`, `val`, `valid`, `validation` and `test`, or `<class>/<image>` without splits. Each class folder is read with its subfolders, and class ids follow the sorted folder names. An image outside a class folder is reported as `missing-label`. `stats` counts the images of each class in each split, and `split --out NEW_DIR` copies the images into new splits. `convert` and `fix` work on detection datasets only. |
 
 ### Rules
@@ -434,6 +461,9 @@ The format is detected from the path. You can force it with `--format`.
 | `hidden-class-folder` | warning | Hidden folder in a split is a class for torchvision's ImageFolder. |
 | `ignored-image-file` | warning | Picture file in a class folder has an extension torchvision's ImageFolder skips. |
 | `class-missing-in-split` | warning | Class has boxes in training but none in a validation or test split. |
+| `repeated-track-id` | error | A track id is on two boxes of one video frame (MOT, CVAT for video). TrackEval stops with "Ground-truth has the same ID more than once in a single timestep". |
+| `track-class-change` | warning | A track changes class from one frame to another: one id is one object. |
+| `track-jump` | warning | A track's box lands far from where the track was going, or changes size at once, compared with its steps just before and after: often another object took the id, or a number has a typo. Smooth fast motion is not reported, and a track may come back anywhere after more than 10 frames. |
 | `duplicate-image` | warning | Near-identical images inside one split (`--deep`). |
 | `same-source-in-splits` | warning | Roboflow exports of one source photo appear in more than one split. |
 | `unlabeled-object` | warning | A model finds an object where no box is labelled (`--predictions`). |
@@ -504,7 +534,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - uses: lehuuchinh/labelint-rust@v0.13.1
+      - uses: lehuuchinh/labelint-rust@v0.15.0
         with:
           path: datasets/my-data/data.yaml
           args: --deep
@@ -514,7 +544,7 @@ jobs:
 | --- | --- | --- |
 | `path` | `.` | Dataset directory, `data.yaml` or COCO `.json`, relative to the repository root. |
 | `args` | | More flags for `labelint lint`, separated by spaces: `--deep -D --allow missing-label`. |
-| `version` | `latest` | The labelint release to run, such as `0.13.1`. Set it to keep the binary fixed when a new release comes out. |
+| `version` | `latest` | The labelint release to run, such as `0.15.0`. Set it to keep the binary fixed when a new release comes out. |
 | `summary` | `counts` | What to write to the job summary: `counts` is one line with the number of errors, warnings and notes; `full` is the whole Markdown report, with a table per rule. `full` runs labelint a second time, so with `--deep` it takes about twice as long. A report above 1 MiB, or a labelint before 0.11.0, gets the counts. |
 
 The action works on Linux (x86_64 and ARM64), macOS (Apple silicon) and
@@ -566,7 +596,7 @@ To lint the dataset before each commit that changes it, add a hook for
 # .pre-commit-config.yaml
 repos:
   - repo: https://github.com/lehuuchinh/labelint-rust
-    rev: v0.13.1
+    rev: v0.15.0
     hooks:
       - id: labelint
         args: [datasets/my-data/data.yaml]
@@ -580,6 +610,15 @@ with Cargo the first time, which takes a few minutes; pre-commit uses your Rust
 toolchain (1.88 or newer) or installs one. If labelint is already installed,
 use the `labelint-system` hook instead, which runs the `labelint` on your
 `PATH`.
+
+### DVC
+
+In a [DVC](https://dvc.org) pipeline, lint the dataset in a stage before
+training. labelint exits with status 1 when it finds errors, so DVC stops there
+and does not train.
+[examples/dvc](https://github.com/lehuuchinh/labelint-rust/tree/main/examples/dvc)
+has a `dvc.yaml` with the two stages and shows a run that stops and one that
+passes.
 
 ### Stratified splits without leakage
 
@@ -638,6 +677,16 @@ ciFAIR's hand-checked list gives a near-copy in train (153 in 0.9.0), and
 reports 211 that the list misses: 209 of them show the same photo, mirrored,
 recoloured or moved, and 2 do not
 ([bench/README.md](bench/README.md#copies-of-training-images-in-cifars-test-sets)).
+
+On the ground truth of MOT17 and MOT20, with 40 mistakes of each kind planted
+in pedestrian tracks three times over, the track rules find 114 and 120 of 120
+id swaps (all swaps between people at least one box size apart), 118 and 120
+boxes moved out of place, and all boxes of the wrong size, ids given twice in a
+frame and tracks that change class. They raise no false alarm, and on the
+ground truth as it is they report nothing. Of what the other rules report
+there, two tracks on one person (2 frames in MOT17, 20 in MOT20) and three
+boxes outside the picture are mistakes in the ground truth
+([bench/README.md](bench/README.md#mistakes-in-tracks)).
 
 On carparts-seg, whose val and test images are cropped, turned and recoloured
 copies of training photos, it reports all of them with the help of Roboflow's
@@ -719,7 +768,8 @@ any new rule.
   `stats` (#96) and `labelint init` (#97); then gaps in the class ids of
   `data.yaml` (#115), class names given twice (#116), Roboflow copies of one
   photo across splits (#117), two decimals for the class balance (#118) and
-  the Colab quickstart notebook (#119).
+  the Colab notebooks for detection (#119) and classification (#165); then
+  fixes to the Pascal VOC writer (#181).
 - [@suirindo](https://github.com/suirindo): `stats` counts label files without
   images and versions its JSON (#57).
 - [@Aadithya-kl](https://github.com/Aadithya-kl): `--diff` prints the planned
@@ -751,6 +801,15 @@ any new rule.
   summary (#144) and the FiftyOne example (#149).
 - [@jay23606](https://github.com/jay23606): `show --other` draws a duplicate or
   leaked pair side by side (#142).
+- [@IBCDuc](https://github.com/IBCDuc): the JSON Schema that lets editors complete
+  and check `labelint.toml` (#160).
+- [@kanalia7355](https://github.com/kanalia7355): `labelint completions`, Tab
+  completion for bash, zsh, fish and PowerShell (#168), which also knows the
+  rule names (#175).
+- [@Thien021103](https://github.com/Thien021103): the example of labelint as a
+  DVC stage before the training (#176).
+- [@ndp-hust](https://github.com/ndp-hust): `convert --to voc` writes Pascal VOC
+  (#178).
 
 ## License
 

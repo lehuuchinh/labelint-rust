@@ -8,7 +8,7 @@ raises `schema` and is listed in the changelog. Rule codes never change.
 ```json
 {
   "schema": 1,
-  "labelint": "0.13.1",
+  "labelint": "0.15.0",
   "summary": {
     "format": "yolo",
     "images": 3,
@@ -55,7 +55,7 @@ raises `schema` and is listed in the changelog. Rule codes never change.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `format` | string | `yolo`, `coco`, `voc`, `cvat`, `labelstudio` or `imagefolder` (classification, one folder per class). |
+| `format` | string | `yolo`, `coco`, `voc`, `cvat`, `labelstudio`, `mot` (tracking videos) or `imagefolder` (classification, one folder per class). |
 | `images` | integer | Images checked. |
 | `annotations` | integer | Objects checked (0 for classification). |
 | `classes` | integer | Classes in the class list. |
@@ -105,7 +105,7 @@ one object with a `schema` version, currently 1, whose fields are only added.
 ```json
 {
   "schema": 1,
-  "labelint": "0.13.1",
+  "labelint": "0.15.0",
   "written": false,
   "summary": {
     "files": 2,

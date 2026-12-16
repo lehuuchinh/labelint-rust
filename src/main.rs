@@ -5,7 +5,8 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
-use clap::{Args, Parser, Subcommand, ValueEnum};
+use clap::builder::{MapValueParser, PossibleValuesParser, TypedValueParser};
+use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 
 use labelint::baseline::Baseline;
 use labelint::config::Config;
@@ -45,13 +46,24 @@ impl ColorArg {
     }
 }
 
+/// Parses a rule name, telling clap the possible values so shell
+/// completions can offer them (`hide_possible_values` keeps the 41 names
+/// out of `--help`).
+fn rule_parser() -> MapValueParser<PossibleValuesParser, fn(String) -> Rule> {
+    fn parse_rule(name: String) -> Rule {
+        name.parse().expect("possible values are rule names")
+    }
+    PossibleValuesParser::new(Rule::ALL.iter().map(|rule| rule.code()))
+        .map(parse_rule as fn(String) -> Rule)
+}
+
 #[derive(Subcommand)]
 enum Command {
     /// Check a dataset for broken labels, missing files and train/val leakage
     Lint(Box<LintArgs>),
     /// Print dataset statistics
     Stats(StatsArgs),
-    /// Convert a dataset to YOLO or COCO
+    /// Convert a dataset to YOLO, COCO or Pascal VOC
     Convert(ConvertArgs),
     /// Write a stratified train/val/test split as Ultralytics image lists
     Split(SplitArgs),
@@ -65,6 +77,8 @@ enum Command {
     Rules(RulesArgs),
     /// Write a starter labelint.toml with every setting commented out
     Init(InitArgs),
+    /// Print a shell completion script (bash, zsh, fish or PowerShell)
+    Completions(CompletionsArgs),
     /// Serve labelint's commands to coding agents over the Model Context
     /// Protocol, on standard input and output
     #[cfg(feature = "mcp")]
@@ -119,6 +133,8 @@ enum FormatArg {
     /// Label Studio JSON or JSON-MIN export
     #[value(name = "labelstudio")]
     LabelStudio,
+    /// MOT Challenge tracking ground truth (gt/gt.txt per video)
+    Mot,
 }
 
 impl From<FormatArg> for Format {
@@ -130,6 +146,7 @@ impl From<FormatArg> for Format {
             FormatArg::ImageFolder => Format::ImageFolder,
             FormatArg::Cvat => Format::Cvat,
             FormatArg::LabelStudio => Format::LabelStudio,
+            FormatArg::Mot => Format::Mot,
         }
     }
 }
@@ -157,7 +174,14 @@ struct LintArgs {
     #[arg(long, short, value_enum, default_value = "text")]
     output: Output,
     /// Rules to skip (repeatable or comma-separated)
-    #[arg(long, short = 'A', value_name = "RULE", value_delimiter = ',')]
+    #[arg(
+        long,
+        short = 'A',
+        value_name = "RULE",
+        value_delimiter = ',',
+        value_parser = rule_parser(),
+        hide_possible_values = true
+    )]
     allow: Vec<Rule>,
     /// Exit with status 1 on warnings too, not only on errors
     #[arg(long, short = 'D')]
@@ -260,10 +284,18 @@ struct ShowArgs {
 #[derive(Args)]
 struct RulesArgs {
     /// The rule to explain
+    #[arg(value_parser = rule_parser(), hide_possible_values = true)]
     rule: Option<Rule>,
     /// Output format
     #[arg(long, short, value_enum, default_value = "text")]
     output: StatsOutput,
+}
+
+#[derive(Args)]
+struct CompletionsArgs {
+    /// The shell to print completions for
+    #[arg(value_enum)]
+    shell: clap_complete::Shell,
 }
 
 #[derive(Args)]
@@ -315,6 +347,7 @@ struct FixArgs {
 enum TargetArg {
     Yolo,
     Coco,
+    Voc,
 }
 
 #[derive(Args)]
@@ -438,6 +471,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Show(args) => show(args),
         Command::Rules(args) => rules(args),
         Command::Init(args) => init(args),
+        Command::Completions(args) => completions(args),
         #[cfg(feature = "mcp")]
         Command::Mcp => mcp::serve().map(|()| ExitCode::SUCCESS),
     }
@@ -934,7 +968,7 @@ fn convert(args: ConvertArgs) -> Result<ExitCode> {
     let mut ds = args.dataset.load_with(true)?;
     if ds.format.is_classification() {
         bail!(
-            "convert writes detection datasets (YOLO, COCO), and this is a classification dataset"
+            "convert writes detection datasets (YOLO, COCO, Pascal VOC), and this is a classification dataset"
         );
     }
     labelint::lint::probe_sizes(&mut ds, std::io::stderr().is_terminal());
@@ -942,6 +976,7 @@ fn convert(args: ConvertArgs) -> Result<ExitCode> {
         target: match args.to {
             TargetArg::Yolo => Target::Yolo,
             TargetArg::Coco => Target::Coco,
+            TargetArg::Voc => Target::Voc,
         },
         out_dir: args.out.clone(),
         copy_images: args.copy_images,
@@ -958,10 +993,28 @@ fn convert(args: ConvertArgs) -> Result<ExitCode> {
         group_digits(r.files_written)
     )?;
     if r.polygons_reduced > 0 {
+        let why = match opts.target {
+            Target::Voc => {
+                "polygons and oriented boxes were written as their bounding boxes, because Pascal VOC holds upright boxes only"
+            }
+            _ => {
+                "polygons were written as boxes, because a YOLO pose line holds a box and keypoints only"
+            }
+        };
+        writeln!(out, "  warning: {} {why}", group_digits(r.polygons_reduced))?;
+    }
+    if r.keypoints_dropped > 0 {
         writeln!(
             out,
-            "  warning: {} polygons were written as boxes, because a YOLO pose line holds a box and keypoints only",
-            group_digits(r.polygons_reduced)
+            "  warning: the keypoints of {} objects were left out, because Pascal VOC has no place for them",
+            group_digits(r.keypoints_dropped)
+        )?;
+    }
+    if r.renamed > 0 {
+        writeln!(
+            out,
+            "  {} images were given a new name, because Pascal VOC keeps all images in one folder, under names without spaces",
+            group_digits(r.renamed)
         )?;
     }
     if r.boxes_as_polygons > 0 {
@@ -1051,13 +1104,14 @@ fn split(args: SplitArgs) -> Result<ExitCode> {
             }
         }
     }
-    let mut links = Vec::new();
+    // The frames of a video always stay together.
+    let mut links = labelint::split::sequence_links(&ds);
     if args.group == Grouping::NearDuplicates {
-        links = labelint::phash::near_duplicate_links(
+        links.extend(labelint::phash::near_duplicate_links(
             &ds,
             args.hash_distance,
             std::io::stderr().is_terminal(),
-        );
+        ));
     }
     let mut unmatched = 0;
     if let Some(pattern) = &args.group_by {
@@ -1300,6 +1354,17 @@ impl RuleInfo {
             fixable: labelint::fix::FIXABLE.contains(&rule),
         }
     }
+}
+
+fn completions(args: CompletionsArgs) -> Result<ExitCode> {
+    let mut cmd = Cli::command();
+    let name = cmd.get_name().to_string();
+    // Generate into memory first: `generate` panics on a broken pipe
+    // (`labelint completions bash | head`), writing the buffer does not.
+    let mut script = Vec::new();
+    clap_complete::generate(args.shell, &mut cmd, name, &mut script);
+    std::io::stdout().lock().write_all(&script)?;
+    Ok(ExitCode::SUCCESS)
 }
 
 fn rules(args: RulesArgs) -> Result<ExitCode> {
