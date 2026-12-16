@@ -11,7 +11,8 @@ What it does:
 1. Lints the dataset as it is (`lint --deep`), to know the issues it already
    has. Images involved in them are not used below.
 2. Copies the dataset to WORK_DIR/data and plants problems in the copy:
-   a training image copied into the same class of val, an image copied into
+   a training image copied into the same class of val (as it is, resized to
+   half, and saved again as JPEG quality 30), an image copied into
    another class of the same split, a JPEG cut off at 60%, an image moved out
    of its class folder, an empty class folder, and a .gif copy of an image.
    Every planted problem is written to WORK_DIR/truth.json.
@@ -37,6 +38,8 @@ IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tif", ".tiff"}
 # (kind, rule, what it is), in table order.
 KINDS = [
     ("leak-to-val", "split-leakage", "training image copied into the same class of val"),
+    ("leak-resized", "split-leakage", "... resized to half"),
+    ("leak-recompressed", "split-leakage", "... saved again as JPEG quality 30"),
     ("wrong-class", "conflicting-labels", "image copied into another class of the same split"),
     ("truncated-jpeg", "corrupt-image", "JPEG cut off at 60%"),
     ("outside-class", "missing-label", "image moved out of its class folder"),
@@ -104,18 +107,29 @@ def plant(data, work, per_kind, seed, avoid):
             "source": source and rel(source, copy),
         })
 
-    # 1. Training image copied into the same class of val.
-    done = 0
-    while done < per_kind:
-        split, cls, img = next(pool)
-        if split != "train":
-            continue
-        dst_dir = copy / "val" / cls
-        dst_dir.mkdir(parents=True, exist_ok=True)
-        dst = dst_dir / f"leak-{done:03d}{img.suffix.lower()}"
-        shutil.copy2(img, dst)
-        add("leak-to-val", "split-leakage", dst, source=img)
-        done += 1
+    # 1. Training image copied into the same class of val: as it is, resized,
+    # and saved again as JPEG.
+    for kind in ("leak-to-val", "leak-resized", "leak-recompressed"):
+        done = 0
+        while done < per_kind:
+            split, cls, img = next(pool)
+            if split != "train":
+                continue
+            dst_dir = copy / "val" / cls
+            dst_dir.mkdir(parents=True, exist_ok=True)
+            if kind == "leak-to-val":
+                dst = dst_dir / f"{kind}-{done:03d}{img.suffix.lower()}"
+                shutil.copy2(img, dst)
+            else:
+                dst = dst_dir / f"{kind}-{done:03d}.jpg"
+                with Image.open(img) as src:
+                    changed = src.convert("RGB")
+                if kind == "leak-resized":
+                    half = (max(1, changed.width // 2), max(1, changed.height // 2))
+                    changed = changed.resize(half, Image.LANCZOS)
+                changed.save(dst, quality=30 if kind == "leak-recompressed" else 92)
+            add(kind, "split-leakage", dst, source=img)
+            done += 1
 
     # 2. Image copied into another class of the same split.
     for i in range(per_kind):
@@ -191,6 +205,9 @@ def score(report, copy, truth, base_keys):
             continue
         key = (issue["rule"], rel(issue.get("file", ""), copy), issue.get("line"))
         if key in base_keys:
+            continue
+        # The planted empty folders are classes without images as well.
+        if issue["rule"] == "unused-class" and "empty-000" in issue["message"]:
             continue
         f = rel(issue.get("file", ""), copy)
         other = rel(issue.get("other_image", ""), copy)
