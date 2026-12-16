@@ -1353,6 +1353,58 @@ fn mot_sequence(dir: &TempDir, at: &str, frames: u32, gt: &str) {
 }
 
 #[test]
+fn mot_stats_counts_videos_tracks_and_lengths() {
+    let dir = TempDir::new("mot-stats");
+    // train/SEQ-01: track 1 (2 frames), track 2 (4 frames)
+    let mut gt1 = String::new();
+    for f in 1..=4 {
+        gt1 += &format!("{f},2,10,10,8,8,1,1,1\n");
+        if f <= 2 {
+            gt1 += &format!("{f},1,30,10,8,8,1,1,1\n");
+        }
+    }
+    mot_sequence(&dir, "MOT/train/SEQ-01", 4, &gt1);
+
+    // train/SEQ-02: track 1 (6 frames)
+    let mut gt2 = String::new();
+    for f in 1..=6 {
+        gt2 += &format!("{f},1,20,20,8,8,1,1,1\n");
+    }
+    mot_sequence(&dir, "MOT/train/SEQ-02", 6, &gt2);
+
+    // val/SEQ-03: track 1 (3 frames)
+    let mut gt3 = String::new();
+    for f in 1..=3 {
+        gt3 += &format!("{f},1,25,25,8,8,1,1,1\n");
+    }
+    mot_sequence(&dir, "MOT/val/SEQ-03", 3, &gt3);
+
+    let (code, stdout, _) = labelint(&["stats", s(&dir.path().join("MOT"))]);
+    assert_eq!(code, 0);
+    assert!(stdout.contains("Videos: 3 videos, 4 tracks"), "{stdout}");
+    assert!(
+        stdout.contains("Track length (frames): shortest 2, median 3.5, longest 6"),
+        "{stdout}"
+    );
+
+    let (code, stdout, _) = labelint(&["stats", s(&dir.path().join("MOT")), "--output", "json"]);
+    assert_eq!(code, 0);
+    let v: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(v["schema"], 1);
+    assert_eq!(v["videos"]["videos"], 3);
+    assert_eq!(v["videos"]["tracks"], 4);
+    assert_eq!(v["videos"]["splits"][0]["name"], "train");
+    assert_eq!(v["videos"]["splits"][0]["videos"], 2);
+    assert_eq!(v["videos"]["splits"][0]["tracks"], 3);
+    assert_eq!(v["videos"]["splits"][1]["name"], "val");
+    assert_eq!(v["videos"]["splits"][1]["videos"], 1);
+    assert_eq!(v["videos"]["splits"][1]["tracks"], 1);
+    assert_eq!(v["videos"]["track_length"]["min"], 2);
+    assert_eq!(v["videos"]["track_length"]["median"], 3.5);
+    assert_eq!(v["videos"]["track_length"]["max"], 6);
+}
+
+#[test]
 fn mot_tracks_are_checked() {
     let dir = TempDir::new("mot");
     let mut gt = String::new();
@@ -1377,6 +1429,11 @@ fn mot_tracks_are_checked() {
     assert_eq!(code, 0);
     assert!(
         stdout.contains("mot dataset: 12 images, 37 boxes"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("Videos: 1 video, 3 tracks"), "{stdout}");
+    assert!(
+        stdout.contains("Track length (frames): shortest 12, median 12, longest 12"),
         "{stdout}"
     );
 
@@ -1884,6 +1941,7 @@ fn stats_and_rules_commands() {
     let (code, stdout, _) = labelint(&["stats", s(dir.path()), "--output", "json"]);
     assert_eq!(code, 0);
     let v: Value = serde_json::from_str(&stdout).unwrap();
+    assert!(v.get("videos").is_none());
     assert_eq!(v["images"], 4);
     assert_eq!(v["annotations"], 8);
     assert_eq!(v["classes"][1]["name"], "dog");
@@ -3321,6 +3379,63 @@ fn class_folders_are_a_classification_dataset() {
     assert_ne!(code, 0);
     assert!(stderr.contains("classification dataset"), "{stderr}");
     assert!(!out.exists());
+}
+
+#[test]
+fn dataset_one_folder_down_is_named() {
+    let dir = TempDir::new("wrapped");
+    dir.write("coco8-pose/data.yaml", DATA_YAML);
+    dir.png("coco8-pose/images/train/img0.png", 64, 48, 1);
+    dir.write("coco8-pose/labels/train/img0.txt", "0 0.25 0.25 0.2 0.2\n");
+    let (code, _, stderr) = labelint(&["lint", s(dir.path())]);
+    assert_ne!(code, 0);
+    assert!(
+        stderr.contains("it looks like the dataset is in"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains(&format!(
+            "is in `{}/coco8-pose`",
+            s(dir.path()).replace('\\', "/")
+        )),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn dataset_one_folder_down_names_up_to_three() {
+    let dir = TempDir::new("wrapped-many");
+    for name in ["a", "b", "c", "d"] {
+        dir.write(&format!("{name}/data.yaml"), DATA_YAML);
+        dir.png(&format!("{name}/images/train/img0.png"), 64, 48, 1);
+        dir.write(
+            &format!("{name}/labels/train/img0.txt"),
+            "0 0.25 0.25 0.2 0.2\n",
+        );
+    }
+    let (code, _, stderr) = labelint(&["lint", s(dir.path())]);
+    assert_ne!(code, 0);
+    assert!(
+        stderr.contains("it looks like the dataset is in one of"),
+        "{stderr}"
+    );
+    for name in ["/a`", "/b`", "/c`"] {
+        assert!(stderr.contains(name), "{stderr}");
+    }
+    assert!(!stderr.contains("/d`"), "{stderr}");
+}
+
+#[test]
+fn no_dataset_below_means_no_hint() {
+    let dir = TempDir::new("plain");
+    dir.write("notes.md", "nothing here\n");
+    let (code, _, stderr) = labelint(&["lint", s(dir.path())]);
+    assert_ne!(code, 0);
+    assert!(
+        stderr.contains("cannot detect the dataset format"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("it looks like"), "{stderr}");
 }
 
 #[test]

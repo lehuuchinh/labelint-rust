@@ -1,6 +1,6 @@
-# Python packaging: `pip install labelint` installs the same single binary as
-# `cargo install labelint`. maturin builds one wheel per platform; there is no
-# Python code. The version comes from Cargo.toml.
+# Python packaging: `pip install labelint` installs the `labelint` binary
+# together with a thin Python wrapper (`import labelint`, `python -m labelint`).
+# maturin builds one wheel per platform; the version comes from Cargo.toml.
 [build-system]
 requires = ["maturin>=1.9,<2"]
 build-backend = "maturin"
@@ -33,4 +33,6 @@ Issues = "https://github.com/lehuuchinh/labelint-rust/issues"
 
 [tool.maturin]
 bindings = "bin"
+python-source = "python"
+module-name = "labelint"
 strip = true
