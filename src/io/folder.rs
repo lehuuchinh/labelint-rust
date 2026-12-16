@@ -14,6 +14,7 @@ use super::LoadOptions;
 use crate::error::{Error, Result};
 use crate::fsutil::walk_files;
 use crate::model::{Class, Dataset, Format, Item, display_path, is_image};
+use crate::rules::{Issue, Rule};
 
 /// Folder names read as splits, in the order splits are listed.
 pub(crate) const SPLIT_NAMES: [&str; 5] = ["train", "val", "valid", "validation", "test"];
@@ -32,6 +33,35 @@ const MARKER_DIRS: [&str; 3] = ["labels", "annotations", "jpegimages"];
 /// Entries read per folder when looking for markers, to stay fast on large
 /// class folders.
 const MARKER_SCAN: usize = 500;
+
+/// Extensions torchvision's `ImageFolder` loads (case-insensitive).
+const TORCHVISION_EXTENSIONS: [&str; 9] = [
+    "jpg", "jpeg", "png", "ppm", "bmp", "pgm", "tif", "tiff", "webp",
+];
+
+/// Picture extensions that torchvision skips and `is_image` does not list.
+const EXTRA_PICTURE_EXTENSIONS: [&str; 4] = ["gif", "avif", "heif", "jfif"];
+
+/// Whether torchvision's `ImageFolder` loads `path`.
+fn torchvision_loads(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| TORCHVISION_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
+}
+
+/// Returns the lowercase extension if `path` is a picture file that
+/// torchvision's `ImageFolder` skips.
+fn ignored_picture_ext(path: &Path) -> Option<String> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    if TORCHVISION_EXTENSIONS.contains(&ext.as_str()) {
+        return None;
+    }
+    if is_image(path) || EXTRA_PICTURE_EXTENSIONS.contains(&ext.as_str()) {
+        Some(ext)
+    } else {
+        None
+    }
+}
 
 pub(crate) fn load(root: &Path, opts: &LoadOptions) -> Result<Dataset> {
     if opts.classes_file.is_some() {
@@ -64,6 +94,23 @@ pub(crate) fn load(root: &Path, opts: &LoadOptions) -> Result<Dataset> {
     ds.classes_known = true;
     let id_of = |name: &str| names.iter().position(|n| n == name).map(|i| i as i64);
 
+    // Hidden folders are classes for torchvision's ImageFolder, even though
+    // labelint skips them: warn about each one.
+    for (_, dir) in &splits {
+        for hidden in hidden_subdirs(dir) {
+            ds.issues.push(
+                Issue::new(
+                    Rule::HiddenClassFolder,
+                    format!(
+                        "hidden folder `{}` is a class for torchvision's ImageFolder; delete it or move it out",
+                        dir_name(&hidden)
+                    ),
+                )
+                .file(display_path(&hidden)),
+            );
+        }
+    }
+
     for (split, dir) in &splits {
         for path in direct_files(dir).filter(|p| is_image(p)) {
             // `ImageFolder` reads only files inside a class folder.
@@ -78,7 +125,43 @@ pub(crate) fn load(root: &Path, opts: &LoadOptions) -> Result<Dataset> {
         }
         for class_dir in subdirs(dir) {
             let id = id_of(&dir_name(&class_dir));
-            for path in walk_files(&class_dir).into_iter().filter(|p| is_image(p)) {
+            let files = walk_files(&class_dir);
+            for path in &files {
+                if let Some(ext) = ignored_picture_ext(path) {
+                    ds.issues.push(
+                        Issue::new(
+                            Rule::IgnoredImageFile,
+                            format!(
+                                "torchvision's ImageFolder skips `.{ext}` files; convert it to JPEG or PNG"
+                            ),
+                        )
+                        .file(display_path(path)),
+                    );
+                }
+            }
+            // torchvision refuses a split with a class folder it finds no
+            // file to load in, even when the folder holds pictures it skips.
+            let loadable = files.iter().any(|p| torchvision_loads(p));
+            let images: Vec<PathBuf> = files.into_iter().filter(|p| is_image(p)).collect();
+            if !loadable {
+                let rel = class_dir.strip_prefix(root).unwrap_or(&class_dir);
+                let what = if images.is_empty() {
+                    "has no images"
+                } else {
+                    "has only images that torchvision's ImageFolder skips"
+                };
+                ds.issues.push(
+                    Issue::new(
+                        Rule::EmptyClassFolder,
+                        format!(
+                            "class folder `{}` {what}; torchvision's ImageFolder refuses to load this split",
+                            display_path(rel)
+                        ),
+                    )
+                    .file(display_path(&class_dir)),
+                );
+            }
+            for path in images {
                 let rel = path.strip_prefix(dir).unwrap_or(&path);
                 ds.items.push(Item {
                     split: split.clone(),
@@ -181,6 +264,17 @@ fn split_dirs(root: &Path) -> Vec<(String, PathBuf)> {
 fn subdirs(dir: &Path) -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = entries(dir)
         .filter(|p| p.is_dir() && !dir_name(p).starts_with('.'))
+        .collect();
+    out.sort();
+    out
+}
+
+/// Hidden subfolders of `dir`, sorted: `.ipynb_checkpoints` and friends.
+/// They are not class folders for labelint, but torchvision's `ImageFolder`
+/// reads them as classes.
+fn hidden_subdirs(dir: &Path) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = entries(dir)
+        .filter(|p| p.is_dir() && dir_name(p).starts_with('.'))
         .collect();
     out.sort();
     out
@@ -363,5 +457,153 @@ mod tests {
         t.touch("train/cat/readme.md");
         t.touch("train/a.jpg");
         assert!(load(&t.0, &LoadOptions::default()).is_err());
+    }
+
+    #[test]
+    fn hidden_folders_are_reported() {
+        let t = Tmp::new("hidden");
+        t.touch("train/cat/a.jpg");
+        t.touch("train/dog/b.jpg");
+        t.touch("train/.ipynb_checkpoints/x.jpg");
+        t.touch("train/.git/HEAD");
+        let ds = load(&t.0, &LoadOptions::default()).unwrap();
+        let found: Vec<&str> = ds
+            .issues
+            .iter()
+            .filter(|i| i.rule == Rule::HiddenClassFolder)
+            .map(|i| i.message.as_str())
+            .collect();
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert!(found[0].contains("`.git`"), "{found:?}");
+        assert!(found[1].contains("`.ipynb_checkpoints`"), "{found:?}");
+        assert!(
+            found[1].contains("is a class for torchvision's ImageFolder"),
+            "{found:?}"
+        );
+
+        // Without splits, a hidden folder in the root is reported too.
+        let t = Tmp::new("hidden-flat");
+        t.touch("cat/a.jpg");
+        t.touch("dog/b.jpg");
+        t.touch(".ipynb_checkpoints/x.jpg");
+        let ds = load(&t.0, &LoadOptions::default()).unwrap();
+        assert_eq!(ds.issues.len(), 1);
+        assert!(ds.issues[0].message.contains("`.ipynb_checkpoints`"));
+    }
+
+    #[test]
+    fn empty_class_folders_are_reported() {
+        let t = Tmp::new("empty-class");
+        t.touch("train/cat/a.jpg");
+        // A folder whose files are all non-images counts as empty, even
+        // though the class is full in the other split.
+        t.touch("train/dog/notes.txt");
+        t.touch("val/cat/b.jpg");
+        t.touch("val/dog/c.jpg");
+        let ds = load(&t.0, &LoadOptions::default()).unwrap();
+        let found: Vec<&str> = ds
+            .issues
+            .iter()
+            .filter(|i| i.rule == Rule::EmptyClassFolder)
+            .map(|i| i.message.as_str())
+            .collect();
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(
+            found[0].contains("class folder `train/dog` has no images"),
+            "{found:?}"
+        );
+        assert!(found[0].contains("refuses to load this split"), "{found:?}");
+
+        // Without splits, the folder name stands on its own.
+        let t = Tmp::new("empty-class-flat");
+        t.touch("cat/a.jpg");
+        t.touch("dog/readme.md");
+        let ds = load(&t.0, &LoadOptions::default()).unwrap();
+        assert_eq!(ds.issues.len(), 1);
+        assert!(
+            ds.issues[0]
+                .message
+                .contains("class folder `dog` has no images")
+        );
+    }
+
+    #[test]
+    fn a_class_folder_of_skipped_pictures_is_empty() {
+        let t = Tmp::new("skipped-only");
+        t.touch("train/cat/a.jpg");
+        t.touch("train/dog/IMG_0001.HEIC");
+        t.touch("train/dog/anim.gif");
+        t.touch("train/bird/b.JPEG");
+        t.touch("train/bird/c.heic");
+        t.touch("val/cat/v.jpg");
+
+        let ds = load(&t.0, &LoadOptions::default()).unwrap();
+        let empty: Vec<&str> = ds
+            .issues
+            .iter()
+            .filter(|i| i.rule == Rule::EmptyClassFolder)
+            .map(|i| i.message.as_str())
+            .collect();
+        assert_eq!(
+            empty,
+            [
+                "class folder `train/dog` has only images that torchvision's ImageFolder skips; torchvision's ImageFolder refuses to load this split"
+            ]
+        );
+        // The skipped pictures are still read, and each is warned about.
+        assert!(ds.items.iter().any(|i| i.rel_name == "dog/IMG_0001.HEIC"));
+        let ignored = ds
+            .issues
+            .iter()
+            .filter(|i| i.rule == Rule::IgnoredImageFile)
+            .count();
+        assert_eq!(ignored, 3);
+    }
+
+    #[test]
+    fn ignored_image_files_are_warned() {
+        let t = Tmp::new("ignored-img");
+        t.touch("train/cat/a.jpg");
+        t.touch("train/cat/b.PNG");
+        t.touch("train/cat/c.ppm");
+        t.touch("train/cat/d.pgm");
+        t.touch("train/cat/notes.txt");
+        t.touch("train/cat/photo.HEIC");
+        t.touch("train/cat/anim.gif");
+        t.touch("train/cat/modern.avif");
+        t.touch("train/cat/apple.heif");
+        t.touch("train/cat/web.jfif");
+        t.touch("val/cat/v.jpg");
+
+        let ds = load(&t.0, &LoadOptions::default()).unwrap();
+        let found: Vec<(&str, &str)> = ds
+            .issues
+            .iter()
+            .filter(|i| i.rule == Rule::IgnoredImageFile)
+            .map(|i| (i.file.as_deref().unwrap(), i.message.as_str()))
+            .collect();
+        assert_eq!(found.len(), 5, "{found:?}");
+        assert!(found.iter().any(|(f, m)| f.ends_with("photo.HEIC")
+            && m.contains("skips `.heic` files; convert it to JPEG or PNG")));
+        assert!(
+            found
+                .iter()
+                .any(|(f, m)| f.ends_with("anim.gif") && m.contains("`.gif`"))
+        );
+        assert!(
+            found
+                .iter()
+                .any(|(f, m)| f.ends_with("modern.avif") && m.contains("`.avif`"))
+        );
+        assert!(
+            found
+                .iter()
+                .any(|(f, m)| f.ends_with("apple.heif") && m.contains("`.heif`"))
+        );
+        assert!(
+            found
+                .iter()
+                .any(|(f, m)| f.ends_with("web.jfif") && m.contains("`.jfif`"))
+        );
     }
 }

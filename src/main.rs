@@ -5,7 +5,8 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
-use clap::{Args, Parser, Subcommand, ValueEnum};
+use clap::builder::{MapValueParser, PossibleValuesParser, TypedValueParser};
+use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 
 use labelint::baseline::Baseline;
 use labelint::config::Config;
@@ -16,7 +17,8 @@ use labelint::{Dataset, Format, LintOptions, LoadOptions, Rule};
 #[cfg(feature = "mcp")]
 mod mcp;
 
-/// A fast linter for computer-vision datasets (YOLO, COCO, Pascal VOC).
+/// A fast linter for computer-vision datasets (YOLO, COCO, Pascal VOC, CVAT,
+/// Label Studio).
 #[derive(Parser)]
 #[command(name = "labelint", version, about, max_term_width = 100)]
 struct Cli {
@@ -44,13 +46,24 @@ impl ColorArg {
     }
 }
 
+/// Parses a rule name, telling clap the possible values so shell
+/// completions can offer them (`hide_possible_values` keeps the 41 names
+/// out of `--help`).
+fn rule_parser() -> MapValueParser<PossibleValuesParser, fn(String) -> Rule> {
+    fn parse_rule(name: String) -> Rule {
+        name.parse().expect("possible values are rule names")
+    }
+    PossibleValuesParser::new(Rule::ALL.iter().map(|rule| rule.code()))
+        .map(parse_rule as fn(String) -> Rule)
+}
+
 #[derive(Subcommand)]
 enum Command {
     /// Check a dataset for broken labels, missing files and train/val leakage
-    Lint(LintArgs),
+    Lint(Box<LintArgs>),
     /// Print dataset statistics
     Stats(StatsArgs),
-    /// Convert a dataset to YOLO or COCO
+    /// Convert a dataset to YOLO, COCO or Pascal VOC
     Convert(ConvertArgs),
     /// Write a stratified train/val/test split as Ultralytics image lists
     Split(SplitArgs),
@@ -62,6 +75,10 @@ enum Command {
     Show(ShowArgs),
     /// List every lint rule, or explain one and how to fix it
     Rules(RulesArgs),
+    /// Write a starter labelint.toml with every setting commented out
+    Init(InitArgs),
+    /// Print a shell completion script (bash, zsh, fish or PowerShell)
+    Completions(CompletionsArgs),
     /// Serve labelint's commands to coding agents over the Model Context
     /// Protocol, on standard input and output
     #[cfg(feature = "mcp")]
@@ -70,16 +87,17 @@ enum Command {
 
 #[derive(Args)]
 struct DatasetArgs {
-    /// Dataset directory, YOLO data.yaml, or COCO .json file (a directory of
-    /// class folders is read as a classification dataset)
+    /// Dataset directory, YOLO data.yaml, COCO or Label Studio .json, or CVAT
+    /// .xml (a directory of class folders is read as a classification dataset)
     path: PathBuf,
     /// Input format (detected when omitted)
     #[arg(long, value_enum)]
     format: Option<FormatArg>,
-    /// Image directory for COCO files (searched for when omitted)
+    /// Image directory for COCO, CVAT and Label Studio files (searched for when
+    /// omitted)
     #[arg(long, value_name = "DIR")]
     images: Option<PathBuf>,
-    /// Class names, one per line (YOLO without data.yaml, VOC)
+    /// Class names, one per line (YOLO without data.yaml, VOC, Label Studio)
     #[arg(long, value_name = "FILE")]
     classes: Option<PathBuf>,
 }
@@ -110,6 +128,13 @@ enum FormatArg {
     /// One folder per class (classification)
     #[value(name = "imagefolder")]
     ImageFolder,
+    /// CVAT for images or video 1.1 (annotations.xml)
+    Cvat,
+    /// Label Studio JSON or JSON-MIN export
+    #[value(name = "labelstudio")]
+    LabelStudio,
+    /// MOT Challenge tracking ground truth (gt/gt.txt per video)
+    Mot,
 }
 
 impl From<FormatArg> for Format {
@@ -119,6 +144,9 @@ impl From<FormatArg> for Format {
             FormatArg::Coco => Format::Coco,
             FormatArg::Voc => Format::Voc,
             FormatArg::ImageFolder => Format::ImageFolder,
+            FormatArg::Cvat => Format::Cvat,
+            FormatArg::LabelStudio => Format::LabelStudio,
+            FormatArg::Mot => Format::Mot,
         }
     }
 }
@@ -129,6 +157,8 @@ enum Output {
     Json,
     /// GitHub Actions annotations
     Github,
+    /// Markdown for a pull-request comment
+    Markdown,
     /// A self-contained HTML page with thumbnails, for review in a browser
     Html,
 }
@@ -144,13 +174,20 @@ struct LintArgs {
     #[arg(long, short, value_enum, default_value = "text")]
     output: Output,
     /// Rules to skip (repeatable or comma-separated)
-    #[arg(long, short = 'A', value_name = "RULE", value_delimiter = ',')]
+    #[arg(
+        long,
+        short = 'A',
+        value_name = "RULE",
+        value_delimiter = ',',
+        value_parser = rule_parser(),
+        hide_possible_values = true
+    )]
     allow: Vec<Rule>,
     /// Exit with status 1 on warnings too, not only on errors
     #[arg(long, short = 'D')]
     deny_warnings: bool,
-    /// Text output: show at most N issues per rule. HTML output: embed images
-    /// for at most N issues per rule (0 = all) [default: 20]
+    /// Text and Markdown output: show at most N issues per rule. HTML output:
+    /// embed images for at most N issues per rule (0 = all) [default: 20]
     #[arg(long, value_name = "N")]
     max_per_rule: Option<usize>,
     /// Do not read image headers (faster; disables pixel-based checks for YOLO)
@@ -173,12 +210,23 @@ struct LintArgs {
     #[arg(long, value_name = "BITS")]
     hash_distance: Option<u32>,
     /// Compare the labels with a model's predictions: a directory of YOLO .txt
-    /// files (`save_txt` + `save_conf`) or a COCO results .json file
+    /// files (`save_txt` + `save_conf`) or a COCO results .json file; for class
+    /// folders, a .csv file with the probability of each class, or the .txt
+    /// files of `yolo classify predict save_txt=True`
     #[arg(long, value_name = "PATH")]
     predictions: Option<PathBuf>,
     /// Ignore predictions below this confidence (--predictions) [default: 0.5]
     #[arg(long, value_name = "CONF")]
     pred_conf: Option<f64>,
+    /// Look at every labelled object with DINOv2, a vision model, and report
+    /// those that look like another class. Runs on the CPU: expect minutes for
+    /// ten thousand objects
+    #[arg(long)]
+    embed: bool,
+    /// The weights for --embed: the model.safetensors of
+    /// facebook/dinov2-small [default: the copy in the Hugging Face cache]
+    #[arg(long, value_name = "FILE", requires = "embed")]
+    embed_model: Option<PathBuf>,
     /// Write the report to FILE instead of standard output
     #[arg(long, value_name = "FILE")]
     output_file: Option<PathBuf>,
@@ -221,7 +269,11 @@ struct ShowArgs {
     /// Show only the area around the highlighted object, enlarged
     #[arg(long, requires = "annotation")]
     crop: bool,
-    /// Longest side of the picture, in pixels
+    /// Draw this second image to the right of the first, at the same height,
+    /// to compare them (the `other_image` of a duplicate or leak)
+    #[arg(long, value_name = "IMAGE")]
+    other: Option<String>,
+    /// Longest side of the picture, or of each image with --other, in pixels
     #[arg(long, value_name = "PX", default_value_t = 1024)]
     max_size: u32,
     /// Where to write the picture (.jpg or .png)
@@ -232,7 +284,25 @@ struct ShowArgs {
 #[derive(Args)]
 struct RulesArgs {
     /// The rule to explain
+    #[arg(value_parser = rule_parser(), hide_possible_values = true)]
     rule: Option<Rule>,
+    /// Output format
+    #[arg(long, short, value_enum, default_value = "text")]
+    output: StatsOutput,
+}
+
+#[derive(Args)]
+struct CompletionsArgs {
+    /// The shell to print completions for
+    #[arg(value_enum)]
+    shell: clap_complete::Shell,
+}
+
+#[derive(Args)]
+struct InitArgs {
+    /// Directory to write labelint.toml into [default: current directory]
+    #[arg(default_value = ".")]
+    dir: PathBuf,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -277,6 +347,7 @@ struct FixArgs {
 enum TargetArg {
     Yolo,
     Coco,
+    Voc,
 }
 
 #[derive(Args)]
@@ -307,7 +378,9 @@ struct SplitArgs {
     /// Random seed
     #[arg(long, default_value_t = 0)]
     seed: u64,
-    /// Where to write the lists (default: the dataset directory)
+    /// Where to write the lists (default: the dataset directory). Required for
+    /// class folders: a new directory that gets a copy of every image, in
+    /// `<split>/<class>/`
     #[arg(long, value_name = "DIR")]
     out: Option<PathBuf>,
     /// Overwrite existing list files
@@ -386,7 +459,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
     match cli.command {
         Command::Lint(args) => {
             let p = palette(args.output_file.is_some());
-            lint(args, &p)
+            lint(&args, &p)
         }
         Command::Stats(args) => {
             let p = palette(args.output_file.is_some());
@@ -397,6 +470,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Fix(args) => fix(args, &palette(false)),
         Command::Show(args) => show(args),
         Command::Rules(args) => rules(args),
+        Command::Init(args) => init(args),
+        Command::Completions(args) => completions(args),
         #[cfg(feature = "mcp")]
         Command::Mcp => mcp::serve().map(|()| ExitCode::SUCCESS),
     }
@@ -414,7 +489,7 @@ fn settings(dataset: &Path, config: Option<&Path>, no_config: bool) -> Result<Op
     })
 }
 
-fn lint(args: LintArgs, p: &Palette) -> Result<ExitCode> {
+fn lint(args: &LintArgs, p: &Palette) -> Result<ExitCode> {
     let config = settings(&args.dataset.path, args.config.as_deref(), args.no_config)?;
     let c = config
         .as_ref()
@@ -443,6 +518,7 @@ fn lint(args: LintArgs, p: &Palette) -> Result<ExitCode> {
             .hash_distance
             .or(c.hash_distance)
             .unwrap_or(defaults.hash_distance),
+        progress: std::io::stderr().is_terminal(),
     };
     // A baseline named in the settings is relative to the settings file.
     let baseline_path = args.baseline.clone().or_else(|| {
@@ -463,6 +539,10 @@ fn lint(args: LintArgs, p: &Palette) -> Result<ExitCode> {
         bail!("the HTML report is a file: add `--output-file report.html`");
     }
     let start = Instant::now();
+    let embed_model = args
+        .embed
+        .then(|| labelint::suspect::find_model(args.embed_model.as_deref()))
+        .transpose()?;
     let mut ds = args.dataset.load()?;
     let mut allowed: HashSet<Rule> = args.allow.iter().copied().collect();
     if let Some(cfg) = &config {
@@ -470,15 +550,21 @@ fn lint(args: LintArgs, p: &Palette) -> Result<ExitCode> {
     }
     let mut issues = labelint::lint(&mut ds, &opts);
     if let Some(path) = &args.predictions {
+        let context = || format!("cannot load predictions `{}`", path.display());
         if ds.format.is_classification() {
-            bail!("--predictions takes detections, and this is a classification dataset");
+            let scores = labelint::classify::load(path, &ds).with_context(context)?;
+            issues.extend(scores.issues.iter().cloned());
+            issues.extend(labelint::classify::check(&ds, &scores, pred_conf));
+        } else {
+            let preds = labelint::predict::load(path, &ds).with_context(context)?;
+            issues.extend(preds.issues.iter().cloned());
+            issues.extend(labelint::predict::check(&ds, &preds, pred_conf));
         }
-        let preds = labelint::predict::load(path, &ds)
-            .with_context(|| format!("cannot load predictions `{}`", path.display()))?;
-        issues.extend(preds.issues.iter().cloned());
-        issues.extend(labelint::predict::check(&ds, &preds, pred_conf));
-        labelint::lint::sort_issues(&mut issues);
     }
+    if let Some(model) = &embed_model {
+        issues.extend(labelint::suspect::check(&ds, model, opts.progress)?);
+    }
+    labelint::lint::sort_issues(&mut issues);
     issues.retain(|i| !allowed.contains(&i.rule));
     if let Some(cfg) = &config {
         cfg.apply(&mut issues);
@@ -551,6 +637,7 @@ fn lint(args: LintArgs, p: &Palette) -> Result<ExitCode> {
         }
         Output::Json => report::write_json(&mut out, &ds, &issues, &summary)?,
         Output::Github => report::write_github(&mut out, &issues, &summary)?,
+        Output::Markdown => report::write_markdown(&mut out, &issues, &summary, max_per_rule)?,
         Output::Html => {
             let html = labelint::html::HtmlOptions { max_per_rule, deep };
             labelint::html::write_html(&mut out, &ds, &issues, &summary, html)?;
@@ -580,6 +667,7 @@ fn fix(args: FixArgs, p: &Palette) -> Result<ExitCode> {
             .bounds_tolerance
             .or(c.bounds_tolerance)
             .unwrap_or(defaults.bounds_tolerance_px),
+        progress: std::io::stderr().is_terminal(),
         ..defaults
     };
     if args.diff && matches!(args.output, StatsOutput::Json) {
@@ -644,7 +732,7 @@ fn shown(path: &Path) -> String {
 
 fn stats(args: StatsArgs, p: &Palette) -> Result<ExitCode> {
     let mut ds = args.dataset.load()?;
-    labelint::lint::probe_sizes(&mut ds);
+    labelint::lint::probe_sizes(&mut ds, std::io::stderr().is_terminal());
     let s = labelint::stats::compute(&ds);
     let mut out = open_output(args.output_file.as_deref())?;
     if args.output == StatsOutput::Json {
@@ -739,6 +827,7 @@ fn stats(args: StatsArgs, p: &Palette) -> Result<ExitCode> {
             share
         )?;
     }
+    write_class_balance(&mut out, &s)?;
     let b = &s.boxes_per_image;
     writeln!(
         out,
@@ -830,6 +919,7 @@ fn write_class_stats(out: &mut dyn Write, s: &labelint::stats::Stats, p: &Palett
         }
         writeln!(out)?;
     }
+    write_class_balance(out, s)?;
     if !s.image_sizes.is_empty() {
         let sizes: Vec<String> = s
             .image_sizes
@@ -846,18 +936,47 @@ fn write_class_stats(out: &mut dyn Write, s: &labelint::stats::Stats, p: &Palett
     Ok(())
 }
 
+fn format_ratio(ratio: f64) -> String {
+    if ratio >= 10.0 {
+        return format!("{ratio:.0}x");
+    }
+    let s = format!("{ratio:.2}");
+    let trimmed = s.trim_end_matches('0').trim_end_matches('.');
+    format!("{trimmed}x")
+}
+
+fn write_class_balance(out: &mut dyn Write, s: &labelint::stats::Stats) -> Result<()> {
+    let Some(b) = &s.class_balance else {
+        return Ok(());
+    };
+    let ratio = format_ratio(b.ratio);
+    let noun = |n: usize| if n == 1 { "image" } else { "images" };
+    writeln!(
+        out,
+        "\nclass balance: largest `{}` {} {}, smallest `{}` {} {} ({ratio})",
+        b.largest.name,
+        group_digits(b.largest.images),
+        noun(b.largest.images),
+        b.smallest.name,
+        group_digits(b.smallest.images),
+        noun(b.smallest.images),
+    )?;
+    Ok(())
+}
+
 fn convert(args: ConvertArgs) -> Result<ExitCode> {
     let mut ds = args.dataset.load_with(true)?;
     if ds.format.is_classification() {
         bail!(
-            "convert writes detection datasets (YOLO, COCO), and this is a classification dataset"
+            "convert writes detection datasets (YOLO, COCO, Pascal VOC), and this is a classification dataset"
         );
     }
-    labelint::lint::probe_sizes(&mut ds);
+    labelint::lint::probe_sizes(&mut ds, std::io::stderr().is_terminal());
     let opts = ConvertOptions {
         target: match args.to {
             TargetArg::Yolo => Target::Yolo,
             TargetArg::Coco => Target::Coco,
+            TargetArg::Voc => Target::Voc,
         },
         out_dir: args.out.clone(),
         copy_images: args.copy_images,
@@ -874,10 +993,28 @@ fn convert(args: ConvertArgs) -> Result<ExitCode> {
         group_digits(r.files_written)
     )?;
     if r.polygons_reduced > 0 {
+        let why = match opts.target {
+            Target::Voc => {
+                "polygons and oriented boxes were written as their bounding boxes, because Pascal VOC holds upright boxes only"
+            }
+            _ => {
+                "polygons were written as boxes, because a YOLO pose line holds a box and keypoints only"
+            }
+        };
+        writeln!(out, "  warning: {} {why}", group_digits(r.polygons_reduced))?;
+    }
+    if r.keypoints_dropped > 0 {
         writeln!(
             out,
-            "  warning: {} polygons were written as boxes, because a YOLO pose line holds a box and keypoints only",
-            group_digits(r.polygons_reduced)
+            "  warning: the keypoints of {} objects were left out, because Pascal VOC has no place for them",
+            group_digits(r.keypoints_dropped)
+        )?;
+    }
+    if r.renamed > 0 {
+        writeln!(
+            out,
+            "  {} images were given a new name, because Pascal VOC keeps all images in one folder, under names without spaces",
+            group_digits(r.renamed)
         )?;
     }
     if r.boxes_as_polygons > 0 {
@@ -936,15 +1073,45 @@ fn split(args: SplitArgs) -> Result<ExitCode> {
     if args.hash_distance > 64 {
         bail!("--hash-distance must be between 0 and 64");
     }
-    let ds = args.dataset.load()?;
-    if ds.format.is_classification() {
-        bail!(
-            "split writes Ultralytics image lists, which the classify task does not read: it takes one folder per split"
-        );
+    let mut ds = args.dataset.load()?;
+    // Class folders are copied, as neither torchvision nor the classify task
+    // of Ultralytics reads image lists. Check the target before hashing.
+    let class_folders = ds.format.is_classification();
+    if class_folders {
+        let Some(dir) = &args.out else {
+            bail!(
+                "split copies a dataset of class folders into a new one; say where with --out DIR"
+            );
+        };
+        labelint::split::check_class_folders(&ds, dir)?;
+        let all = ds.items.len();
+        ds.items.retain(|item| !item.labels.is_empty());
+        // Pictures such as `.gif`, which neither labelint nor torchvision reads.
+        let unread = |i: &&labelint::Issue| {
+            let file = i.file.as_deref().unwrap_or_default();
+            i.rule == Rule::IgnoredImageFile && !labelint::model::is_image(Path::new(file))
+        };
+        for (n, why) in [
+            (all - ds.items.len(), "outside the class folders"),
+            (
+                ds.issues.iter().filter(unread).count(),
+                "of a type torchvision does not load",
+            ),
+        ] {
+            if n > 0 {
+                let s = if n == 1 { "" } else { "s" };
+                eprintln!("note: leaving out {} image{s} {why}", group_digits(n));
+            }
+        }
     }
-    let mut links = Vec::new();
+    // The frames of a video always stay together.
+    let mut links = labelint::split::sequence_links(&ds);
     if args.group == Grouping::NearDuplicates {
-        links = labelint::phash::near_duplicate_links(&ds, args.hash_distance);
+        links.extend(labelint::phash::near_duplicate_links(
+            &ds,
+            args.hash_distance,
+            std::io::stderr().is_terminal(),
+        ));
     }
     let mut unmatched = 0;
     if let Some(pattern) = &args.group_by {
@@ -972,7 +1139,11 @@ fn split(args: SplitArgs) -> Result<ExitCode> {
         Some(dir) => dir.clone(),
         None => ds.root.clone(),
     };
-    let files = labelint::split::write_lists(&ds, &plan, &out_dir, args.force)?;
+    let files = if class_folders {
+        labelint::split::write_class_folders(&ds, &plan, &out_dir, std::io::stderr().is_terminal())?
+    } else {
+        labelint::split::write_lists(&ds, &plan, &out_dir, args.force)?
+    };
 
     let mut out = std::io::stdout().lock();
     if args.group == Grouping::NearDuplicates || args.group_by.is_some() {
@@ -1007,18 +1178,18 @@ fn split(args: SplitArgs) -> Result<ExitCode> {
         }
     }
     for ((name, items), file) in plan.iter().zip(&files) {
-        let boxes: usize = items.iter().map(|&i| ds.items[i].annotations.len()).sum();
-        let mut classes: Vec<i64> = items
+        let classes: HashSet<i64> = items
             .iter()
-            .flat_map(|&i| ds.items[i].annotations.iter().map(|a| a.class_id))
+            .flat_map(|&i| labelint::split::classes_of(&ds.items[i]))
             .collect();
-        classes.sort_unstable();
-        classes.dedup();
+        write!(out, "{name:<8} {:>9} images ", group_digits(items.len()))?;
+        if !class_folders {
+            let boxes: usize = items.iter().map(|&i| ds.items[i].annotations.len()).sum();
+            write!(out, "{:>10} boxes ", group_digits(boxes))?;
+        }
         writeln!(
             out,
-            "{name:<8} {:>9} images {:>10} boxes {:>5} classes  -> {}",
-            group_digits(items.len()),
-            group_digits(boxes),
+            "{:>5} classes  -> {}",
             classes.len(),
             labelint::model::display_path(file)
         )?;
@@ -1047,6 +1218,24 @@ fn split(args: SplitArgs) -> Result<ExitCode> {
             )?;
         }
     }
+    if class_folders {
+        write_missing_classes(&mut out, &ds, &plan)?;
+        let dir = std::path::absolute(&out_dir)?;
+        let dir = dir.to_string_lossy().replace('\\', "/");
+        writeln!(
+            out,
+            "\nThe images were copied; the old dataset is unchanged. Train on `{dir}`"
+        )?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    if ds.format != Format::Yolo {
+        writeln!(
+            out,
+            "\nUltralytics reads YOLO labels, and this is a {} dataset: run `labelint convert --to yolo --copy-images` first, and split the result.",
+            ds.format
+        )?;
+        return Ok(ExitCode::SUCCESS);
+    }
     writeln!(out, "\nAdd to your data.yaml:")?;
     for (name, _) in &plan {
         let file = std::path::absolute(out_dir.join(format!("{name}.txt")))?;
@@ -1057,6 +1246,43 @@ fn split(args: SplitArgs) -> Result<ExitCode> {
         )?;
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// Names the classes that a new split of class folders has no image of.
+fn write_missing_classes(
+    out: &mut impl Write,
+    ds: &Dataset,
+    plan: &[(String, Vec<usize>)],
+) -> std::io::Result<()> {
+    let mut images: HashMap<i64, usize> = HashMap::new();
+    for id in ds.items.iter().flat_map(|item| &item.labels) {
+        *images.entry(*id).or_insert(0) += 1;
+    }
+    for (name, items) in plan {
+        let here: HashSet<i64> = items
+            .iter()
+            .flat_map(|&i| ds.items[i].labels.iter().copied())
+            .collect();
+        let missing: Vec<String> = ds
+            .classes
+            .iter()
+            .filter(|c| !here.contains(&c.id))
+            .filter_map(|c| Some(format!("`{}` ({} in all)", c.name, images.get(&c.id)?)))
+            .collect();
+        if missing.is_empty() {
+            continue;
+        }
+        let more = match missing.len() {
+            0..=5 => String::new(),
+            n => format!(" and {} more", n - 5),
+        };
+        writeln!(
+            out,
+            "  note: `{name}` has no image of {}{more}; an empty class folder keeps the class ids the same in every split (torchvision needs `allow_empty=True` to load it)",
+            missing[..missing.len().min(5)].join(", ")
+        )?;
+    }
+    Ok(())
 }
 
 fn show(args: ShowArgs) -> Result<ExitCode> {
@@ -1072,7 +1298,22 @@ fn show(args: ShowArgs) -> Result<ExitCode> {
         crop: args.crop,
         max_side: args.max_size,
     };
-    let drawing = labelint::draw::draw(&ds, index, &opts)?;
+    let mut drawing = labelint::draw::draw(&ds, index, &opts)?;
+    if let Some(name) = &args.other {
+        let Some(other) = labelint::draw::find_item(&ds, name) else {
+            bail!(
+                "no image `{name}` in the dataset, or more than one whose path ends like that; use the `other_image` of a report"
+            );
+        };
+        // The second image shows its own labels, without a highlight.
+        let second = labelint::draw::DrawOptions {
+            highlight: None,
+            crop: false,
+            max_side: args.max_size,
+        };
+        let second = labelint::draw::draw(&ds, other, &second)?;
+        drawing = labelint::draw::side_by_side(drawing, second, args.max_size);
+    }
     let ext = args
         .out
         .extension()
@@ -1094,8 +1335,50 @@ fn show(args: ShowArgs) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
+#[derive(serde::Serialize)]
+struct RuleInfo {
+    code: &'static str,
+    severity: labelint::Severity,
+    summary: &'static str,
+    advice: &'static str,
+    fixable: bool,
+}
+
+impl RuleInfo {
+    fn from_rule(rule: Rule) -> Self {
+        Self {
+            code: rule.code(),
+            severity: rule.severity(),
+            summary: rule.summary(),
+            advice: rule.advice(),
+            fixable: labelint::fix::FIXABLE.contains(&rule),
+        }
+    }
+}
+
+fn completions(args: CompletionsArgs) -> Result<ExitCode> {
+    let mut cmd = Cli::command();
+    let name = cmd.get_name().to_string();
+    // Generate into memory first: `generate` panics on a broken pipe
+    // (`labelint completions bash | head`), writing the buffer does not.
+    let mut script = Vec::new();
+    clap_complete::generate(args.shell, &mut cmd, name, &mut script);
+    std::io::stdout().lock().write_all(&script)?;
+    Ok(ExitCode::SUCCESS)
+}
+
 fn rules(args: RulesArgs) -> Result<ExitCode> {
     let mut out = std::io::stdout().lock();
+    if args.output == StatsOutput::Json {
+        if let Some(rule) = args.rule {
+            serde_json::to_writer_pretty(&mut out, &RuleInfo::from_rule(rule))?;
+        } else {
+            let infos: Vec<RuleInfo> = Rule::ALL.into_iter().map(RuleInfo::from_rule).collect();
+            serde_json::to_writer_pretty(&mut out, &infos)?;
+        }
+        writeln!(out)?;
+        return Ok(ExitCode::SUCCESS);
+    }
     if let Some(rule) = args.rule {
         writeln!(out, "{rule} ({})", rule.severity())?;
         writeln!(out, "{}", rule.summary())?;
@@ -1118,4 +1401,35 @@ fn rules(args: RulesArgs) -> Result<ExitCode> {
         )?;
     }
     Ok(ExitCode::SUCCESS)
+}
+
+fn init(args: InitArgs) -> Result<ExitCode> {
+    let path = args.dir.join(labelint::config::FILE_NAME);
+    if path.exists() {
+        bail!("{} already exists", labelint::model::display_path(&path));
+    }
+    std::fs::create_dir_all(&args.dir)
+        .with_context(|| format!("cannot create `{}`", args.dir.display()))?;
+    std::fs::write(&path, labelint::config::starter_toml())
+        .with_context(|| format!("cannot write `{}`", path.display()))?;
+    println!("Wrote {}", labelint::model::display_path(&path));
+    Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_ratio;
+
+    #[test]
+    fn class_balance_ratio_formatting() {
+        assert_eq!(format_ratio(389.0 / 372.0), "1.05x");
+        assert_eq!(format_ratio(1.96), "1.96x");
+        assert_eq!(format_ratio(2.03), "2.03x");
+        assert_eq!(format_ratio(2.0), "2x");
+        assert_eq!(format_ratio(2.5), "2.5x");
+        assert_eq!(format_ratio(9.996), "10x");
+        assert_eq!(format_ratio(10.0), "10x");
+        assert_eq!(format_ratio(26.4), "26x");
+        assert_eq!(format_ratio(937.2), "937x");
+    }
 }

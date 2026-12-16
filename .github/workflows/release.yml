@@ -46,3 +46,10 @@ jobs:
           files: |
             labelint-*.tar.gz
             labelint-*.zip
+
+  docker:
+    needs: build
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/docker.yml

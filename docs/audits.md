@@ -6,16 +6,33 @@ opening the images, and each report links to the full lists of files.
 
 | Dataset | Problem | Reported | Status |
 |---|---|---|---|
-| Ultralytics [carparts-seg](https://docs.ultralytics.com/datasets/segment/carparts-seg/) | 392 of 401 val and 264 of 276 test images are rotated, mirrored or recoloured copies of training photos | [ultralytics#27567](https://github.com/ultralytics/ultralytics/issues/27567#issuecomment-7470874692), 2026-12-07 | Leak-free split lists proposed |
-| Ultralytics [package-seg](https://docs.ultralytics.com/datasets/segment/package-seg/) | 57 val and 26 test images are within 3 video frames of an image in another split | same comment | Leak-free split lists proposed |
+| Ultralytics [carparts-seg](https://docs.ultralytics.com/datasets/segment/carparts-seg/) | 392 of 401 val and 264 of 276 test images are rotated, mirrored or recoloured copies of training photos | [ultralytics#27567](https://github.com/ultralytics/ultralytics/issues/27567#issuecomment-7470874692), 2026-12-07 | Fixed in the new release, 2026-12-08 |
+| Ultralytics [package-seg](https://docs.ultralytics.com/datasets/segment/package-seg/) | 57 val and 26 test images are within 3 video frames of an image in another split | same comment | Fixed in the new release, 2026-12-08 |
 | Hugging Face [cppe-5](https://huggingface.co/datasets/rishitdagli/cppe-5) | 12 of the 29 test images are in train: 11 identical, 1 the next video frame | [discussion #10](https://huggingface.co/datasets/rishitdagli/cppe-5/discussions/10), 2026-12-07 | Reported |
-| Ultralytics [african-wildlife](https://docs.ultralytics.com/datasets/detect/african-wildlife/) | 29 val and test images are copies of other images (21 test, 8 val) | [ultralytics#27567](https://github.com/ultralytics/ultralytics/issues/27567), 2026-12-06 | Split lists requested by the maintainers and provided |
-| Ultralytics [HomeObjects-3K](https://docs.ultralytics.com/datasets/detect/homeobjects-3k/) | 8 val images are copies of train images | same issue | Split lists provided |
-| Ultralytics [signature](https://docs.ultralytics.com/datasets/detect/signature/) | 34 val images are frames a few frames away from a train frame | same issue | Split lists provided |
-| Ultralytics [medical-pills](https://docs.ultralytics.com/datasets/detect/medical-pills/) | 18 val images are frames a few frames away from a train frame | same issue | Split lists provided |
+| Ultralytics [african-wildlife](https://docs.ultralytics.com/datasets/detect/african-wildlife/) | 29 val and test images are copies of other images (21 test, 8 val) | [ultralytics#27567](https://github.com/ultralytics/ultralytics/issues/27567), 2026-12-06 | Fixed in the new release, 2026-12-08 |
+| Ultralytics [HomeObjects-3K](https://docs.ultralytics.com/datasets/detect/homeobjects-3k/) | 8 val images are copies of train images | same issue | Fixed in the new release, 2026-12-08 |
+| Ultralytics [signature](https://docs.ultralytics.com/datasets/detect/signature/) | 34 val images are frames a few frames away from a train frame | same issue | Fixed in the new release, 2026-12-08 |
+| Ultralytics [medical-pills](https://docs.ultralytics.com/datasets/detect/medical-pills/) | 18 val images are frames a few frames away from a train frame | same issue | Fixed in the new release, 2026-12-08 |
+| Ultralytics [tiger-pose](https://docs.ultralytics.com/datasets/pose/tiger-pose/) | 52 of the 53 val images are one or two frames from a train frame of the same walk | [#105](https://github.com/lehuuchinh/labelint-rust/issues/105#issuecomment-7643123228), 2026-12-12 | Not reported upstream yet |
 
 All of these make validation and test scores look better than they are: the
 model is scored on images it was trained on.
+
+## Fixed by Ultralytics
+
+Ultralytics rebuilt all six of its datasets and released new archives on
+2026-12-08
+([summary](https://github.com/ultralytics/ultralytics/issues/27567#issuecomment-7515607519),
+[#27599](https://github.com/ultralytics/ultralytics/pull/27599)). Related
+photos, the augmentations of one source photo and the frames of one recording
+now stay in one split, and medical-pills and signature have new validation
+images from other sources. On held-out images, YOLO26n trained on the new
+releases scored 0.989 mAP50 on medical-pills and 0.854 on signature, against
+0.848 and 0.047 when trained on the old ones.
+
+`labelint lint --deep` finds no copies across splits in the new archives. The
+near-duplicates it still lists are within one split, such as augmentations of
+one carparts-seg photo.
 
 ## How the checks were made
 
@@ -62,6 +79,26 @@ cropped or rescaled. signature and medical-pills are frames of a few video
 clips that were split at random. The maintainers asked for split lists with
 paths relative to the dataset root, which are in this
 [gist](https://gist.github.com/lehuuchinh/f8e328732780ce990436d2d1ff81ac18).
+
+## tiger-pose
+
+The 263 images are frames of one tiger walking in an enclosure, named
+`Frame_0.jpg` to `Frame_262.jpg`, split at random into 210 train and 53 val
+images from the [v0.0.0 archive](https://github.com/ultralytics/assets/releases/download/v0.0.0/tiger-pose.zip)
+(2025-08-21). `labelint lint tiger-pose/tiger-pose.yaml --deep` reports 52
+`split-leakage` errors and 87 `duplicate-image` warnings. Every one of the 52
+val images is one or two frame numbers from a train image of the same walk:
+val `Frame_101.jpg` with train `Frame_102.jpg`, val `Frame_191.jpg` with train
+`Frame_189.jpg`, and val `Frame_25.jpg` with train `Frame_26.jpg` are examples.
+The duplicate warnings are adjacent frames inside one split (84 in train, 3 in
+val), including `Frame_0.jpg`, `Frame_1.jpg` and `Frame_2.jpg`, which have the
+same hash.
+
+Every pair was checked by decoding both images and comparing their pixels, and
+the least similar ones were opened side by side, including val `Frame_61.jpg`
+with train `Frame_62.jpg`. They all show the same tiger a step apart, so none is
+a false alarm, and no other rule fired. The findings are in
+[#105](https://github.com/lehuuchinh/labelint-rust/issues/105#issuecomment-7643123228).
 
 ## Checked, no copies across splits
 

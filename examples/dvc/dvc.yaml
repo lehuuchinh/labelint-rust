@@ -1,0 +1,18 @@
+# Lint the dataset before training. labelint exits with status 1 when it
+# finds errors, so DVC stops at the lint stage and never runs train.
+stages:
+  lint:
+    cmd: labelint lint data/data.yaml --deep --output json --output-file labelint.json
+    deps:
+      - data
+    outs:
+      - labelint.json
+  train:
+    # train depends on the report, so it runs after lint, and only if lint passed.
+    cmd: python train.py data/data.yaml labelint.json
+    deps:
+      - data
+      - labelint.json
+      - train.py
+    outs:
+      - model
