@@ -227,7 +227,7 @@ fn allow_and_deny_warnings_control_the_exit_code() {
     );
     let (code, _, stderr) = labelint(&["lint", path, "--allow", "no-such-rule"]);
     assert_eq!(code, 2);
-    assert!(stderr.contains("unknown rule"), "{stderr}");
+    assert!(stderr.contains("invalid value 'no-such-rule'"), "{stderr}");
 }
 
 #[test]
@@ -600,6 +600,220 @@ fn convert_yolo_to_coco_and_back() {
         "{yaml}"
     );
     assert!(yaml.contains("  0: \"cat\"\n  1: \"dog\"\n"), "{yaml}");
+}
+
+#[test]
+fn convert_yolo_to_voc_and_back() {
+    let src = TempDir::new("conv-voc-src");
+    clean_yolo(&src);
+    let voc = TempDir::new("conv-voc");
+    let (code, stdout, stderr) = labelint(&[
+        "convert",
+        s(src.path()),
+        "--to",
+        "voc",
+        "--out",
+        s(voc.path()),
+        "--force",
+        "--copy-images",
+    ]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(stdout.contains("Wrote 4 images and 8 objects"), "{stdout}");
+    let xml = fs::read_to_string(voc.path().join("Annotations/img0.xml")).unwrap();
+    for part in [
+        "<filename>img0.png</filename>",
+        "<width>64</width>",
+        "<height>48</height>",
+        "<name>cat</name>",
+        "<truncated>0</truncated>",
+        "<difficult>0</difficult>",
+        "<xmin>9.6</xmin>",
+        "<ymin>7.2</ymin>",
+        "<xmax>22.4</xmax>",
+        "<ymax>16.8</ymax>",
+    ] {
+        assert!(xml.contains(part), "{part} missing in\n{xml}");
+    }
+    let sets = voc.path().join("ImageSets/Main");
+    assert_eq!(
+        fs::read_to_string(sets.join("train.txt")).unwrap(),
+        "img0\nimg1\nimg2\n"
+    );
+    assert_eq!(fs::read_to_string(sets.join("val.txt")).unwrap(), "img3\n");
+    assert!(voc.path().join("JPEGImages/img3.png").is_file());
+
+    // The VOC reader finds the images and the splits, and nothing is wrong.
+    let (code, report) = json_lint(&[s(voc.path()), "--deep"]);
+    assert_eq!(code, 0, "{report:#}");
+    assert_eq!(report["summary"]["format"], "voc");
+    assert_eq!(report["summary"]["images"], 4);
+    assert_eq!(report["summary"]["annotations"], 8);
+    assert!(rules_of(&report).is_empty(), "{report:#}");
+
+    // Back to YOLO, with the same boxes, splits and class ids.
+    let back = TempDir::new("conv-voc-back");
+    let (code, stdout, stderr) = labelint(&[
+        "convert",
+        s(voc.path()),
+        "--to",
+        "yolo",
+        "--out",
+        s(back.path()),
+        "--force",
+    ]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    let label = fs::read_to_string(back.path().join("labels/train/img0.txt")).unwrap();
+    assert_eq!(
+        label,
+        "0 0.250000 0.250000 0.200000 0.200000\n1 0.700000 0.600000 0.300000 0.400000\n"
+    );
+    let yaml = fs::read_to_string(back.path().join("data.yaml")).unwrap();
+    assert!(
+        yaml.contains("train: images/train\nval: images/val\n"),
+        "{yaml}"
+    );
+    assert!(yaml.contains("  0: \"cat\"\n  1: \"dog\"\n"), "{yaml}");
+}
+
+#[test]
+fn convert_to_voc_renames_images_that_share_a_name() {
+    let src = TempDir::new("conv-voc-names");
+    src.write("data.yaml", DATA_YAML);
+    // The same file name in both splits, and polygons, one across the right
+    // edge of the 64 x 48 image.
+    src.png("images/train/a.png", 64, 48, 1);
+    src.write("labels/train/a.txt", "0 0.7 0.4 1.1 0.5 0.7 0.6\n");
+    src.png("images/val/a.png", 64, 48, 2);
+    src.write("labels/val/a.txt", "1 0.1 0.1 0.5 0.1 0.25 0.5\n");
+    let voc = TempDir::new("conv-voc-names-out");
+    let (code, stdout, stderr) = labelint(&[
+        "convert",
+        s(src.path()),
+        "--to",
+        "voc",
+        "--out",
+        s(voc.path()),
+        "--force",
+        "--copy-images",
+    ]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(
+        stdout.contains("2 polygons and oriented boxes were written as their bounding boxes"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("1 images were given a new name"),
+        "{stdout}"
+    );
+    let train = fs::read_to_string(voc.path().join("Annotations/a.xml")).unwrap();
+    assert!(train.contains("<filename>a.png</filename>"), "{train}");
+    assert!(train.contains("<truncated>1</truncated>"), "{train}");
+    assert!(train.contains("<xmax>64</xmax>"), "{train}");
+    let val = fs::read_to_string(voc.path().join("Annotations/val_a.xml")).unwrap();
+    assert!(val.contains("<filename>val_a.png</filename>"), "{val}");
+    assert!(val.contains("<name>dog</name>"), "{val}");
+    assert!(voc.path().join("JPEGImages/a.png").is_file());
+    assert!(voc.path().join("JPEGImages/val_a.png").is_file());
+    assert_eq!(
+        fs::read_to_string(voc.path().join("ImageSets/Main/val.txt")).unwrap(),
+        "val_a\n"
+    );
+
+    // Both images are found, in their splits.
+    let (code, report) = json_lint(&[s(voc.path())]);
+    assert_eq!(code, 0, "{report:#}");
+    assert_eq!(report["summary"]["images"], 2);
+    assert_eq!(report["summary"]["errors"], 0, "{report:#}");
+    assert_eq!(
+        find(&report, "class-missing-in-split")["message"],
+        "split `val` has no boxes of class 0 (`cat`)"
+    );
+}
+
+#[test]
+fn convert_rounding_overhang_is_not_clipped() {
+    let src = TempDir::new("conv-round-overhang");
+    src.write("data.yaml", DATA_YAML);
+    // 640 x 480: width 1.000001 puts x1 at 640.00032, which rounds to 640.00.
+    src.png("images/train/img0.png", 640, 480, 1);
+    src.write(
+        "labels/train/img0.txt",
+        "0 0.500000 0.500000 1.000001 0.500000\n",
+    );
+
+    for (target, dir) in [
+        ("voc", "out-voc"),
+        ("coco", "out-coco"),
+        ("yolo", "out-yolo"),
+    ] {
+        let out = TempDir::new(dir);
+        let (code, stdout, stderr) = labelint(&[
+            "convert",
+            s(src.path()),
+            "--to",
+            target,
+            "--out",
+            s(out.path()),
+            "--force",
+        ]);
+        assert_eq!(code, 0, "{target}: {stdout}{stderr}");
+        assert!(
+            !stdout.contains("clipped to the image border"),
+            "{target} unexpectedly counted rounding overhang as clipped:\n{stdout}"
+        );
+        if target == "voc" {
+            let xml = fs::read_to_string(out.path().join("Annotations/img0.xml")).unwrap();
+            assert!(xml.contains("<truncated>0</truncated>"), "{xml}");
+            assert!(xml.contains("<xmax>640</xmax>"), "{xml}");
+        }
+    }
+}
+
+#[test]
+fn convert_coco_named_splits_to_voc() {
+    let src = TempDir::new("conv-coco-splits");
+    src.png("train2017/a.png", 64, 48, 1);
+    src.png("val2017/b.png", 64, 48, 2);
+    src.write(
+        "annotations/instances_train2017.json",
+        r#"{
+            "images": [{"id": 1, "file_name": "a.png", "width": 64, "height": 48}],
+            "annotations": [{"id": 1, "image_id": 1, "category_id": 1, "bbox": [10, 10, 20, 20], "area": 400, "iscrowd": 0}],
+            "categories": [{"id": 1, "name": "cat"}]
+        }"#,
+    );
+    src.write(
+        "annotations/instances_val2017.json",
+        r#"{
+            "images": [{"id": 2, "file_name": "b.png", "width": 64, "height": 48}],
+            "annotations": [{"id": 2, "image_id": 2, "category_id": 1, "bbox": [10, 10, 20, 20], "area": 400, "iscrowd": 0}],
+            "categories": [{"id": 1, "name": "cat"}]
+        }"#,
+    );
+
+    let voc = TempDir::new("conv-coco-splits-voc");
+    let (code, stdout, stderr) = labelint(&[
+        "convert",
+        s(src.path()),
+        "--to",
+        "voc",
+        "--out",
+        s(voc.path()),
+        "--force",
+        "--copy-images",
+    ]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    let sets = voc.path().join("ImageSets/Main");
+    assert_eq!(fs::read_to_string(sets.join("train.txt")).unwrap(), "a\n");
+    assert_eq!(fs::read_to_string(sets.join("val.txt")).unwrap(), "b\n");
+    assert!(!sets.join("train2017.txt").exists());
+    assert!(!sets.join("val2017.txt").exists());
+
+    let (code, stdout, stderr) = labelint(&["stats", s(voc.path())]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(stdout.contains("train"), "{stdout}");
+    assert!(stdout.contains("val"), "{stdout}");
+    assert!(!stdout.contains("(none)"), "{stdout}");
 }
 
 #[test]
@@ -1122,6 +1336,186 @@ fn split_keeps_related_images_together() {
     assert!(stderr.contains("invalid regex"), "{stderr}");
 }
 
+/// A MOT sequence at `at` with `frames` frames of 64x48 px and `gt` as its
+/// `gt/gt.txt`.
+fn mot_sequence(dir: &TempDir, at: &str, frames: u32, gt: &str) {
+    let name = at.rsplit('/').next().unwrap();
+    dir.write(
+        &format!("{at}/seqinfo.ini"),
+        &format!(
+            "[Sequence]\nname={name}\nimDir=img1\nframeRate=30\nseqLength={frames}\nimWidth=64\nimHeight=48\nimExt=.png\n"
+        ),
+    );
+    for f in 1..=frames {
+        dir.noise(&format!("{at}/img1/{f:06}.png"), 64, 48, f);
+    }
+    dir.write(&format!("{at}/gt/gt.txt"), gt);
+}
+
+#[test]
+fn mot_tracks_are_checked() {
+    let dir = TempDir::new("mot");
+    let mut gt = String::new();
+    for f in 1..=12 {
+        // Track 1 walks right by a pixel a frame, then someone else 30 px
+        // on takes its id in frame 9.
+        let x = 2 + f + if f >= 9 { 30 } else { 0 };
+        gt += &format!("{f},1,{x},10,6,12,1,1,1\n");
+        // Track 2 stands still; frame 6 gives it a second box.
+        gt += &format!("{f},2,40,20,8,16,1,1,0.8\n");
+        if f == 6 {
+            gt += "6,2,10,30,8,8,1,1,1\n";
+        }
+        // Track 3 is a pedestrian, then a car from frame 8, and a box that
+        // evaluation ignores (flag 0).
+        gt += &format!("{f},3,50,30,6,6,1,{},1\n", if f >= 8 { 3 } else { 1 });
+    }
+    gt += "7,4,x,1,1,1,1,1,1\n";
+    mot_sequence(&dir, "MOT/train/SEQ-01", 12, &gt);
+
+    let (code, stdout, _) = labelint(&["stats", s(&dir.path().join("MOT"))]);
+    assert_eq!(code, 0);
+    assert!(
+        stdout.contains("mot dataset: 12 images, 37 boxes"),
+        "{stdout}"
+    );
+
+    let (code, report) = json_lint(&[s(&dir.path().join("MOT"))]);
+    assert_eq!(code, 1, "{report:#}");
+    assert_eq!(report["summary"]["format"], "mot");
+    let mut rules = rules_of(&report);
+    rules.sort();
+    assert_eq!(
+        rules,
+        [
+            "parse-error",
+            "repeated-track-id",
+            "track-class-change",
+            "track-jump"
+        ],
+        "{report:#}"
+    );
+    let gt_file = |i: &Value| i["file"].as_str().unwrap().replace('\\', "/");
+    let repeated = find(&report, "repeated-track-id");
+    assert!(gt_file(repeated).ends_with("MOT/train/SEQ-01/gt/gt.txt"));
+    assert_eq!(repeated["line"], 18);
+    assert_eq!(
+        repeated["message"],
+        "track 2 has another box in frame 6 (line 17); one id is one object"
+    );
+    assert_eq!(repeated["severity"], "error");
+    let change = find(&report, "track-class-change");
+    assert_eq!(change["line"], 25);
+    assert_eq!(
+        change["message"],
+        "track 3 is `pedestrian` up to frame 7 and `car` in frame 8 (`pedestrian` in 7, `car` in 5 frames)"
+    );
+    let jump = find(&report, "track-jump");
+    assert_eq!(jump["line"], 26);
+    assert!(
+        jump["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("track 1 moves 31 px between frames 8 and 9, 3.7 times its size"),
+        "{jump:#}"
+    );
+    assert!(jump["image"].as_str().unwrap().ends_with("000009.png"));
+    assert!(
+        jump["other_image"]
+            .as_str()
+            .unwrap()
+            .ends_with("000008.png")
+    );
+    assert_eq!(jump["split"], "train");
+    let parse = find(&report, "parse-error");
+    assert_eq!(parse["line"], 38);
+    assert_eq!(parse["message"], "MOT line: left `x` is not a number");
+
+    // The gt.txt itself, and the sequence folder, are read the same way.
+    for path in [
+        dir.path().join("MOT/train/SEQ-01/gt/gt.txt"),
+        dir.path().join("MOT/train/SEQ-01"),
+    ] {
+        let (_, report) = json_lint(&[s(&path)]);
+        assert_eq!(report["summary"]["images"], 12, "{path:?}");
+        assert_eq!(find(&report, "track-jump")["line"], 26);
+    }
+}
+
+#[test]
+fn mot_without_frames_or_labels_txt() {
+    // A CVAT "MOT 1.1" export: no seqinfo.ini, classes in gt/labels.txt.
+    let dir = TempDir::new("mot-cvat");
+    dir.write("gt/labels.txt", "person\ncar\nbike\n");
+    dir.write(
+        "gt/gt.txt",
+        "1,1,5,5,10,10,1,1,1\n2,1,6,5,10,10,1,1,1\n2,2,30,20,8,8,1,2,1\n",
+    );
+    for f in 1..=3 {
+        dir.noise(&format!("img1/{f:06}.jpg"), 64, 48, f);
+    }
+    let (code, report) = json_lint(&[s(dir.path())]);
+    assert_eq!(code, 0, "{report:#}");
+    assert_eq!(report["summary"]["images"], 3);
+    assert_eq!(report["summary"]["classes"], 3);
+    assert_eq!(rules_of(&report), ["unused-class"], "{report:#}");
+
+    // Labels without the frames: one issue, not one per frame.
+    let dir = TempDir::new("mot-labels-only");
+    dir.write(
+        "MOT17/train/MOT17-02/seqinfo.ini",
+        "[Sequence]\nimDir=img1\nseqLength=600\nimWidth=1920\nimHeight=1080\nimExt=.jpg\n",
+    );
+    dir.write("MOT17/train/MOT17-02/gt/gt.txt", "1,1,5,5,10,10,1,1,1\n");
+    let (code, report) = json_lint(&[s(&dir.path().join("MOT17"))]);
+    assert_eq!(code, 1, "{report:#}");
+    assert_eq!(report["summary"]["images"], 600);
+    assert_eq!(rules_of(&report), ["images-not-found"], "{report:#}");
+}
+
+#[test]
+fn mot_boxes_at_the_border_and_ignored_boxes() {
+    // A person partly out of the picture, as MOT17 draws them, a box wholly
+    // out of it, and a thin pole that evaluation ignores (flag 0).
+    let dir = TempDir::new("mot-border");
+    // A person walking out on the left is a sliver, not a thin box.
+    let gt =
+        "1,1,-20,5,30,30,1,1,1\n1,2,70,5,10,10,1,1,1\n1,3,5,5,1,40,0,9,1\n1,4,0,5,1,30,1,1,1\n";
+    mot_sequence(&dir, "V", 1, gt);
+    let (_, report) = json_lint(&[s(&dir.path().join("V"))]);
+    assert_eq!(rules_of(&report), ["box-out-of-bounds"], "{report:#}");
+    assert_eq!(find(&report, "box-out-of-bounds")["line"], 2);
+}
+
+#[test]
+fn split_keeps_each_video_in_one_split() {
+    let dir = TempDir::new("mot-split");
+    for v in 1..=4 {
+        let gt: String = (1..=5)
+            .map(|f| format!("{f},1,{},5,10,10,1,1,1\n", 5 + f))
+            .collect();
+        mot_sequence(&dir, &format!("videos/V{v}"), 5, &gt);
+    }
+    let (code, stdout, stderr) = labelint(&[
+        "split",
+        s(&dir.path().join("videos")),
+        "--ratios",
+        "0.5,0.5",
+        "--group",
+        "none",
+    ]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    let val = fs::read_to_string(dir.path().join("videos/val.txt")).unwrap();
+    assert_eq!(val.lines().count(), 10, "{val}");
+    for v in 1..=4 {
+        let frames = val
+            .lines()
+            .filter(|l| l.contains(&format!("V{v}/")))
+            .count();
+        assert!(frames == 0 || frames == 5, "video {v} was split: {val}");
+    }
+}
+
 /// The four corners of a `w` x `h` px box turned by `deg` degrees around
 /// `(cx, cy)`, as a line of a 100x100 image.
 fn turned(class: i64, cx: f64, cy: f64, w: f64, h: f64, deg: f64) -> String {
@@ -1348,8 +1742,9 @@ fn checks_and_converts_a_cvat_file() {
 fn reads_the_frames_of_a_cvat_video() {
     let dir = TempDir::new("cvat-video");
     dir.png("images/frame_000004.png", 64, 48, 1);
-    let track =
-        |label: &str, shapes: &str| format!(r#"<track id="0" label="{label}">{shapes}</track>"#);
+    let track = |id: u32, label: &str, shapes: &str| {
+        format!(r#"<track id="{id}" label="{label}">{shapes}</track>"#)
+    };
     let at = |frame: u32, outside: u32, x: u32| {
         format!(
             r#"<box frame="{frame}" keyframe="1" outside="{outside}" occluded="0" xtl="{x}" ytl="5" xbr="{}" ybr="15"/>"#,
@@ -1358,8 +1753,8 @@ fn reads_the_frames_of_a_cvat_video() {
     };
     let xml = format!(
         "<annotations><meta><task><id>5</id><original_size><width>64</width><height>48</height></original_size></task></meta>{}{}</annotations>",
-        track("car", &(at(4, 0, 5) + &at(5, 0, 60) + &at(6, 1, 5))),
-        track("car", &at(4, 0, 5)),
+        track(0, "car", &(at(4, 0, 5) + &at(5, 0, 60) + &at(6, 1, 5))),
+        track(1, "car", &at(4, 0, 5)),
     );
     dir.write("annotations.xml", &xml);
     let (_, report) = json_lint(&[s(&dir.path().join("annotations.xml"))]);
@@ -1371,6 +1766,26 @@ fn reads_the_frames_of_a_cvat_video() {
     assert_eq!(
         rules,
         ["box-out-of-bounds", "duplicate-box", "missing-image"]
+    );
+
+    // The tracks of a video are checked: in frame 7 another car takes the id.
+    let shapes: String = (0..12)
+        .map(|f| at(f, 0, f + if f >= 7 { 30 } else { 0 }))
+        .collect();
+    let xml = format!(
+        "<annotations><meta><task><id>5</id><original_size><width>64</width><height>48</height></original_size></task></meta>\n{}\n</annotations>",
+        track(3, "car", &shapes.replace("/><", "/>\n<")),
+    );
+    dir.write("annotations.xml", &xml);
+    let (_, report) = json_lint(&[s(&dir.path().join("annotations.xml"))]);
+    let jump = find(&report, "track-jump");
+    assert_eq!(jump["line"], 9, "{report:#}");
+    assert!(
+        jump["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("track 3 moves 31 px between frames 6 and 7"),
+        "{jump:#}"
     );
 }
 
@@ -1515,7 +1930,7 @@ fn stats_and_rules_commands() {
     let (code, stdout, _) = labelint(&["rules"]);
     assert_eq!(code, 0);
     let line_count = stdout.lines().count();
-    assert_eq!(line_count, 38);
+    assert_eq!(line_count, 41);
     assert!(stdout.contains("split-leakage") && stdout.contains("wrong-class"));
 
     let (code, stdout, _) = labelint(&["rules", "--output", "json"]);
@@ -3115,6 +3530,40 @@ fn same_source_in_splits_warns_without_deep_and_dedups_with_deep() {
     let v: Value = serde_json::from_str(&stdout).unwrap();
     assert!(rules_of(&v).contains(&"split-leakage".to_string()));
     assert!(!rules_of(&v).contains(&"same-source-in-splits".to_string()));
+}
+
+#[test]
+fn completions_prints_a_script_for_each_shell() {
+    for shell in ["bash", "zsh", "fish", "powershell"] {
+        let (code, stdout, stderr) = labelint(&["completions", shell]);
+        assert_eq!(code, 0, "{shell}: {stderr}");
+        assert!(stdout.contains("labelint"), "{shell}: {stdout}");
+        assert!(stdout.contains("lint"), "{shell}: {stdout}");
+        // Rule names complete after `rules` and `--allow`. (The
+        // PowerShell generator does not complete possible values at all.)
+        if shell != "powershell" {
+            assert!(stdout.contains("tiny-box"), "{shell}: {stdout}");
+        }
+    }
+    let (code, _, _) = labelint(&["completions", "tcsh"]);
+    assert_ne!(code, 0);
+
+    // The 41 rule names stay out of `--help`.
+    for args in [&["lint", "--help"][..], &["rules", "--help"][..]] {
+        let (code, stdout, stderr) = labelint(args);
+        assert_eq!(code, 0, "{args:?}: {stderr}");
+        assert!(!stdout.contains("tiny-box"), "{args:?}: {stdout}");
+    }
+
+    // A wrong rule name still exits with 2.
+    let (code, _, _) = labelint(&["rules", "tiny-bxo"]);
+    assert_eq!(code, 2);
+
+    // `--allow` still takes a comma-separated list.
+    let dir = TempDir::new("allow-comma");
+    clean_yolo(&dir);
+    let (code, _, stderr) = labelint(&["lint", s(dir.path()), "-A", "tiny-box,empty-label"]);
+    assert_eq!(code, 0, "{stderr}");
 }
 
 #[test]

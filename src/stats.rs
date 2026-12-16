@@ -307,6 +307,7 @@ mod tests {
             geometry: None,
             line: None,
             source_id: None,
+            track: None,
         };
         let mut ds = Dataset::new(Format::Coco, ".");
         ds.classes = vec![

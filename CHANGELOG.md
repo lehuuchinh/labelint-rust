@@ -6,6 +6,68 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-15
+
+### Added
+
+- labelint reads tracking videos in the MOT Challenge format, which MOT15 to
+  MOT20, DanceTrack, SportsMOT and CVAT's "MOT 1.1" export use: a folder per
+  video with `gt/gt.txt`, the frames in `img1/`, and `seqinfo.ini` and
+  `gt/labels.txt` when they are there. Give the video folder, a folder of
+  videos, or `MOT17/` with its splits. A box that evaluation ignores (flag 0)
+  counts as a crowd region, so `convert` writes it as one. MOT17 draws the
+  whole of a person who is partly out of the picture, so in MOT
+  `box-out-of-bounds` reports only boxes that miss the picture altogether,
+  and a sliver at the border is someone walking out, not a `tiny-box`.
+- Three rules check the objects that a video follows, in MOT and in CVAT for
+  video, whose track ids labelint now keeps:
+  - `repeated-track-id` (error): a track id on two boxes of one frame.
+    TrackEval stops at it.
+  - `track-class-change`: a track that changes class.
+  - `track-jump`: a box that lands far from where its track was going, or
+    changes size at once, compared with the steps just before and after.
+    Often another object took the id. `show --other` draws both frames.
+- `split` keeps the frames of each video in one split.
+
+On the ground truth of MOT17 and MOT20, with 40 mistakes of each kind planted
+three times over (`bench/tracks.py`), the track rules find 114 and 120 of 120
+id swaps, 118 and 120 boxes moved out of place, and every size typo, repeated
+id and class change, with no false alarm. The other rules find two tracks on
+one person in both datasets.
+
+### Changed
+
+- `tiny-box` and `extreme-aspect-ratio` leave out crowd regions (COCO
+  `iscrowd`), which trainers and evaluation ignore.
+
+## [0.14.0] - 2026-12-15
+
+### Added
+
+- A Colab notebook for classification datasets in class folders,
+  `examples/classification.ipynb`. By @sumitkhond111-del (#165).
+- `labelint completions <shell>` prints a completion script for bash, zsh,
+  fish or PowerShell. By @kanalia7355 (#168).
+- Shell completions now offer the rule names after `labelint rules` and
+  after `-A`/`--allow`. By @kanalia7355 (#175).
+- An example of labelint as a DVC stage before the training, in
+  `examples/dvc/`. By @Thien021103 (#176).
+- `labelint convert --to voc` writes Pascal VOC: one XML file per image in
+  `Annotations/`, the images of each split in `ImageSets/Main/<split>.txt`
+  and, with `--copy-images`, the images in `JPEGImages/`. Polygons and
+  oriented boxes become their bounding boxes, keypoints are left out, and
+  crowd regions are marked `difficult`. By @ndp-hust (#178), with fixes by
+  @sumitkhond111-del (#181): splits such as `train2017` go to `train.txt`, the
+  name VOC tools look for, and many images with one file name no longer slow
+  the writer down.
+
+### Fixed
+
+- `convert` no longer counts a box as clipped, or marks it `truncated` in VOC,
+  when it leaves the image by less than the two decimals it is written with.
+  The last digit of a YOLO file is often enough: COCO128 has 42 such boxes.
+  By @sumitkhond111-del (#181).
+
 ## [0.13.1] - 2026-12-13
 
 ### Added

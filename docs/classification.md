@@ -4,6 +4,12 @@ Use class folders for image classification with torchvision's `ImageFolder`
 or Ultralytics classify. The folder name is the class; no separate label file
 is needed.
 
+To see it on a real dataset, run the notebook
+[examples/classification.ipynb](../examples/classification.ipynb)
+([open it in Colab](https://colab.research.google.com/github/lehuuchinh/labelint-rust/blob/main/examples/classification.ipynb)).
+It lints Imagenette with one leak planted in it, shows the leaked pair, and makes
+a clean split that `ImageFolder` loads.
+
 ## Layout
 
 Use `<split>/<class>/<image>` for split data, or `<class>/<image>` without

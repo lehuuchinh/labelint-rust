@@ -4,7 +4,8 @@
 
 labelint tìm lỗi trong dataset ảnh trước khi bạn mang đi huấn luyện. Công cụ
 đọc được dataset phát hiện vật thể ở định dạng YOLO, COCO và Pascal VOC, file
-xuất từ CVAT và Label Studio, cùng dataset phân loại ảnh xếp theo thư mục lớp.
+xuất từ CVAT và Label Studio, video theo dõi đối tượng ở định dạng MOT, cùng
+dataset phân loại ảnh xếp theo thư mục lớp.
 Đây là một file chạy duy nhất, không cần GPU và không cần cài gì thêm.
 
 Những lỗi này thường không làm chương trình huấn luyện dừng lại, nên rất khó
@@ -17,6 +18,9 @@ nhận ra:
   cắt cụt.
 - **Lộ dữ liệu:** cùng một ảnh, hoặc một bản sao đã đổi kích thước, cắt bớt hay
   lật ngang, nằm ở cả tập train lẫn tập val. Khi đó điểm val cao hơn thực tế.
+- **Track trong video:** một ID gắn cho hai khung trong cùng một khung hình,
+  một vật đổi lớp giữa chừng, hoặc khung nhảy sang vật khác (ID bị đổi). Áp dụng
+  cho MOT và CVAT for video.
 
 ## Cài đặt
 
@@ -80,3 +84,6 @@ cùng một tập, chẳng hạn các khung hình của một video. Kết quả
 - [Dataset phân loại ảnh](../classification.md) (tiếng Anh).
 - [Báo lỗi hoặc góp ý](https://github.com/lehuuchinh/labelint-rust/issues). Bạn
   có thể viết bằng tiếng Việt.
+- [Những việc đang cần người làm](https://github.com/lehuuchinh/labelint-rust/issues/173) (tiếng Anh): xếp
+  theo thứ bạn biết, có việc không cần viết code. Đây là pull request đầu tiên
+  của bạn cũng không sao, cứ hỏi bằng tiếng Việt.

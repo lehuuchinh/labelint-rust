@@ -99,6 +99,12 @@ pub enum Rule {
     EmptyClassFolder,
     /// A class has boxes in some split but none in an evaluation split.
     ClassMissingInSplit,
+    /// A track id is on two boxes of one video frame.
+    RepeatedTrackId,
+    /// A track changes class from one frame to another.
+    TrackClassChange,
+    /// A track's box jumps far, or changes size at once, between two frames.
+    TrackJump,
     /// Class names could not be found, so class ids cannot be validated.
     NoClassNames,
     /// A CVAT or Label Studio file holds things labelint does not check, such
@@ -124,7 +130,7 @@ pub enum Rule {
 
 impl Rule {
     /// All rules, in documentation order.
-    pub const ALL: [Rule; 38] = [
+    pub const ALL: [Rule; 41] = [
         Rule::ParseError,
         Rule::MixedLabelRows,
         Rule::MixedLabelFiles,
@@ -153,6 +159,9 @@ impl Rule {
         Rule::IgnoredImageFile,
         Rule::EmptyClassFolder,
         Rule::ClassMissingInSplit,
+        Rule::RepeatedTrackId,
+        Rule::TrackClassChange,
+        Rule::TrackJump,
         Rule::NoClassNames,
         Rule::NotChecked,
         Rule::DuplicateImage,
@@ -196,6 +205,9 @@ impl Rule {
             Rule::IgnoredImageFile => "ignored-image-file",
             Rule::EmptyClassFolder => "empty-class-folder",
             Rule::ClassMissingInSplit => "class-missing-in-split",
+            Rule::RepeatedTrackId => "repeated-track-id",
+            Rule::TrackClassChange => "track-class-change",
+            Rule::TrackJump => "track-jump",
             Rule::NoClassNames => "no-class-names",
             Rule::NotChecked => "not-checked",
             Rule::DuplicateImage => "duplicate-image",
@@ -227,6 +239,7 @@ impl Rule {
             | Rule::ImageTooSmall
             | Rule::SizeMismatch
             | Rule::InvalidReference
+            | Rule::RepeatedTrackId
             | Rule::SplitLeakage => Severity::Error,
             Rule::BoxOutOfBounds
             | Rule::MissingLabel
@@ -240,6 +253,8 @@ impl Rule {
             | Rule::HiddenClassFolder
             | Rule::IgnoredImageFile
             | Rule::ClassMissingInSplit
+            | Rule::TrackClassChange
+            | Rule::TrackJump
             | Rule::DuplicateImage
             | Rule::SameSourceInSplits
             | Rule::UnlabeledObject
@@ -310,6 +325,13 @@ impl Rule {
             }
             Rule::ClassMissingInSplit => {
                 "Class has boxes in training but none in a validation or test split."
+            }
+            Rule::RepeatedTrackId => {
+                "Track id is on two boxes of one video frame; TrackEval refuses the file."
+            }
+            Rule::TrackClassChange => "Track changes class from one frame to another.",
+            Rule::TrackJump => {
+                "Track's box jumps far, or changes size at once, between two frames."
             }
             Rule::NoClassNames => "Class names not found, so class ids cannot be validated.",
             Rule::NotChecked => {
@@ -426,6 +448,15 @@ impl Rule {
             }
             Rule::ClassMissingInSplit => {
                 "The class cannot be evaluated on that split: its AP is undefined and mAP silently leaves it out. Move or label some images with the class in the split, or split again with `labelint split`. If the class is not meant to be evaluated, allow the rule."
+            }
+            Rule::RepeatedTrackId => {
+                "A track id stands for one object, so it can have one box per frame. Give one of the two boxes the id of the object it is on, or a new id, or delete it if it is a copy. TrackEval stops with \"Ground-truth has the same ID more than once in a single timestep\" until this is fixed, and trackers learn two objects as one."
+            }
+            Rule::TrackClassChange => {
+                "An object keeps its class through the video. Give the whole track the right class; when a different object took the id, give that part of the track a new id instead. `labelint show` draws the frame."
+            }
+            Rule::TrackJump => {
+                "Draw both frames with `labelint show --other` and look at the box. When it is on another object, the id was switched: give the boxes from that frame on (or this one box) the right ids. When it is a typo in the position or size, correct it. A real fast move or a cut in the video is fine: allow the issue in a baseline. The check compares each step of a track with the steps just before and after it, so smooth fast motion is not reported, and a track that comes back after more than 10 frames may start anywhere."
             }
             Rule::NoClassNames => {
                 "Add a data.yaml with `names`, or a classes.txt, or pass `--classes FILE`, so that class ids can be checked."

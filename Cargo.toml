@@ -1,9 +1,9 @@
 [package]
 name = "labelint"
-version = "0.13.1"
+version = "0.15.0"
 edition = "2024"
 rust-version = "1.88"
-description = "A fast linter for computer-vision datasets: finds broken and wrong labels, train/val leakage and format problems in YOLO, COCO, Pascal VOC, CVAT, Label Studio and class-folder datasets."
+description = "A fast linter for computer-vision datasets: finds broken and wrong labels, train/val leakage and format problems in YOLO, COCO, Pascal VOC, CVAT, Label Studio, MOT and class-folder datasets."
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/lehuuchinh/labelint-rust"
 readme = "README.md"
@@ -16,6 +16,7 @@ anstyle = "1.0.15"
 anyhow = "1.0.105"
 base64 = { version = "0.23.1", optional = true }
 clap = { version = "4.6.10", default-features = false, features = ["std", "derive", "help", "usage", "error-context", "suggestions"] }
+clap_complete = "4.6"
 csv = "1.4.0"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "bmp", "webp", "tiff", "gif"] }
 imagesize = "0.15.0"

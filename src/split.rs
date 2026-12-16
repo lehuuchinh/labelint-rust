@@ -229,6 +229,22 @@ pub fn grouped_split(
     out
 }
 
+/// Links the frames of each video: they stay in one split, since frames next
+/// to each other are nearly the same picture.
+pub fn sequence_links(ds: &Dataset) -> Vec<(usize, usize)> {
+    let mut first: HashMap<&str, usize> = HashMap::new();
+    let mut links = Vec::new();
+    for (i, item) in ds.items.iter().enumerate() {
+        if let Some(frame) = &item.frame {
+            let f = *first.entry(frame.sequence.as_str()).or_insert(i);
+            if f != i {
+                links.push((f, i));
+            }
+        }
+    }
+    links
+}
+
 /// Turns pairs of items that belong together into a group number per item.
 /// Pairs chain: when a~b and b~c, all three share a group.
 pub fn groups_from_links(n: usize, links: &[(usize, usize)]) -> Vec<usize> {
@@ -461,6 +477,7 @@ mod tests {
                     geometry: None,
                     line: None,
                     source_id: None,
+                    track: None,
                 })
                 .collect(),
             ..Item::default()
