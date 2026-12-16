@@ -810,6 +810,8 @@ any new rule.
   DVC stage before the training (#176).
 - [@ndp-hust](https://github.com/ndp-hust): `convert --to voc` writes Pascal VOC
   (#178).
+- [@namn44241](https://github.com/namn44241): `stats` counts videos, tracks
+  and how long the tracks are (#189).
 
 ## License
 
