@@ -206,8 +206,11 @@ def score(report, copy, truth, base_keys):
         key = (issue["rule"], rel(issue.get("file", ""), copy), issue.get("line"))
         if key in base_keys:
             continue
-        # The planted empty folders are classes without images as well.
+        # The planted empty folders are classes without images as well, and
+        # each is in one split only.
         if issue["rule"] == "unused-class" and "empty-000" in issue["message"]:
+            continue
+        if issue["rule"] == "class-folders-differ" and "`empty-0" in issue["message"]:
             continue
         f = rel(issue.get("file", ""), copy)
         other = rel(issue.get("other_image", ""), copy)

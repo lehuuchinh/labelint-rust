@@ -10,10 +10,11 @@ vary); the scripts work on any copy you download.
 | [`planted.py`](planted.py) | problems planted in a copy of a real YOLO dataset | every label and file rule, and leakage of copies changed in ten ways |
 | [`roboflow.py`](roboflow.py) | Roboflow file names, which name the photo each image comes from | leakage of heavily augmented copies, with and without the names |
 | [`cifair.py`](cifair.py) | ciFAIR, the CIFAR test images that people found to have a copy in train | leakage in classification datasets: copies moved, cropped, zoomed or mirrored |
+| [`planted_classes.py`](planted_classes.py) | problems planted in a copy of a class-folder dataset | the checks of class folders, and leakage of copies resized or saved again |
 | [`tracks.py`](tracks.py) | mistakes planted in a copy of MOT ground truth | the track rules: swapped ids, boxes out of place or of the wrong size, ids given twice, class changes |
 
-All need Python 3 and a labelint binary. `planted.py`, `roboflow.py` and
-`cifair.py` also need Pillow (`pip install pillow`); `cifair.py` also needs
+All need Python 3 and a labelint binary. `planted.py`, `planted_classes.py`,
+`roboflow.py` and `cifair.py` also need Pillow (`pip install pillow`); `cifair.py` also needs
 numpy and pyarrow.
 
 ## Planted problems
@@ -58,6 +59,34 @@ picture is kept, even mirrored, turned, recoloured or recompressed. Copies cut
 or tilted a little are found when their pixels still match at one of the
 shifts and zooms tried; heavier crops and tilts are what the planned
 image-embedding checks are for.
+
+## Planted problems in class folders
+
+```sh
+python bench/planted_classes.py --labelint target/release/labelint \
+    --data datasets/imagenette2-160 --out bench-work/imagenette
+```
+
+The same idea for `<split>/<class>/<image>` datasets, by @sumitkhond111-del
+(#164). On [Imagenette 160](https://github.com/fastai/imagenette) (13,394
+images), seed 0, with `--deep`, the same with labelint 0.15.0 and with `main`
+after `class-folders-differ` (#72):
+
+| Planted problem | Rule | Planted | Found |
+| --- | --- | ---: | ---: |
+| training image copied into the same class of val | `split-leakage` | 20 | 20 |
+| ... resized to half | `split-leakage` | 20 | 20 |
+| ... saved again as JPEG quality 30 | `split-leakage` | 20 | 20 |
+| image copied into another class of the same split | `conflicting-labels` | 20 | 20 |
+| JPEG cut off at 60% | `corrupt-image` | 20 | 20 |
+| image moved out of its class folder | `missing-label` | 20 | 20 |
+| class folder without images | `empty-class-folder` | 20 | 20 |
+| `.gif` copy of an image | `ignored-image-file` | 20 | 20 |
+
+160 of 160, with no false alarm, in 11 seconds on the copy. The planted empty
+folders are also classes without images (`unused-class`), and a folder in one
+split only (`class-folders-differ`); the script does not count those as false
+alarms.
 
 ## Mistakes in tracks
 

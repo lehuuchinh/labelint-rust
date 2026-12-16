@@ -11,6 +11,23 @@ All notable changes to this project are documented here. The format follows
 - `stats` counts the videos and tracks of a tracking dataset, per split, and
   gives the shortest, median and longest track in frames, also under `videos`
   in `--output json`. By @namn44241 (#189).
+- `class-folders-differ`, an error: a split whose class folders are not those
+  of `train`. torchvision numbers the classes of each split on its own, so a
+  missing folder shifts the ids of the classes after it, and validation is
+  scored against the wrong ids. The message names the first class whose id
+  changes, and a folder that differs from a class only by case or spaces.
+  By @yztutu (#72).
+- A Python module comes with `pip install labelint`: `labelint.lint(path)`
+  and `labelint.stats(path)` return the JSON report as a dict, and
+  `python -m labelint` runs the command. By @sumitkhond111-del (#163).
+- `bench/planted_classes.py` plants mistakes in a copy of a class-folder
+  dataset and counts what `lint --deep` finds: 160 of 160 on Imagenette 160,
+  with no false alarm. By @sumitkhond111-del (#164).
+
+### Changed
+
+- When the format cannot be detected because the dataset sits one folder
+  down, as unpacked zips do, the error names that folder. By @yztutu (#74).
 
 ## [0.15.0] - 2026-12-15
 
