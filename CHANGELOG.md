@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `stats` counts the videos and tracks of a tracking dataset, per split, and
+  gives the shortest, median and longest track in frames, also under `videos`
+  in `--output json`. By @namn44241 (#189).
+
 ## [0.15.0] - 2026-12-15
 
 ### Added
