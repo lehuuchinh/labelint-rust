@@ -115,22 +115,21 @@ pub(crate) fn load(root: &Path, opts: &LoadOptions) -> Result<Dataset> {
                 continue;
             }
             for missing in reference_names.difference(set) {
-                // The first class after the missing one that both splits
-                // have is the one whose id shifts.
+                // Name the first class after the missing one that both splits
+                // have and that gets another id. An extra folder before it
+                // can make up for the missing one, and then nothing shifts.
+                let position = |names: &BTreeSet<String>, name: &str| {
+                    names.iter().position(|n| n == name).unwrap_or(0)
+                };
                 let shifted = reference_names
                     .iter()
                     .skip_while(|name| name.as_str() <= missing.as_str())
-                    .find(|name| set.contains(*name));
+                    .filter(|name| set.contains(*name))
+                    .map(|name| (name, position(set, name), position(&reference_names, name)))
+                    .find(|(_, here, there)| here != there);
                 let message = match shifted {
-                    Some(next) => format!(
-                        "split `{split}` has no folder for class `{missing}`, so torchvision numbers `{next}` {} there and {} in `{reference}`",
-                        set.iter()
-                            .position(|n| n.as_str() == next.as_str())
-                            .unwrap(),
-                        reference_names
-                            .iter()
-                            .position(|n| n.as_str() == next.as_str())
-                            .unwrap()
+                    Some((next, here, there)) => format!(
+                        "split `{split}` has no folder for class `{missing}`, so torchvision numbers `{next}` {here} there and {there} in `{reference}`"
                     ),
                     None => format!("split `{split}` has no folder for class `{missing}`"),
                 };
@@ -582,6 +581,29 @@ mod tests {
                 && m.contains("differs from `fox` only by case")),
             "{found:?}"
         );
+
+        // val lacks dog but has cow in its place, so fox keeps id 2 and
+        // the message claims no shift.
+        let t = Tmp::new("differ-swap");
+        t.touch("train/cat/a.jpg");
+        t.touch("train/dog/b.jpg");
+        t.touch("train/fox/c.jpg");
+        t.touch("val/cat/d.jpg");
+        t.touch("val/cow/e.jpg");
+        t.touch("val/fox/f.jpg");
+        let ds = load(&t.0, &LoadOptions::default()).unwrap();
+        let found: Vec<&str> = ds
+            .issues
+            .iter()
+            .filter(|i| i.rule == Rule::ClassFoldersDiffer)
+            .map(|i| i.message.as_str())
+            .collect();
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert!(
+            found.contains(&"split `val` has no folder for class `dog`"),
+            "{found:?}"
+        );
+        assert!(found.iter().all(|m| !m.contains("numbers")), "{found:?}");
 
         // Without splits there is nothing to compare.
         let t = Tmp::new("differ-flat");
