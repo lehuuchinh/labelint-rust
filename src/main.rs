@@ -934,7 +934,6 @@ fn write_class_stats(out: &mut dyn Write, s: &labelint::stats::Stats, p: &Palett
             sizes.join(", ")
         )?;
     }
-    write_video_stats(out, s, p)?;
     Ok(())
 }
 

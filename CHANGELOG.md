@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `stats` counts the videos and tracks of a tracking dataset, per split, and
+  gives the shortest, median and longest track in frames, also under `videos`
+  in `--output json`. By @namn44241 (#189).
+
 ## [0.15.0] - 2026-12-15
 
 ### Added
@@ -28,9 +34,6 @@ All notable changes to this project are documented here. The format follows
     changes size at once, compared with the steps just before and after.
     Often another object took the id. `show --other` draws both frames.
 - `split` keeps the frames of each video in one split.
-- `stats` counts videos, tracks (per split and overall), and the shortest,
-  median, and longest track length in frames for tracking datasets, and exposes
-  them under `videos` in `--output json`.
 
 On the ground truth of MOT17 and MOT20, with 40 mistakes of each kind planted
 three times over (`bench/tracks.py`), the track rules find 114 and 120 of 120
