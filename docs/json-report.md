@@ -8,7 +8,7 @@ raises `schema` and is listed in the changelog. Rule codes never change.
 ```json
 {
   "schema": 1,
-  "labelint": "0.6.0",
+  "labelint": "0.15.0",
   "summary": {
     "format": "yolo",
     "images": 3,
@@ -55,7 +55,7 @@ raises `schema` and is listed in the changelog. Rule codes never change.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `format` | string | `yolo`, `coco`, `voc` or `imagefolder` (classification, one folder per class). |
+| `format` | string | `yolo`, `coco`, `voc`, `cvat`, `labelstudio`, `mot` (tracking videos) or `imagefolder` (classification, one folder per class). |
 | `images` | integer | Images checked. |
 | `annotations` | integer | Objects checked (0 for classification). |
 | `classes` | integer | Classes in the class list. |
@@ -77,7 +77,7 @@ raises `schema` and is listed in the changelog. Rule codes never change.
 | `image` | string, optional | The image the issue is about. |
 | `annotation` | integer, optional | 0-based index of the object among the image's objects, in file order. |
 | `other_image` | string, optional | The other image of a duplicate or a leak. |
-| `region` | object, optional | A box that is not one of the labels, such as the prediction behind `unlabeled-object`: `class_id`, `x0`, `y0`, `x1`, `y1` as fractions of the image size, and `confidence`. |
+| `region` | object, optional | A box that is not one of the labels, such as the prediction behind `unlabeled-object`: `class_id`, `x0`, `y0`, `x1`, `y1` as fractions of the image size, and `confidence`. For an image in the wrong class folder (`wrong-class`, `suspect-class`) it covers the whole image. For `suspect-class` it is the labelled box, with the class it looks like and how clearly (0.7 to 1). |
 
 Paths are written as given on the command line, with forward slashes. Optional
 fields are left out, not set to `null`, when they do not apply.
@@ -93,6 +93,9 @@ only when it is greater than 0. Each entry of `classes` has `images_per_split`,
 the images with the class in each split, by split name. For a classification
 dataset, `images` is the number of images of the class and `annotations` is 0,
 and `background_images` counts the images that are not in a class folder.
+When at least two defined classes have images, `class_balance` gives
+`largest` and `smallest` (each with `id`, `name` and `images`) and `ratio`
+(`largest.images / smallest.images`).
 
 ## `labelint fix --output json`
 
@@ -102,7 +105,7 @@ one object with a `schema` version, currently 1, whose fields are only added.
 ```json
 {
   "schema": 1,
-  "labelint": "0.6.0",
+  "labelint": "0.15.0",
   "written": false,
   "summary": {
     "files": 2,
@@ -160,3 +163,15 @@ one object with a `schema` version, currently 1, whose fields are only added.
 | `files[].changes[]` | object | One object each: the `rule` and `message` of its issue, the `action` (`remove` or `clip`), its `image` and `annotation` (as in the lint report), its `line` (YOLO, VOC) or `annotation_id` (COCO), and the object `before` and `after` the change. For YOLO that is the label line; for COCO the box as `[x, y, width, height]`, and for VOC as `[xmin, ymin, xmax, ymax]`. `after` is left out for a removal. |
 | `skipped[]` | object | An issue of a fixable rule that was left alone: its `rule`, `file`, `line` when known, and the `reason`. |
 | `manual` | object | The issues of the other rules, counted by rule. They need someone to decide; `labelint lint` lists them. |
+
+## `labelint rules --output json`
+
+`rules` writes a JSON array with one object per rule, or a single object when a rule name is given:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `code` | string | The rule code, as in lint reports (for example `box-out-of-bounds`). |
+| `severity` | string | Default severity: `error`, `warning` or `note`. |
+| `summary` | string | One-line explanation. |
+| `advice` | string | How to fix an issue of this rule. |
+| `fixable` | boolean | `true` when `labelint fix` fixes this rule. |

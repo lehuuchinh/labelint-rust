@@ -11,9 +11,29 @@ A rule that fires on a correct dataset is a bug. Please open an issue with:
 - the smallest label file (or COCO snippet) that triggers the issue;
 - why you think the data is fine (for example, which trainer accepts it).
 
+## Contributing without Rust
+
+Much of labelint's work happens outside the Rust code. `pip install labelint`
+gives you the binary, so for these you do not have to compile anything:
+
+| You know | What you can work on | Open issues |
+| --- | --- | --- |
+| Python | Benchmarks in `bench/`, the Python API, examples | [python](https://github.com/lehuuchinh/labelint-rust/issues?q=is%3Aissue+is%3Aopen+label%3A%22python%22) |
+| Jupyter | Colab notebooks in `examples/` | [python](https://github.com/lehuuchinh/labelint-rust/issues?q=is%3Aissue+is%3Aopen+label%3A%22python%22) |
+| JavaScript, HTML, CSS | The HTML report, `src/report.html`: one file, no framework, no build step | [javascript](https://github.com/lehuuchinh/labelint-rust/issues?q=is%3Aissue+is%3Aopen+label%3A%22javascript%22) |
+| TypeScript | An extension for VS Code | [typescript](https://github.com/lehuuchinh/labelint-rust/issues?q=is%3Aissue+is%3Aopen+label%3A%22typescript%22) |
+| YAML, Bash | The GitHub Action, `action.yml` | [github actions](https://github.com/lehuuchinh/labelint-rust/issues?q=is%3Aissue+is%3Aopen+label%3A%22github+actions%22) |
+| Docker | An image for CI systems other than GitHub Actions | [docker](https://github.com/lehuuchinh/labelint-rust/issues?q=is%3Aissue+is%3Aopen+label%3A%22docker%22) |
+| Another language than English | An introduction in `docs/i18n/` | [translation](https://github.com/lehuuchinh/labelint-rust/issues?q=is%3Aissue+is%3Aopen+label%3A%22translation%22) |
+| Datasets | Audit a public dataset and describe what is wrong with it in `docs/audits.md` | [#105](https://github.com/lehuuchinh/labelint-rust/issues/105) |
+
+Comment on an issue to take it; if nothing fits, open one with your idea.
+Branches, commits and pull requests work [as for the Rust code](#git-workflow).
+You can skip the `cargo` commands: CI runs them for you.
+
 ## Development
 
-You need Rust 1.88 or newer.
+For the Rust code, you need Rust 1.88 or newer.
 
 ```sh
 cargo build
@@ -30,11 +50,15 @@ and a build with the minimum supported Rust version.
 | Path | Contents |
 | --- | --- |
 | `src/model.rs` | The format-independent dataset model (`Dataset`, `Item`, `Annotation`). |
-| `src/io/` | Loaders: `yolo.rs`, `coco.rs`, `voc.rs`, and format detection in `mod.rs`. |
+| `src/io/` | Loaders: one file per format, and format detection and shared helpers in `mod.rs`. |
 | `src/rules.rs` | The list of rules, their severities and summaries. |
 | `src/lint.rs` | The checks. |
+| `src/obb.rs` | The geometry of oriented boxes. |
 | `src/phash.rs` | Perceptual hashing for duplicate and leakage detection. |
-| `src/predict.rs` | `lint --predictions`: reading a model's predictions and comparing them with the labels. |
+| `src/predict.rs` | `lint --predictions`: reading a detector's predictions and comparing them with the labels. |
+| `src/classify.rs` | The same for classification datasets and a classifier's probabilities. |
+| `src/suspect.rs` | `lint --embed`: comparing the labelled objects with each other. |
+| `src/dinov2.rs`, `src/matrix.rs` | The vision model behind it, and the matrix products it spends its time on. After a change, compare it with PyTorch: `LABELINT_DINOV2=model.safetensors cargo test --release -- --ignored`. |
 | `src/stats.rs`, `src/convert.rs`, `src/split.rs`, `src/fix.rs` | The other subcommands. |
 | `src/report.rs` | Text, JSON and GitHub Actions output. |
 | `src/draw.rs` | Drawing an image with its labels (`labelint show`). |

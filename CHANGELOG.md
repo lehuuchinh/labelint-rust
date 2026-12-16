@@ -6,6 +6,367 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-15
+
+### Added
+
+- labelint reads tracking videos in the MOT Challenge format, which MOT15 to
+  MOT20, DanceTrack, SportsMOT and CVAT's "MOT 1.1" export use: a folder per
+  video with `gt/gt.txt`, the frames in `img1/`, and `seqinfo.ini` and
+  `gt/labels.txt` when they are there. Give the video folder, a folder of
+  videos, or `MOT17/` with its splits. A box that evaluation ignores (flag 0)
+  counts as a crowd region, so `convert` writes it as one. MOT17 draws the
+  whole of a person who is partly out of the picture, so in MOT
+  `box-out-of-bounds` reports only boxes that miss the picture altogether,
+  and a sliver at the border is someone walking out, not a `tiny-box`.
+- Three rules check the objects that a video follows, in MOT and in CVAT for
+  video, whose track ids labelint now keeps:
+  - `repeated-track-id` (error): a track id on two boxes of one frame.
+    TrackEval stops at it.
+  - `track-class-change`: a track that changes class.
+  - `track-jump`: a box that lands far from where its track was going, or
+    changes size at once, compared with the steps just before and after.
+    Often another object took the id. `show --other` draws both frames.
+- `split` keeps the frames of each video in one split.
+
+On the ground truth of MOT17 and MOT20, with 40 mistakes of each kind planted
+three times over (`bench/tracks.py`), the track rules find 114 and 120 of 120
+id swaps, 118 and 120 boxes moved out of place, and every size typo, repeated
+id and class change, with no false alarm. The other rules find two tracks on
+one person in both datasets.
+
+### Changed
+
+- `tiny-box` and `extreme-aspect-ratio` leave out crowd regions (COCO
+  `iscrowd`), which trainers and evaluation ignore.
+
+## [0.14.0] - 2026-12-15
+
+### Added
+
+- A Colab notebook for classification datasets in class folders,
+  `examples/classification.ipynb`. By @sumitkhond111-del (#165).
+- `labelint completions <shell>` prints a completion script for bash, zsh,
+  fish or PowerShell. By @kanalia7355 (#168).
+- Shell completions now offer the rule names after `labelint rules` and
+  after `-A`/`--allow`. By @kanalia7355 (#175).
+- An example of labelint as a DVC stage before the training, in
+  `examples/dvc/`. By @Thien021103 (#176).
+- `labelint convert --to voc` writes Pascal VOC: one XML file per image in
+  `Annotations/`, the images of each split in `ImageSets/Main/<split>.txt`
+  and, with `--copy-images`, the images in `JPEGImages/`. Polygons and
+  oriented boxes become their bounding boxes, keypoints are left out, and
+  crowd regions are marked `difficult`. By @ndp-hust (#178), with fixes by
+  @sumitkhond111-del (#181): splits such as `train2017` go to `train.txt`, the
+  name VOC tools look for, and many images with one file name no longer slow
+  the writer down.
+
+### Fixed
+
+- `convert` no longer counts a box as clipped, or marks it `truncated` in VOC,
+  when it leaves the image by less than the two decimals it is written with.
+  The last digit of a YOLO file is often enough: COCO128 has 42 such boxes.
+  By @sumitkhond111-del (#181).
+
+## [0.13.1] - 2026-12-13
+
+### Added
+
+- A JSON Schema for `labelint.toml`, in `schemas/labelint.schema.json`. An
+  editor that reads it completes the settings and the rule names, shows what
+  they mean, and underlines mistakes while you type. In VS Code with Even
+  Better TOML, put this line at the top of the file:
+  `#:schema https://raw.githubusercontent.com/lehuuchinh/labelint-rust/main/schemas/labelint.schema.json`.
+  By @IBCDuc (#160).
+
+### Fixed
+
+- COCO files that give one category id to different classes: when `train` says
+  1 is `cat` and `val` says 1 is `dog`, `lint` now reports it
+  (`invalid-reference`) with both names and files. labelint used to take the
+  first file's name for both, so `stats` counted the dogs as cats and `convert`
+  wrote them as `cat` without a warning. Every command now goes by the names.
+  Reported by @piigii (#158).
+
+## [0.13.0] - 2026-12-12
+
+### Added
+
+- `lint --embed` finds wrong labels without a trained model (new rule
+  `suspect-class`). DINOv2-small turns every labelled object, or every image of
+  a class folder, into a vector, and labelint reports those that look like
+  another class. In african-wildlife (before its rebuild of 8 December) it
+  reports seven boxes, and all seven are wrong; in CIFAR-10 it finds 545 of 600
+  images moved to a wrong folder. The model runs on the CPU, inside labelint:
+  no Python, no GPU and no other library. labelint does not download the
+  weights (88 MB); it finds them in the Hugging Face cache or takes
+  `--embed-model FILE`.
+- labelint reads the files of two annotation tools, so mistakes can be found
+  before the dataset is exported and corrected where they were made:
+  `annotations.xml` of CVAT (for images and for video) and the JSON or JSON-MIN
+  export of Label Studio. Every command works on them except `fix`, which
+  leaves them alone. In coco128, dota8, carparts-seg, crack-seg, package-seg
+  and brain-tumor, written in both formats, `lint` finds the same box problems
+  as in the YOLO files, and a file with a million boxes takes 1.5 s.
+- `labelint convert` writes YOLO OBB from turned boxes. Label Studio's plain
+  YOLO export writes a turned box as if it were upright, and for a task with
+  several annotations it keeps the oldest without saying so; labelint says it.
+- New rule `not-checked` (note): what a CVAT or Label Studio file holds that
+  labelint does not check, such as lines and keypoints.
+- Oriented boxes (YOLO OBB, a class and four corners) are checked as what they
+  are, and not through the upright box around them. Corners on one line are a
+  `degenerate-box`, `tiny-box` and `extreme-aspect-ratio` measure the sides of
+  the turned box, and `duplicate-box` and `conflicting-labels` compare the
+  turned boxes, whatever corner each starts with. A dataset counts as oriented
+  when at least 90% of its polygons have four corners.
+- New rule `mixed-label-files` (error): a YOLO split has label files with boxes
+  and others with polygons. One such file is enough for Ultralytics to refuse
+  to train a segment or OBB model, and it says only how many rows there are;
+  labelint names the files.
+- A label line in DOTA's own format, or with the angle of an oriented box or a
+  confidence as a fifth value, now gets a `parse-error` that says what to write
+  instead.
+
+### Fixed
+
+- `box-out-of-bounds` is no longer reported for oriented boxes, which keep their
+  corners outside the image when an object is cut off at the border: it was
+  reported for 17 of the 133 boxes of Ultralytics' dota8. `labelint fix` would
+  have cut those corners off.
+- Two oriented boxes that cross are no longer a `duplicate-box` because the
+  upright boxes around them match.
+
+## [0.12.0] - 2026-12-12
+
+### Added
+
+- `labelint show --other IMAGE` draws a second image to the right of the
+  first, at the same height, with both sets of labels, to compare a duplicate
+  or leaked pair. `show_image` of `labelint mcp` takes it as `other_image`
+  (#142, by @jay23606; closes #54).
+- `labelint split` makes new splits of classification datasets: it copies the
+  images of class folders to `<out>/<split>/<class>/`, with each class in
+  proportion and near-identical images in one split. Every split gets a folder
+  for every class, so that torchvision and Ultralytics give the classes the
+  same ids. After an 80/20 split of CIFAR-10, `lint --deep` finds no val image
+  with a copy in train, and 424 of 12,000 with `--group none`.
+- `lint --predictions` works on classification datasets: give it a CSV file
+  with the probability of each class, or the files of Ultralytics
+  `yolo classify predict save_txt=True`, and it reports images that are
+  probably in the wrong class folder (`wrong-class`).
+- The HTML report can be reviewed with the keyboard: each picture is a button
+  that Tab reaches and Enter or Space opens, the left and right arrow keys (or
+  the Previous and Next buttons) step through the pictures of the current
+  filter, and closing the enlarged picture puts the focus back on the one that
+  was opened (#146, by @flaviomartil; closes #129).
+- The HTML report has a "Copy file list" button, which copies the files of all
+  issues that match the filters (#145, by @flaviomartil; closes #130).
+- A container image for `linux/amd64` and `linux/arm64`,
+  `ghcr.io/lehuuchinh/labelint`, is published with each release, starting with
+  this one (#147, by @flaviomartil; closes #136).
+- The GitHub Action can write the whole Markdown report to the job summary,
+  with a table per rule, instead of one line with the counts: set
+  `summary: full` (#144, by @flaviomartil; closes #131).
+- `examples/fiftyone_tags.py` opens a dataset in FiftyOne with the rule of each
+  issue as a tag on its image (#149, by @flaviomartil; closes #139).
+
+### Fixed
+
+- The GitHub Action works on the current Windows runners, which no longer have
+  the `unzip` command that it used to unpack labelint.
+- A classification dataset with its class folders in `images/`, such as
+  CUB-200 and Stanford Dogs, is no longer read as a YOLO dataset without
+  labels: labelint says to give it the `images` folder.
+- `labelint split` keeps copies that were moved, cropped or zoomed a little on
+  one side, as `lint --deep` has reported them as leaks since 0.10.0. On
+  tiger-pose, whose images are frames of one video, 42 of the 52 val and test
+  images had such a copy in an earlier split; now none has.
+
+## [0.11.0] - 2026-12-12
+
+### Added
+
+- New rule `class-id-gap` (error): class ids in `data.yaml` `names` do not run
+  from `0` to `n - 1` (or `names` is empty), which Ultralytics refuses before
+  training (#115, by @sumitkhond111-del; closes #100).
+- New rule `duplicate-class-name` (warning): reports classes that share the
+  same name after trimming spaces and ignoring case (#116, by
+  @sumitkhond111-del; closes #101).
+- New rule `same-source-in-splits` (warning): reports Roboflow exports of the
+  same source photo (`<source>.rf.<hash>.<ext>`) appearing in more than one
+  split, even without `--deep` or when augmentation changed the pixels; pairs
+  already confirmed as `split-leakage` by `--deep` are not reported twice
+  (#117, by @sumitkhond111-del; closes #102).
+- [examples/quickstart.ipynb](examples/quickstart.ipynb): a Colab quickstart
+  notebook that installs `labelint` via `pip`, lints Ultralytics'
+  `african-wildlife` dataset, inspects the JSON report, and renders a finding
+  with `labelint show` (#119, by @sumitkhond111-del; closes #106).
+- [bench/roboflow.py](bench/roboflow.py) counts `same-source-in-splits` too:
+  on carparts-seg with the Roboflow names, labelint now reports all 664 leaked
+  val and test images (391 in 0.10.0).
+- New rule `area-mismatch` (warning): the `area` of a COCO box differs from
+  its width x height by more than half, such as an `area` of 0 or one in
+  another unit. COCO evaluation sorts objects into small, medium and large by
+  `area`. Polygons and crowd regions, whose `area` is their own, are not
+  checked (#123, by @ducpt1409; closes #2).
+- `lint --output markdown` writes the findings as a pull-request comment: the
+  counts, then a table per rule with each issue's file, line and message,
+  collapsed when it lists more than 10. `--max-per-rule` limits the rows
+  (#124, by @duc1409-aiv; closes #3).
+- On a terminal, `lint`, `fix`, `stats`, `convert` and `split` show how far
+  they are on one line of stderr while they read image headers, hash images
+  and compare them, such as `comparing images 41,000/60,000`. The line is
+  erased when the step ends, and nothing is written when stderr is not a
+  terminal (#31, by @mir-ashiq; closes #9).
+- [docs/audits.md](docs/audits.md): the audit of Ultralytics' tiger-pose, where
+  52 of the 53 val images are a frame or two from a train frame (#125, by
+  @flaviomartil).
+
+### Changed
+
+- `lint --deep` reuses block sums and split ranks when looking for moved
+  copies, without changing which candidates are checked: on CIFAR-10 it takes
+  about 13 s instead of 15 s (#120, by @friedman-max).
+- `labelint stats`: format class balance ratios below `10x` with two decimals
+  (dropping trailing zeros, e.g. `1.05x`, `1.96x`, `2.03x`, `2x`); ratios
+  from `10x` up remain whole numbers (#118, by @sumitkhond111-del; closes
+  #103).
+- Library: `LintOptions` has a `progress` field (false by default), and
+  `lint::probe_sizes`, `phash::find_duplicates` and
+  `phash::near_duplicate_links` take a `progress` argument (#31).
+
+### Fixed
+
+- `labelint show` and the `show_image` tool of `labelint mcp` turn the picture
+  as its EXIF orientation tag says before drawing the labels, so boxes on
+  phone photos stored sideways land where they belong (#122, by @ducpt98work;
+  closes #77).
+
+## [0.10.0] - 2026-12-10
+
+### Added
+
+- `lint --deep` finds copies in a later split that were moved, cropped or
+  zoomed a little, and perhaps mirrored: candidates are picked by their 8 x 8
+  block means, whole or cut to the middle 84%, and confirmed on the pixels at
+  about 640 shifts and zooms. On ciFAIR's hand-checked list of the 1,177
+  CIFAR-10 and CIFAR-100 test images with a near-copy in train, it finds 559
+  (153 before), and it reports 211 that the list misses, 209 of which show
+  the same photo (#104). On the planted benchmark, it finds 68% of copies with
+  8% cut from every side (0% before) and 68% of copies tilted by 3 degrees
+  (13% before), with no false alarm. The search compares every later image
+  with every earlier one, so its cost grows with the product of the split
+  sizes: on CIFAR, 10,000 test against 50,000 training images, `lint --deep`
+  takes 16 s instead of 3.4 s (#112).
+- [bench/cifair.py](bench/cifair.py) scores leakage on CIFAR-10 and
+  CIFAR-100 against ciFAIR.
+- [docs/classification.md](docs/classification.md): a guide to class-folder
+  datasets, with a runnable example of `lint` and `stats` (#110, by
+  @friedman-max; closes #107).
+
+## [0.9.0] - 2026-12-10
+
+### Added
+
+- New rule `class-count-mismatch` (error): `nc` in `data.yaml` disagrees with
+  the number of classes in `names`, which Ultralytics refuses before training
+  (#93, by @sumitkhond111-del; closes #78).
+- New rule `ignored-image-file` (warning): in a class-folder dataset, warns
+  about picture files that torchvision's `ImageFolder` skips (`.heic`, `.avif`,
+  `.gif`, `.heif`, `.jfif`, `.dng`, `.mpo`, `.pfm`) (#94, by
+  @sumitkhond111-del; closes #79).
+- `labelint rules --output json` prints the rule list (or a single rule when
+  named) as JSON with `code`, `severity`, `summary`, `advice` and `fixable`
+  (#95, by @sumitkhond111-del; closes #80).
+- `labelint stats` now reports class balance (`class balance: largest ...`) in
+  text output and `class_balance` (`largest`, `smallest`, `ratio`) in JSON
+  (#96, by @sumitkhond111-del; closes #81).
+- `labelint init [DIR]` writes a starter `labelint.toml` with every setting
+  commented out at its default value, and refuses to overwrite an existing file
+  (#97, by @sumitkhond111-del; closes #83).
+- New rule `class-missing-in-split` (warning): a class that has boxes in one
+  split but none in a validation or test split cannot be evaluated there, as
+  its AP is undefined and mAP silently leaves it out. Splits with no label
+  files at all, such as a test split shipped as images only, are skipped
+  (#61, by @ngovanquang; closes #1).
+
+### Changed
+
+- `unused-class` is reported once per dataset instead of once per class:
+  "68 of 80 classes have no annotations: bicycle (1), fire hydrant (10), ...",
+  so one line per class no longer buries everything else in the report on
+  small samples and partial exports (#76, by @viwe-monai; closes #19). The
+  text report shortens long class lists at a list separator; the JSON report
+  keeps all of them. The baseline key includes the message, so a baseline
+  that holds `unused-class` entries needs `--write-baseline` once after this
+  change.
+
+### Fixed
+
+- `empty-class-folder` also reports a class folder that holds only pictures
+  torchvision's `ImageFolder` skips, such as `.heic` photos: torchvision finds
+  no file to load in it and refuses the split. labelint counted them as
+  images and said nothing (#98).
+- Image size probing now respects the EXIF orientation tag: `size-mismatch`
+  and `box-out-of-bounds` no longer fire on phone photos stored with
+  orientations 5–8 (width and height swapped) (#75, by @viwe-monai;
+  closes #6).
+
+## [0.8.0] - 2026-12-09
+
+### Added
+
+- `--deep` reports `conflicting-labels` when copies of an image in a
+  classification dataset are in folders of different classes, and names both
+  classes. One of the two labels is wrong, and the model learns it or is
+  scored against it. In Imagewoof (imagewoof2-320), six photos are in two
+  breed folders each, three of them across train and val: a puppy is a
+  Shih-Tzu in val and a Border terrier in train. @yztutu wrote the first
+  version of this check in #73 (closes #67).
+- `empty-class-folder` reports a class folder with no images in a split,
+  which torchvision's `ImageFolder` refuses to load (#71, by @yztutu;
+  closes #65).
+
+### Fixed
+
+- `--deep` no longer takes different handwritten digits, sketches and other
+  strokes on a dark ground for copies of each other. On MNIST, 0.7.0
+  reported 2,689 test images as leaked from train and 13,012 duplicates,
+  different digits by different hands, `1`s in nearly half of them; there
+  are none now. Images
+  that are half dark or more are hashed and compared on thumbnails made with
+  a symmetric filter, and a pair of them counts as copies only when their
+  strokes correlate 0.99 or more, which also finds their mirrored and
+  re-encoded copies: of 40 copies planted in MNIST, 0.7.0 found 22 with 6
+  false alarms, and labelint now finds all 40 with none. On brain MRI scans,
+  neighbouring slices of one scan are no longer reported as copies. Copies of
+  such images tilted by 3 degrees are missed now, as they mostly are on
+  other images.
+- `--deep` compares images that are half white or more, such as product
+  photos and clip art on a white background, the way it compares strokes on
+  a dark ground: on their negative, hashed with a symmetric filter and
+  confirmed on their ink, the pixels that are not white. Objects of the same
+  outline, such as bottles, were taken for copies on the shared white
+  around them. In CIFAR-100, judged by eye, 10 such pairs are gone and about
+  20 real copies are found that were missed; 5 copies moved by a pixel or
+  two are missed now, and different cockroaches with their legs spread the
+  same way can still pass. In CIFAR-10, 8 copies are new and 2 are missed.
+  Of 456 copies of 76 objects on white, mirrored, enlarged, blurred, made
+  30% brighter or re-encoded as JPEG, labelint found 241 before and 421 now.
+- A copy of a nearly symmetric image, such as a brain scan, mirrored or
+  turned, is found even when its hashes match better unturned: the pixels
+  are checked at every turn the hashes allow.
+
+### Changed
+
+- `--deep` is faster and needs far less memory on large sets of look-alike
+  images. On MNIST (70,000 images) it takes 45 s instead of 207 s and peaks
+  at 462 MB instead of 2.1 GB; on Fashion-MNIST, 59 s and 388 MB instead of
+  84 s and 1.1 GB. Each image now looks up and confirms its own candidate
+  copies, in parallel, without a table of all candidate pairs.
+
+## [0.7.0] - 2026-12-08
+
 ### Added
 
 - Image classification datasets with one folder per class, as torchvision's
@@ -20,13 +381,13 @@ All notable changes to this project are documented here. The format follows
   relative to the dataset folder, so they can be reviewed or applied with
   `git apply` or `patch -p1`. It keeps CRLF line endings and stays fast on
   large COCO files (#60, by @Aadithya-kl; closes #55).
-- `class-folders-differ` reports when the class folders of a split are not
-  the same as those of the training split, which shifts the class ids
-  torchvision assigns in that split (closes #66).
 - `stats` counts YOLO label files that have no image
   (`labels_without_image`), which `lint` reports as `missing-image`, and its
   JSON starts with `schema` and `labelint` like the other reports (#57, by
   @suirindo).
+- `hidden-class-folder` warns about hidden folders in a split, such as
+  `.ipynb_checkpoints`, which torchvision's `ImageFolder` reads as a class
+  (closes #64).
 - [bench/](bench/README.md): scripts that measure how many problems labelint
   finds on datasets where the answer is known. `planted.py` plants label and
   file problems and changed copies of training images in a copy of a real

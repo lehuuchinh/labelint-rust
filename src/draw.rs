@@ -6,10 +6,10 @@
 //! highlighted in red, and the picture can be cropped around it.
 
 use image::imageops::{self, FilterType};
-use image::{Rgb, RgbImage};
+use image::{DynamicImage, ImageDecoder, ImageReader, Rgb, RgbImage};
 
 use crate::error::{Error, Result};
-use crate::model::{Annotation, Dataset, Item, Shape, Space, display_path};
+use crate::model::{Annotation, Dataset, Format, Item, Shape, Space, display_path};
 
 /// What to draw.
 #[derive(Debug, Clone, Copy)]
@@ -84,6 +84,16 @@ pub fn find_item(ds: &Dataset, name: &str) -> Option<usize> {
     }
 }
 
+/// Decodes the image at `path` and turns it as its EXIF orientation tag says,
+/// the way viewers and trainers show it and its labels are drawn for it.
+pub(crate) fn open_upright(path: &std::path::Path) -> image::ImageResult<DynamicImage> {
+    let mut decoder = ImageReader::open(path)?.into_decoder()?;
+    let orientation = decoder.orientation()?;
+    let mut picture = DynamicImage::from_decoder(decoder)?;
+    picture.apply_orientation(orientation);
+    Ok(picture)
+}
+
 /// Draws image `index` of `ds` with its labels.
 pub fn draw(ds: &Dataset, index: usize, opts: &DrawOptions) -> Result<Drawing> {
     let item = ds
@@ -99,7 +109,7 @@ pub fn draw(ds: &Dataset, index: usize, opts: &DrawOptions) -> Result<Drawing> {
             item.annotations.len()
         )));
     }
-    let picture = image::open(&item.image_path)
+    let picture = open_upright(&item.image_path)
         .map_err(|e| Error::Invalid(format!("cannot read `{}`: {e}", item.image_display())))?
         .to_rgb8();
     let (iw, ih) = picture.dimensions();
@@ -177,7 +187,7 @@ pub fn draw(ds: &Dataset, index: usize, opts: &DrawOptions) -> Result<Drawing> {
         let Some(b) = boxes[k] else { continue };
         let (x0, y0) = to_canvas(b[0], b[1]);
         let (x1, y1) = to_canvas(b[2], b[3]);
-        if ann.shape != Shape::Polygon || lit {
+        if !matches!(ann.shape, Shape::Polygon | Shape::OrientedBox) || lit {
             rect(&mut canvas, (x0, y0), (x1, y1), t, color);
         }
         for (x, y) in pixel_keypoints(ann, iw, ih) {
@@ -207,6 +217,42 @@ pub fn draw(ds: &Dataset, index: usize, opts: &DrawOptions) -> Result<Drawing> {
         image: canvas,
         legend,
     })
+}
+
+/// Puts `second` to the right of `first`, scaled to the height of `first`,
+/// with a small gap, to compare two copies. The legends follow one another.
+///
+/// When that would make `second` wider than `max_side`, both get the lower
+/// height at which it fits, so that a wide image next to a tall one does not
+/// make a huge picture.
+pub fn side_by_side(first: Drawing, second: Drawing, max_side: u32) -> Drawing {
+    const GAP: u32 = 8;
+    let scale = |size: u32, by: u32, of: u32| {
+        (u64::from(size) * u64::from(by) / u64::from(of.max(1))).max(1) as u32
+    };
+    let (first, second, legend) = (
+        first.image,
+        second.image,
+        format!("{}{}", first.legend, second.legend),
+    );
+    let fits = scale(second.height(), max_side, second.width());
+    let h = first.height().min(fits);
+    let at_height = |image: RgbImage| {
+        if image.height() == h {
+            return image;
+        }
+        let w = scale(image.width(), h, image.height());
+        imageops::resize(&image, w, h, FilterType::Triangle)
+    };
+    let (first, second) = (at_height(first), at_height(second));
+    let x = first.width() + GAP;
+    let mut canvas = RgbImage::from_pixel(x + second.width(), h, Rgb([32, 32, 32]));
+    imageops::overlay(&mut canvas, &first, 0, 0);
+    imageops::overlay(&mut canvas, &second, i64::from(x), 0);
+    Drawing {
+        image: canvas,
+        legend,
+    }
 }
 
 /// The box of an object in image pixels, or `None` without a known size.
@@ -410,6 +456,7 @@ fn legend(
         let shape = match ann.shape {
             Shape::Box => String::new(),
             Shape::Polygon => String::from(", polygon"),
+            Shape::OrientedBox => String::from(", oriented box"),
             Shape::Keypoints => String::from(", with keypoints"),
         };
         // The values as a YOLO line writes them, to spot typos.
@@ -428,6 +475,7 @@ fn legend(
         };
         let at = match (ann.line, ann.source_id) {
             (Some(l), _) => format!(", line {l}"),
+            (None, Some(n)) if ds.format == Format::LabelStudio => format!(", region {n}"),
             (None, Some(id)) => format!(", annotation id {id}"),
             _ => String::new(),
         };

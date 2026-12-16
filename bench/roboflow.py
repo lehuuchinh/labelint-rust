@@ -10,9 +10,10 @@ an image in val or test whose source photo also has a version in an earlier
 split (train, or val for test) is a known leak, whoever looks at the pixels.
 
 This lints the dataset with `--deep` and counts how many of those leaks
-labelint reports as `split-leakage`. labelint also reads Roboflow names, so
-with `--hide-names` the images are linked into WORK_DIR under neutral names
-first, and only the pixels are left to find the copies.
+labelint reports: as `split-leakage` when the pixels match, or as
+`same-source-in-splits` from the names alone. With `--hide-names` the images
+are linked into WORK_DIR under neutral names first, and only the pixels are
+left to find the copies.
 
 Images flagged without a shared source name are listed too: they can be real
 near-copies of different photos, so check them by eye before calling them
@@ -115,15 +116,24 @@ def main():
         lint_data.write_text(yaml_text, encoding="utf-8")
 
     report, seconds = lint(args.labelint, lint_data)
-    flagged = set()
-    for issue in report["issues"]:
-        if issue["rule"] != "split-leakage" or "file" not in issue:
-            continue
-        parts = issue["file"].replace("\\", "/").split("/")
+    def image_of(path):
+        parts = path.replace("\\", "/").split("/")
         key = (parts[-2], parts[-1])
-        flagged.add(shown.get(key, key))
+        return shown.get(key, key)
 
-    found = truth & flagged
+    flagged = set()
+    named = set()
+    for issue in report["issues"]:
+        if issue["rule"] == "split-leakage" and "file" in issue:
+            flagged.add(image_of(issue["file"]))
+        elif issue["rule"] == "same-source-in-splits":
+            # The message ends with every file of the source, in parentheses.
+            listed = issue["message"].split("from one photo (", 1)[1][:-1]
+            named |= {image_of(p) for p in listed.split(", ")}
+
+    # The rule names the training copies too; count the leaked ones.
+    named = (named & truth) - flagged
+    found = truth & (flagged | named)
     extra = sorted(flagged - truth)
     rows = [f"labelint {report.get('labelint', '?')}, `lint --deep` on `{root.name}`"
             + (" with the image names hidden" if args.hide_names else ""), "",
@@ -137,14 +147,16 @@ def main():
         hit = sum(1 for s, _ in found if s == split)
         rows.append(f"| {split} | {n} | {leaked} | {hit} |")
     rate = f" ({len(found) / len(truth):.1%})" if truth else ""
-    rows += ["", f"Found {len(found)} of {len(truth)} leaked images{rate}.",
+    rows += ["", f"Found {len(found)} of {len(truth)} leaked images{rate}: "
+             f"{len(found) - len(named)} as `split-leakage` and {len(named)} more as "
+             "`same-source-in-splits`.",
              f"Flagged without a shared source name: {len(extra)} (check by eye).",
              f"Time: {seconds:.2f} s."]
     text = "\n".join(rows) + "\n"
     suffix = "-hidden" if args.hide_names else ""
     (work / f"results{suffix}.md").write_text(text, encoding="utf-8")
     (work / f"missed{suffix}.json").write_text(
-        json.dumps(sorted(truth - flagged), indent=1), encoding="utf-8")
+        json.dumps(sorted(truth - found), indent=1), encoding="utf-8")
     (work / f"extra{suffix}.json").write_text(json.dumps(extra, indent=1), encoding="utf-8")
     print(text)
 

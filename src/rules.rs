@@ -45,6 +45,12 @@ pub enum Rule {
     ParseError,
     /// A YOLO label file mixes box and polygon rows.
     MixedLabelRows,
+    /// A YOLO split has label files with boxes and label files with polygons.
+    MixedLabelFiles,
+    /// `nc` in `data.yaml` does not match the number of entries in `names`.
+    ClassCountMismatch,
+    /// Class ids in `data.yaml` `names` do not run from 0 to n-1 (or `names` is empty).
+    ClassIdGap,
     /// A class id is negative or not defined in the class list.
     ClassOutOfRange,
     /// A YOLO coordinate is outside the range Ultralytics accepts (`[-0.01, 1.01]`).
@@ -63,7 +69,8 @@ pub enum Rule {
     ImageTooSmall,
     /// The image size written in the annotation differs from the real image.
     SizeMismatch,
-    /// A COCO file has duplicate ids or dangling references.
+    /// A COCO file has duplicate ids or dangling references, or gives a
+    /// category id to another class than an earlier file does.
     InvalidReference,
     /// An image has no label file.
     MissingLabel,
@@ -77,32 +84,61 @@ pub enum Rule {
     TinyBox,
     /// A box is extremely thin.
     ExtremeAspectRatio,
+    /// A COCO annotation's `area` is far from its box's width x height.
+    AreaMismatch,
     /// A class is defined but never used.
     UnusedClass,
+    /// Two classes share the same name (ignoring case and outer spaces).
+    DuplicateClassName,
+    /// A hidden folder inside a split is a class for torchvision's ImageFolder.
+    HiddenClassFolder,
+    /// A picture file in a class folder has an extension torchvision's ImageFolder skips.
+    IgnoredImageFile,
+    /// A class folder holds no images, so torchvision's ImageFolder refuses
+    /// to load the split.
+    EmptyClassFolder,
+    /// A class has boxes in some split but none in an evaluation split.
+    ClassMissingInSplit,
+    /// A track id is on two boxes of one video frame.
+    RepeatedTrackId,
+    /// A track changes class from one frame to another.
+    TrackClassChange,
+    /// A track's box jumps far, or changes size at once, between two frames.
+    TrackJump,
     /// Class names could not be found, so class ids cannot be validated.
     NoClassNames,
+    /// A CVAT or Label Studio file holds things labelint does not check, such
+    /// as lines and keypoints.
+    NotChecked,
     /// Two images in the same split are (near-)identical.
     DuplicateImage,
     /// The same image appears in two different splits.
     SplitLeakage,
+    /// Roboflow exports of one source photo appear in more than one split.
+    SameSourceInSplits,
     /// The class folders of a split are not the same as those of the training
     /// split, so torchvision numbers the classes differently in each split.
     ClassFoldersDiffer,
     /// A model finds an object where no box is labelled (`--predictions`).
     UnlabeledObject,
-    /// A model sees a labelled object as another class (`--predictions`).
+    /// A model sees a labelled object or image as another class (`--predictions`).
     WrongClass,
     /// A model's box for the same class only partly overlaps the label (`--predictions`).
     MisplacedBox,
+    /// An object or image looks like those of another class (`--embed`).
+    SuspectClass,
     /// Predictions that cannot be read or match no image (`--predictions`).
     UnusablePrediction,
 }
 
 impl Rule {
     /// All rules, in documentation order.
-    pub const ALL: [Rule; 27] = [
+    pub const ALL: [Rule; 42] = [
         Rule::ParseError,
         Rule::MixedLabelRows,
+        Rule::MixedLabelFiles,
+        Rule::ClassCountMismatch,
+        Rule::ClassIdGap,
         Rule::ClassOutOfRange,
         Rule::NotNormalized,
         Rule::DegenerateBox,
@@ -119,14 +155,26 @@ impl Rule {
         Rule::ConflictingLabels,
         Rule::TinyBox,
         Rule::ExtremeAspectRatio,
+        Rule::AreaMismatch,
         Rule::UnusedClass,
+        Rule::DuplicateClassName,
+        Rule::HiddenClassFolder,
+        Rule::IgnoredImageFile,
+        Rule::EmptyClassFolder,
+        Rule::ClassMissingInSplit,
+        Rule::RepeatedTrackId,
+        Rule::TrackClassChange,
+        Rule::TrackJump,
         Rule::NoClassNames,
+        Rule::NotChecked,
         Rule::DuplicateImage,
         Rule::SplitLeakage,
+        Rule::SameSourceInSplits,
         Rule::ClassFoldersDiffer,
         Rule::UnlabeledObject,
         Rule::WrongClass,
         Rule::MisplacedBox,
+        Rule::SuspectClass,
         Rule::UnusablePrediction,
     ];
 
@@ -135,6 +183,9 @@ impl Rule {
         match self {
             Rule::ParseError => "parse-error",
             Rule::MixedLabelRows => "mixed-label-rows",
+            Rule::MixedLabelFiles => "mixed-label-files",
+            Rule::ClassCountMismatch => "class-count-mismatch",
+            Rule::ClassIdGap => "class-id-gap",
             Rule::ClassOutOfRange => "class-out-of-range",
             Rule::NotNormalized => "not-normalized",
             Rule::DegenerateBox => "degenerate-box",
@@ -151,14 +202,26 @@ impl Rule {
             Rule::ConflictingLabels => "conflicting-labels",
             Rule::TinyBox => "tiny-box",
             Rule::ExtremeAspectRatio => "extreme-aspect-ratio",
+            Rule::AreaMismatch => "area-mismatch",
             Rule::UnusedClass => "unused-class",
+            Rule::DuplicateClassName => "duplicate-class-name",
+            Rule::HiddenClassFolder => "hidden-class-folder",
+            Rule::IgnoredImageFile => "ignored-image-file",
+            Rule::EmptyClassFolder => "empty-class-folder",
+            Rule::ClassMissingInSplit => "class-missing-in-split",
+            Rule::RepeatedTrackId => "repeated-track-id",
+            Rule::TrackClassChange => "track-class-change",
+            Rule::TrackJump => "track-jump",
             Rule::NoClassNames => "no-class-names",
+            Rule::NotChecked => "not-checked",
             Rule::DuplicateImage => "duplicate-image",
             Rule::SplitLeakage => "split-leakage",
+            Rule::SameSourceInSplits => "same-source-in-splits",
             Rule::ClassFoldersDiffer => "class-folders-differ",
             Rule::UnlabeledObject => "unlabeled-object",
             Rule::WrongClass => "wrong-class",
             Rule::MisplacedBox => "misplaced-box",
+            Rule::SuspectClass => "suspect-class",
             Rule::UnusablePrediction => "unusable-prediction",
         }
     }
@@ -168,15 +231,20 @@ impl Rule {
         match self {
             Rule::ParseError
             | Rule::MixedLabelRows
+            | Rule::MixedLabelFiles
+            | Rule::ClassCountMismatch
+            | Rule::ClassIdGap
             | Rule::ClassOutOfRange
             | Rule::NotNormalized
             | Rule::DegenerateBox
             | Rule::MissingImage
             | Rule::ImagesNotFound
             | Rule::CorruptImage
+            | Rule::EmptyClassFolder
             | Rule::ImageTooSmall
             | Rule::SizeMismatch
             | Rule::InvalidReference
+            | Rule::RepeatedTrackId
             | Rule::SplitLeakage
             | Rule::ClassFoldersDiffer => Severity::Error,
             Rule::BoxOutOfBounds
@@ -185,12 +253,23 @@ impl Rule {
             | Rule::ConflictingLabels
             | Rule::TinyBox
             | Rule::ExtremeAspectRatio
+            | Rule::AreaMismatch
             | Rule::UnusedClass
+            | Rule::DuplicateClassName
+            | Rule::HiddenClassFolder
+            | Rule::IgnoredImageFile
+            | Rule::ClassMissingInSplit
+            | Rule::TrackClassChange
+            | Rule::TrackJump
             | Rule::DuplicateImage
+            | Rule::SameSourceInSplits
             | Rule::UnlabeledObject
             | Rule::WrongClass
-            | Rule::MisplacedBox => Severity::Warning,
-            Rule::EmptyLabel | Rule::NoClassNames | Rule::UnusablePrediction => Severity::Note,
+            | Rule::MisplacedBox
+            | Rule::SuspectClass => Severity::Warning,
+            Rule::EmptyLabel | Rule::NoClassNames | Rule::NotChecked | Rule::UnusablePrediction => {
+                Severity::Note
+            }
         }
     }
 
@@ -201,6 +280,15 @@ impl Rule {
             Rule::MixedLabelRows => {
                 "YOLO label file mixes box and polygon rows; Ultralytics skips the image."
             }
+            Rule::MixedLabelFiles => {
+                "YOLO split has label files with boxes and others with polygons; Ultralytics refuses to train a segment or OBB model."
+            }
+            Rule::ClassCountMismatch => {
+                "`nc` in data.yaml does not match the number of names; Ultralytics refuses the file."
+            }
+            Rule::ClassIdGap => {
+                "Class ids in data.yaml `names` do not run from 0 to n-1; Ultralytics refuses the file."
+            }
             Rule::ClassOutOfRange => "Class id is negative or not defined in the class list.",
             Rule::NotNormalized => {
                 "YOLO coordinate outside [-0.01, 1.01]; Ultralytics skips the whole image."
@@ -208,22 +296,59 @@ impl Rule {
             Rule::DegenerateBox => "Box has zero or negative width or height.",
             Rule::BoxOutOfBounds => "Box extends beyond the image border.",
             Rule::MissingImage => "Annotation refers to an image file that does not exist.",
-            Rule::ImagesNotFound => "A split or COCO file points to images that cannot be found.",
+            Rule::ImagesNotFound => {
+                "A split or annotation file points to images that cannot be found."
+            }
             Rule::CorruptImage => "Image file cannot be read or decoded.",
             Rule::ImageTooSmall => "Image is smaller than 10 pixels; Ultralytics skips it.",
             Rule::SizeMismatch => "Image size in the annotation differs from the real image.",
-            Rule::InvalidReference => "COCO file has duplicate ids or dangling references.",
+            Rule::InvalidReference => {
+                "COCO file has duplicate ids, dangling references, or a category id that is another class in another file."
+            }
             Rule::MissingLabel => "Image has no label file (trainers treat it as background).",
             Rule::EmptyLabel => "Label file is empty (background image).",
             Rule::DuplicateBox => "Two boxes of the same class cover the same object.",
-            Rule::ConflictingLabels => "Two boxes of different classes cover the same object.",
+            Rule::ConflictingLabels => {
+                "Two boxes of different classes cover the same object, or copies of an image are in different classes (--deep)."
+            }
             Rule::TinyBox => "Box is smaller than --min-box pixels in width or height.",
             Rule::ExtremeAspectRatio => "Box aspect ratio is above --max-aspect.",
+            Rule::AreaMismatch => {
+                "COCO `area` of a box differs from its width x height by more than half."
+            }
             Rule::UnusedClass => "Class is defined but has no annotations.",
+            Rule::DuplicateClassName => {
+                "Two classes share the same name (ignoring case and outer spaces)."
+            }
+            Rule::HiddenClassFolder => {
+                "Hidden folder in a split is a class for torchvision's ImageFolder."
+            }
+            Rule::IgnoredImageFile => {
+                "Picture file in a class folder has an extension torchvision's ImageFolder skips."
+            }
+            Rule::EmptyClassFolder => {
+                "Class folder has no images; torchvision's ImageFolder refuses to load the split."
+            }
+            Rule::ClassMissingInSplit => {
+                "Class has boxes in training but none in a validation or test split."
+            }
+            Rule::RepeatedTrackId => {
+                "Track id is on two boxes of one video frame; TrackEval refuses the file."
+            }
+            Rule::TrackClassChange => "Track changes class from one frame to another.",
+            Rule::TrackJump => {
+                "Track's box jumps far, or changes size at once, between two frames."
+            }
             Rule::NoClassNames => "Class names not found, so class ids cannot be validated.",
+            Rule::NotChecked => {
+                "CVAT or Label Studio annotations that labelint does not check, such as lines and keypoints."
+            }
             Rule::DuplicateImage => "Near-identical images inside one split (--deep).",
             Rule::SplitLeakage => {
                 "The same image (or, with --deep, a near-identical one) is in two splits."
+            }
+            Rule::SameSourceInSplits => {
+                "Roboflow exports of one source photo appear in more than one split."
             }
             Rule::ClassFoldersDiffer => {
                 "Class folders differ between splits, so torchvision numbers the classes differently in each split."
@@ -231,10 +356,13 @@ impl Rule {
             Rule::UnlabeledObject => {
                 "A model finds an object where no box is labelled (--predictions)."
             }
-            Rule::WrongClass => "A model sees a labelled object as another class (--predictions).",
+            Rule::WrongClass => {
+                "A model sees a labelled object or image as another class (--predictions)."
+            }
             Rule::MisplacedBox => {
                 "A model's box for the same class only partly overlaps the label (--predictions)."
             }
+            Rule::SuspectClass => "An object or image looks like those of another class (--embed).",
             Rule::UnusablePrediction => {
                 "Predictions that cannot be read or match no image (--predictions)."
             }
@@ -252,6 +380,15 @@ impl Rule {
             Rule::MixedLabelRows => {
                 "Use one kind of row in each file: for a detection dataset, replace the polygons with their bounding boxes; for a segmentation dataset, write the boxes as four-corner polygons."
             }
+            Rule::MixedLabelFiles => {
+                "Use one kind of label in the whole split. For a segment or OBB model, label the listed images again, or write each box as its four corners: `class x1 y1 x2 y2 x3 y3 x4 y4`. For a detection model, replace the polygons with their bounding boxes. A single file with boxes is enough to stop the training of a segment or OBB model."
+            }
+            Rule::ClassCountMismatch => {
+                "Update `nc` in data.yaml to match the number of classes in `names`, or remove `nc` (Ultralytics infers it from `names`)."
+            }
+            Rule::ClassIdGap => {
+                "Renumber the mapping keys in `names` from 0 to n-1 without gaps (or list the names as a YAML array), and update the class ids in the label files to match."
+            }
             Rule::ClassOutOfRange => {
                 "Add the class to the class list (`names` in data.yaml, classes.txt or the COCO categories), or give the object a class that exists. YOLO class ids start at 0."
             }
@@ -268,7 +405,7 @@ impl Rule {
                 "Restore the image, or remove the label file or annotation if the image was deleted on purpose."
             }
             Rule::ImagesNotFound => {
-                "Point labelint at the images: correct `path`, `train` and `val` in data.yaml, or pass `--images DIR` with a COCO file."
+                "Point labelint at the images: correct `path`, `train` and `val` in data.yaml, or pass `--images DIR` with a COCO, CVAT or Label Studio file."
             }
             Rule::CorruptImage => {
                 "Download or export the image again. A Git LFS pointer means the images were never fetched: run `git lfs pull`."
@@ -280,7 +417,7 @@ impl Rule {
                 "Find out which size is right. If the image was resized after labelling, scale the boxes by the ratio of the sizes or export the labels again. If the size in the annotation is wrong (EXIF rotation is a common cause), correct its width and height."
             }
             Rule::InvalidReference => {
-                "Give every image and annotation its own id, and remove annotations that point at an image or category that does not exist."
+                "Give every image and annotation its own id, and remove annotations that point at an image or category that does not exist. Give each class the same category id in every file: trainers read the ids, so a class with another id in the validation file is scored as another class. `labelint convert` goes by the names and writes one class list for all splits."
             }
             Rule::MissingLabel => {
                 "If the image shows none of the dataset's objects, this is fine: trainers use it as a background image (create an empty label file, or allow the rule). Otherwise, label it."
@@ -292,7 +429,7 @@ impl Rule {
                 "Remove the extra box. `labelint fix` removes the second copy of a box, and of a polygon or pose object when it is an exact copy."
             }
             Rule::ConflictingLabels => {
-                "Look at the object, decide which class is right and remove the other box. If an object can belong to two classes, allow the rule."
+                "Look at the object, decide which class is right and remove the other box. In a classification dataset, copies of one image are in folders of different classes: look at the image, keep one copy in the folder of the right class and delete the others. If an object can belong to two classes, allow the rule."
             }
             Rule::TinyBox => {
                 "Check whether there is an object. Boxes this small are often slips of the mouse: remove them, or draw the object again."
@@ -300,11 +437,41 @@ impl Rule {
             Rule::ExtremeAspectRatio => {
                 "Check the box: very thin boxes are often a drag that went wrong. Draw it again or remove it. If such objects are expected (poles, cables), raise --max-aspect or allow the rule."
             }
+            Rule::AreaMismatch => {
+                "COCO evaluation sorts objects into small, medium and large by `area`, so this object may be counted in the wrong one. Set `area` to the box's width x height; an exporter that writes 0 or another unit usually does it for every box."
+            }
             Rule::UnusedClass => {
                 "Remove the class from the list (YOLO ids after it then shift by one), or label objects of that class."
             }
+            Rule::DuplicateClassName => {
+                "Merge the duplicate classes into one id and update the annotations to use it, or rename one of the classes if they are distinct."
+            }
+            Rule::HiddenClassFolder => {
+                "Delete the hidden folder or move it out of the dataset. torchvision's ImageFolder takes every subfolder of a split as a class, hidden ones included, so `.ipynb_checkpoints` becomes class 0 and shifts every real class by one."
+            }
+            Rule::IgnoredImageFile => {
+                "Convert the file to JPEG or PNG (or another extension torchvision's ImageFolder reads: .jpg, .jpeg, .png, .ppm, .bmp, .pgm, .tif, .tiff, .webp), or remove it if it is not meant to be trained on."
+            }
+            Rule::EmptyClassFolder => {
+                "Add images of that class to the folder, or remove the folder. A folder counts as empty when torchvision's ImageFolder loads none of its files: when they are not images, or only pictures it skips, such as `.heic` (convert those to JPEG or PNG)."
+            }
+            Rule::ClassMissingInSplit => {
+                "The class cannot be evaluated on that split: its AP is undefined and mAP silently leaves it out. Move or label some images with the class in the split, or split again with `labelint split`. If the class is not meant to be evaluated, allow the rule."
+            }
+            Rule::RepeatedTrackId => {
+                "A track id stands for one object, so it can have one box per frame. Give one of the two boxes the id of the object it is on, or a new id, or delete it if it is a copy. TrackEval stops with \"Ground-truth has the same ID more than once in a single timestep\" until this is fixed, and trackers learn two objects as one."
+            }
+            Rule::TrackClassChange => {
+                "An object keeps its class through the video. Give the whole track the right class; when a different object took the id, give that part of the track a new id instead. `labelint show` draws the frame."
+            }
+            Rule::TrackJump => {
+                "Draw both frames with `labelint show --other` and look at the box. When it is on another object, the id was switched: give the boxes from that frame on (or this one box) the right ids. When it is a typo in the position or size, correct it. A real fast move or a cut in the video is fine: allow the issue in a baseline. The check compares each step of a track with the steps just before and after it, so smooth fast motion is not reported, and a track that comes back after more than 10 frames may start anywhere."
+            }
             Rule::NoClassNames => {
                 "Add a data.yaml with `names`, or a classes.txt, or pass `--classes FILE`, so that class ids can be checked."
+            }
+            Rule::NotChecked => {
+                "labelint checks boxes, polygons, ellipses and CVAT's masks, and leaves everything else in the file alone. When a Label Studio task has annotations by several people, it checks the oldest one, which is the only one that Label Studio's YOLO export keeps: pick the right one there before you export."
             }
             Rule::DuplicateImage => {
                 "Keep one copy, or make sure the copies have the same labels. Copies inside one split mostly cost training time, but different labels on them teach the model two answers."
@@ -312,18 +479,26 @@ impl Rule {
             Rule::SplitLeakage => {
                 "Put both copies in the same split, or split again with `labelint split`, which keeps related images together. Until then, validation scores are too high."
             }
+            Rule::SameSourceInSplits => {
+                "Put every copy of the same source photo in one split, or split again with `labelint split`, which keeps Roboflow source groups together. If two unrelated photos happened to share a file name before upload, allow the rule."
+            }
             Rule::ClassFoldersDiffer => {
                 "Make every split hold the same class folders. torchvision numbers the classes of each split on its own, from the sorted folder names, so a missing folder shifts the ids of the classes after it. Folders that differ only by case or spaces are two different classes: rename one."
             }
             Rule::UnlabeledObject => {
                 "Look at the image. If the model is right, add the missing box; if it is wrong, leave the labels as they are."
             }
-            Rule::WrongClass => "Look at the object and correct its class if the label is wrong.",
+            Rule::WrongClass => {
+                "Look at the object and correct its class if the label is wrong. In a classification dataset, move the image to the folder of its class."
+            }
             Rule::MisplacedBox => {
                 "Compare the label with the model's box, and draw the label again if it is off."
             }
+            Rule::SuspectClass => {
+                "Look at the object and correct its class if the label is wrong. If the same two classes come up again and again, they may overlap: write down where one ends and the other begins, or merge them."
+            }
             Rule::UnusablePrediction => {
-                "Check the predictions: their file names must match the images, and YOLO prediction lines need a confidence column (`save_conf=True`)."
+                "Check the predictions: their file names must match the images, and YOLO prediction lines need a confidence column (`save_conf=True`). For a classification dataset, the CSV columns must have the names of the class folders."
             }
         }
     }

@@ -1,13 +1,15 @@
 //! The checks.
 
 use std::cmp::Reverse;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use rayon::prelude::*;
 
-use crate::model::{Annotation, Dataset, Format, Item, Space};
+use crate::model::{Annotation, Class, Dataset, Format, Item, Shape, Space};
+use crate::obb;
+use crate::progress::Progress;
 use crate::rules::{Issue, Rule};
 
 /// Tunable thresholds and switches for [`lint`].
@@ -27,6 +29,9 @@ pub struct LintOptions {
     pub bounds_tolerance_px: f64,
     /// Maximum Hamming distance between perceptual hashes of duplicate images.
     pub hash_distance: u32,
+    /// Draw a one-line progress on stderr during the slow phases. The CLI
+    /// sets it when stderr is a terminal; the library stays quiet (#9).
+    pub progress: bool,
 }
 
 impl Default for LintOptions {
@@ -39,6 +44,7 @@ impl Default for LintOptions {
             max_aspect: 20.0,
             bounds_tolerance_px: 1.0,
             hash_distance: 4,
+            progress: false,
         }
     }
 }
@@ -49,7 +55,7 @@ impl Default for LintOptions {
 pub fn lint(ds: &mut Dataset, opts: &LintOptions) -> Vec<Issue> {
     let mut issues = ds.issues.clone();
     if opts.probe_images {
-        issues.extend(probe_sizes(ds));
+        issues.extend(probe_sizes(ds, opts.progress));
     }
     let ds: &Dataset = ds;
     let ctx = Ctx {
@@ -57,34 +63,56 @@ pub fn lint(ds: &mut Dataset, opts: &LintOptions) -> Vec<Issue> {
         index: ds.class_index(),
         opts,
     };
+    let checking = Progress::new("checking items", ds.items.len(), opts.progress);
     let per_item: Vec<Issue> = ds
         .items
         .par_iter()
         .enumerate()
-        .flat_map_iter(|(i, item)| check_item(&ctx, item).into_iter().map(move |x| x.on(i)))
+        .flat_map_iter(|(i, item)| {
+            let found = check_item(&ctx, item);
+            checking.step();
+            found.into_iter().map(move |x| x.on(i))
+        })
         .collect();
+    checking.finish();
     issues.extend(per_item);
+    issues.extend(check_mixed_label_files(ds));
     issues.extend(check_classes(ds));
+    issues.extend(check_duplicate_class_names(ds));
+    issues.extend(check_classes_in_splits(ds));
     issues.extend(check_repeated_images(ds));
+    issues.extend(crate::track::check_tracks(ds));
     if opts.deep {
         issues.extend(crate::phash::find_duplicates(
             ds,
             opts.hash_distance,
             opts.probe_images,
+            opts.progress,
         ));
+    } else {
+        issues.extend(crate::phash::find_same_source_in_splits(ds));
     }
     sort_issues(&mut issues);
     issues
 }
 
 /// Reads the header of every existing image to fill [`Item::actual_size`].
-/// Returns `corrupt-image` issues for unreadable headers.
-pub fn probe_sizes(ds: &mut Dataset) -> Vec<Issue> {
-    ds.items
+/// Returns `corrupt-image` issues for unreadable headers. `progress` draws a
+/// one-line progress on stderr.
+pub fn probe_sizes(ds: &mut Dataset, progress: bool) -> Vec<Issue> {
+    let probing = Progress::new("reading image headers", ds.items.len(), progress);
+    let issues = ds
+        .items
         .par_iter_mut()
         .enumerate()
-        .filter_map(|(i, item)| probe_one(item).map(|x| x.on(i)))
-        .collect()
+        .filter_map(|(i, item)| {
+            let found = probe_one(item);
+            probing.step();
+            found.map(|x| x.on(i))
+        })
+        .collect();
+    probing.finish();
+    issues
 }
 
 fn probe_one(item: &mut Item) -> Option<Issue> {
@@ -93,8 +121,14 @@ fn probe_one(item: &mut Item) -> Option<Issue> {
     }
     match imagesize::size(&item.image_path) {
         Ok(s) if s.width > 0 && s.height > 0 => {
-            let w = u32::try_from(s.width).unwrap_or(u32::MAX);
-            let h = u32::try_from(s.height).unwrap_or(u32::MAX);
+            let mut w = u32::try_from(s.width).unwrap_or(u32::MAX);
+            let mut h = u32::try_from(s.height).unwrap_or(u32::MAX);
+            // Trainers display the image as the EXIF orientation tag says, so
+            // for orientations 5-8 (width and height swapped) the dimensions
+            // the annotations refer to are the swapped ones.
+            if matches!(jpeg_exif_orientation(&item.image_path), Some(5..=8)) {
+                std::mem::swap(&mut w, &mut h);
+            }
             item.actual_size = Some((w, h));
             if is_truncated_jpeg(&item.image_path) {
                 Some(
@@ -122,6 +156,105 @@ fn probe_one(item: &mut Item) -> Option<Issue> {
                 .file(item.image_display()),
         ),
     }
+}
+
+/// Grows `data` to at least `needed` bytes, reading from `f`. Returns `None`
+/// when the file ends first.
+fn fill_to(f: &mut std::fs::File, data: &mut Vec<u8>, needed: usize) -> Option<()> {
+    while data.len() < needed {
+        let mut more = Vec::new();
+        (&mut *f)
+            .take((needed - data.len()) as u64)
+            .read_to_end(&mut more)
+            .ok()?;
+        if more.is_empty() {
+            return None;
+        }
+        data.extend_from_slice(&more);
+    }
+    Some(())
+}
+
+/// Reads the EXIF orientation tag (0x0112) from a JPEG's APP1 segment.
+/// Only 4 KiB are read up front (the tag sits in IFD0, almost always within
+/// the first few hundred bytes of the APP1 payload); the read is extended
+/// only as far as a segment's own length says it runs. Returns `None` when
+/// the file is not a JPEG, has no EXIF block, or carries no orientation tag.
+fn jpeg_exif_orientation(path: &Path) -> Option<u8> {
+    const CHUNK: usize = 4 * 1024;
+    let mut f = std::fs::File::open(path).ok()?;
+    let mut data = Vec::with_capacity(CHUNK);
+    (&mut f).take(CHUNK as u64).read_to_end(&mut data).ok()?;
+    if data.len() < 4 || data[..2] != [0xFF, 0xD8] {
+        return None;
+    }
+    // Walk the marker segments looking for an APP1 "Exif" payload.
+    let mut pos = 2;
+    loop {
+        fill_to(&mut f, &mut data, pos + 4)?;
+        if data[pos] != 0xFF {
+            return None;
+        }
+        let marker = data[pos + 1];
+        let len = u16::from_be_bytes([data[pos + 2], data[pos + 3]]) as usize;
+        if marker == 0xDA {
+            return None; // start of scan: no EXIF after this
+        }
+        if len < 2 {
+            return None;
+        }
+        let body_start = pos + 4;
+        let body_end = pos + 2 + len;
+        // The segment length tells how far the segment runs, so read exactly
+        // as far as it goes instead of a fixed-size head.
+        fill_to(&mut f, &mut data, body_end)?;
+        if marker == 0xE1 && data[body_start..body_end].starts_with(b"Exif\0\0") {
+            return tiff_orientation(&data[body_start + 6..body_end]);
+        }
+        pos = body_end;
+    }
+}
+
+/// Reads the orientation tag (0x0112) from the first IFD of a TIFF header.
+fn tiff_orientation(tiff: &[u8]) -> Option<u8> {
+    if tiff.len() < 8 {
+        return None;
+    }
+    let le = match &tiff[..2] {
+        b"II" => true,
+        b"MM" => false,
+        _ => return None,
+    };
+    let u16_at = |d: &[u8], at: usize| -> Option<u16> {
+        let b = d.get(at..at + 2)?;
+        Some(if le {
+            u16::from_le_bytes([b[0], b[1]])
+        } else {
+            u16::from_be_bytes([b[0], b[1]])
+        })
+    };
+    let u32_at = |d: &[u8], at: usize| -> Option<u32> {
+        let b = d.get(at..at + 4)?;
+        Some(if le {
+            u32::from_le_bytes([b[0], b[1], b[2], b[3]])
+        } else {
+            u32::from_be_bytes([b[0], b[1], b[2], b[3]])
+        })
+    };
+    if u16_at(tiff, 2)? != 42 {
+        return None;
+    }
+    let ifd = u32_at(tiff, 4)? as usize;
+    let count = u16_at(tiff, ifd)? as usize;
+    for i in 0..count {
+        let entry = ifd + 2 + i * 12;
+        if u16_at(tiff, entry)? == 0x0112 && u16_at(tiff, entry + 2)? == 3 {
+            // SHORT values sit in the first two bytes of the value field.
+            let v = u16_at(tiff, entry + 8)?;
+            return u8::try_from(v).ok().filter(|v| (1..=8).contains(v));
+        }
+    }
+    None
 }
 
 /// Message for an image that is a Git LFS pointer file.
@@ -266,7 +399,7 @@ pub(crate) struct Where {
     /// Message prefix for formats without line numbers (COCO).
     pub(crate) prefix: String,
     /// Short reference used by other messages ("line 3", "annotation 17").
-    name: String,
+    pub(crate) name: String,
 }
 
 pub(crate) fn locate(format: Format, item: &Item, ann: &Annotation) -> Where {
@@ -284,7 +417,20 @@ pub(crate) fn locate(format: Format, item: &Item, ann: &Annotation) -> Where {
                 name,
             }
         }
-        Format::Yolo | Format::Voc | Format::ImageFolder => Where {
+        Format::LabelStudio => {
+            let name = format!("region {}", ann.source_id.unwrap_or_default());
+            Where {
+                file,
+                line: None,
+                prefix: format!(
+                    "task {}, {name} on `{}`: ",
+                    item.source_id.as_deref().unwrap_or("?"),
+                    item.rel_name
+                ),
+                name,
+            }
+        }
+        Format::Yolo | Format::Voc | Format::Cvat | Format::ImageFolder | Format::Mot => Where {
             file,
             line: ann.line,
             prefix: String::new(),
@@ -293,6 +439,52 @@ pub(crate) fn locate(format: Format, item: &Item, ann: &Annotation) -> Where {
                 None => String::from("another box"),
             },
         },
+    }
+}
+
+/// The four corners of an oriented box, scaled to pixels when the image size
+/// is known.
+fn corners(ann: &Annotation, size: Option<(u32, u32)>) -> Option<Vec<obb::Point>> {
+    if ann.shape != Shape::OrientedBox {
+        return None;
+    }
+    let ring = ann.geometry.as_ref()?.polygons.first()?;
+    let (sx, sy) = scale(ann, size);
+    (ring.len() == 8).then(|| obb::points(ring, sx, sy))
+}
+
+/// What turns the coordinates of `ann` into pixels.
+fn scale(ann: &Annotation, size: Option<(u32, u32)>) -> (f64, f64) {
+    match (ann.space, size) {
+        (Space::Normalized, Some((w, h))) => (f64::from(w), f64::from(h)),
+        _ => (1.0, 1.0),
+    }
+}
+
+/// An annotation that can be compared with the others of its image.
+struct Valid<'a> {
+    index: usize,
+    ann: &'a Annotation,
+    at: Where,
+    /// The corners and area, when the image has oriented boxes.
+    hull: Option<(Vec<obb::Point>, f64)>,
+}
+
+impl Valid<'_> {
+    /// Intersection over union with another annotation, at least when it
+    /// reaches `min`: below that, the result can be 0.
+    fn iou(&self, other: &Valid<'_>, min: f64) -> f64 {
+        let (Some((a, area_a)), Some((b, area_b))) = (&self.hull, &other.hull) else {
+            return self.ann.bbox.iou(&other.ann.bbox);
+        };
+        // Two boxes of very different size cannot reach `min`.
+        if area_a.min(*area_b) < min * area_a.max(*area_b)
+            || self.ann.bbox.iou(&other.ann.bbox) <= 0.0
+        {
+            return 0.0;
+        }
+        let shared = obb::intersection(a, b);
+        shared / (area_a + area_b - shared)
     }
 }
 
@@ -340,10 +532,12 @@ fn check_item(ctx: &Ctx<'_>, item: &Item) -> Vec<Issue> {
         );
     }
     if item.label_missing {
-        let msg = if ctx.ds.format.is_classification() {
-            "image is not in a class folder, so it has no class"
-        } else {
-            "image has no label file"
+        let msg = match ctx.ds.format {
+            Format::ImageFolder => "image is not in a class folder, so it has no class",
+            Format::LabelStudio => {
+                "task has no annotation; a YOLO export writes an empty label file for it, so it trains as an image without objects"
+            }
+            _ => "image has no label file",
         };
         out.push(Issue::new(Rule::MissingLabel, msg).file(item.image_display()));
     } else if item.label_empty {
@@ -389,12 +583,39 @@ fn check_item(ctx: &Ctx<'_>, item: &Item) -> Vec<Issue> {
             continue;
         }
 
-        if let Some(msg) = out_of_bounds(ann, size, opts.bounds_tolerance_px) {
-            out.push(issue(Rule::BoxOutOfBounds, msg));
+        let turned = corners(ann, size).map(obb::hull);
+        if let Some(hull) = &turned {
+            // Corners written with six decimals are a little off the line.
+            let (long, short) = obb::sides(hull);
+            if short < long * 1e-4 {
+                out.push(issue(
+                    Rule::DegenerateBox,
+                    String::from(
+                        "oriented box has no area: its corners are on one line, and Ultralytics trains on a box of size 0",
+                    ),
+                ));
+                continue;
+            }
+        } else if let Some(msg) = out_of_bounds(ann, size, opts.bounds_tolerance_px) {
+            // An oriented box at the border keeps its corners outside the
+            // image: clipped, it would not be a rectangle anymore. MOT17 draws
+            // the whole of a person who is partly out of the picture, so in
+            // MOT only a box that misses the picture altogether is wrong.
+            if ctx.ds.format != Format::Mot || wholly_outside(ann, size) {
+                out.push(issue(Rule::BoxOutOfBounds, msg));
+            }
         }
 
-        if let Some(pb) = ann.pixel_bbox(size) {
-            let (w, h) = (pb.width(), pb.height());
+        let pixels = match &turned {
+            Some(hull) => (size.is_some() || ann.space == Space::Pixel).then(|| obb::sides(hull)),
+            None => ann.pixel_bbox(size).map(|b| (b.width(), b.height())),
+        };
+        // Trainers and evaluation leave out crowd regions (COCO `iscrowd`, the
+        // MOT boxes that evaluation ignores, such as poles), so their shape
+        // does not matter. A video follows an object until it has left the
+        // picture, so in MOT a sliver at the border is someone walking out.
+        let sliver = ctx.ds.format == Format::Mot && at_border(ann, size);
+        if let Some((w, h)) = pixels.filter(|_| !ann.crowd && !sliver) {
             if w < opts.min_box_px || h < opts.min_box_px {
                 out.push(issue(
                     Rule::TinyBox,
@@ -414,56 +635,93 @@ fn check_item(ctx: &Ctx<'_>, item: &Item) -> Vec<Issue> {
             }
         }
         if !ann.crowd {
-            valid.push((k, ann, at));
+            valid.push(Valid {
+                index: k,
+                ann,
+                at,
+                hull: turned.map(|hull| {
+                    let area = obb::area(&hull);
+                    (hull, area)
+                }),
+            });
+        }
+    }
+    // An upright box next to oriented ones is compared as one of them.
+    if valid.iter().any(|v| v.hull.is_some()) {
+        for v in valid.iter_mut().filter(|v| v.hull.is_none()) {
+            let (sx, sy) = scale(v.ann, size);
+            let b = v.ann.bbox.scale(sx, sy);
+            let ring = [b.x0, b.y0, b.x1, b.y0, b.x1, b.y1, b.x0, b.y1];
+            v.hull = Some((obb::hull(obb::points(&ring, 1.0, 1.0)), b.area()));
         }
     }
 
     // Each box is reported once per rule, against the first earlier box it
     // matches: ten copies of one box are nine issues, not 45 pairs.
     for j in 1..valid.len() {
-        let (bk, b, b_at) = &valid[j];
+        let b = &valid[j];
         let mut duplicate = None;
         let mut conflict = None;
-        for (a, a_at) in valid[..j].iter().map(|(_, a, at)| (a, at)) {
+        for a in &valid[..j] {
             if duplicate.is_some() && conflict.is_some() {
                 break;
             }
-            let iou = a.bbox.iou(&b.bbox);
+            let iou = a.iou(b, opts.iou_threshold);
             if iou < opts.iou_threshold {
                 continue;
             }
-            if a.class_id == b.class_id {
-                duplicate.get_or_insert((a_at, iou));
+            if a.ann.class_id == b.ann.class_id {
+                duplicate.get_or_insert((a, iou));
             } else {
-                conflict.get_or_insert((a, a_at, iou));
+                conflict.get_or_insert((a, iou));
             }
         }
         let mut report = |rule, msg: String| {
             out.push(
-                Issue::new(rule, format!("{}{msg}", b_at.prefix))
-                    .at(b_at.file.clone(), b_at.line)
-                    .annotation(*bk),
+                Issue::new(rule, format!("{}{msg}", b.at.prefix))
+                    .at(b.at.file.clone(), b.at.line)
+                    .annotation(b.index),
             );
         };
-        if let Some((a_at, iou)) = duplicate {
+        if let Some((a, iou)) = duplicate {
             report(
                 Rule::DuplicateBox,
-                format!("box duplicates {} (same class, IoU {iou:.2})", a_at.name),
+                format!("box duplicates {} (same class, IoU {iou:.2})", a.at.name),
             );
         }
-        if let Some((a, a_at, iou)) = conflict {
+        if let Some((a, iou)) = conflict {
             report(
                 Rule::ConflictingLabels,
                 format!(
                     "box of class {} overlaps {} of class {} (IoU {iou:.2})",
-                    ctx.class_label(b.class_id),
-                    a_at.name,
-                    ctx.class_label(a.class_id)
+                    ctx.class_label(b.ann.class_id),
+                    a.at.name,
+                    ctx.class_label(a.ann.class_id)
                 ),
             );
         }
     }
     out
+}
+
+/// Whether the box reaches the border of the image.
+fn at_border(ann: &Annotation, size: Option<(u32, u32)>) -> bool {
+    match (ann.pixel_bbox(size), size) {
+        (Some(b), Some((w, h))) => {
+            b.x0 <= 1.0 || b.y0 <= 1.0 || b.x1 >= f64::from(w) - 1.0 || b.y1 >= f64::from(h) - 1.0
+        }
+        _ => false,
+    }
+}
+
+/// Whether the box has no part inside the image.
+fn wholly_outside(ann: &Annotation, size: Option<(u32, u32)>) -> bool {
+    match (ann.pixel_bbox(size), size) {
+        (Some(b), Some((w, h))) => {
+            b.x1 <= 0.0 || b.y1 <= 0.0 || b.x0 >= f64::from(w) || b.y0 >= f64::from(h)
+        }
+        _ => false,
+    }
 }
 
 fn out_of_bounds(ann: &Annotation, size: Option<(u32, u32)>, tol_px: f64) -> Option<String> {
@@ -510,6 +768,85 @@ fn out_of_bounds(ann: &Annotation, size: Option<(u32, u32)>, tol_px: f64) -> Opt
     }
 }
 
+/// Label files with only boxes in a split whose other files have polygons, and
+/// the other way round. Ultralytics adds up the rows of a split: when they are
+/// not all polygons, it refuses to train a segment or OBB model and says only
+/// how many there are. A detection model uses the boxes and ignores the
+/// polygons, so polygons among boxes are less serious.
+fn check_mixed_label_files(ds: &Dataset) -> Vec<Issue> {
+    if ds.format != Format::Yolo {
+        return Vec::new();
+    }
+    // Per split, the items with only boxes and the items with only polygons.
+    // A file with both is skipped by Ultralytics and is `mixed-label-rows`.
+    let mut splits: BTreeMap<&str, [Vec<usize>; 2]> = BTreeMap::new();
+    for (i, item) in ds.items.iter().enumerate() {
+        let corners = |a: &Annotation| matches!(a.shape, Shape::Polygon | Shape::OrientedBox);
+        let anns = &item.annotations;
+        let kind = if anns.is_empty() {
+            continue;
+        } else if anns.iter().all(|a| a.shape == Shape::Box) {
+            0
+        } else if anns.iter().all(corners) {
+            1
+        } else {
+            continue;
+        };
+        splits.entry(&item.split).or_default()[kind].push(i);
+    }
+    let oriented = ds
+        .items
+        .iter()
+        .flat_map(|i| &i.annotations)
+        .any(|a| a.shape == Shape::OrientedBox);
+    let (what, model) = if oriented {
+        ("oriented boxes", "an OBB")
+    } else {
+        ("polygons", "a segment")
+    };
+    let mut out = Vec::new();
+    for (split, [boxes, polygons]) in splits {
+        if boxes.is_empty() || polygons.is_empty() {
+            continue;
+        }
+        let total = boxes.len() + polygons.len();
+        let place = if split.is_empty() {
+            String::from("the dataset")
+        } else {
+            format!("split `{split}`")
+        };
+        let polygons_are_rare = polygons.len() < boxes.len();
+        let others = boxes.len().max(polygons.len());
+        let (rare, message) = if polygons_are_rare {
+            (
+                polygons,
+                format!(
+                    "label file has {what}, but {others} of the {total} labelled images in {place} have boxes; Ultralytics uses only the boxes to train a detection model, and refuses to train a segment or OBB model"
+                ),
+            )
+        } else {
+            (
+                boxes,
+                format!(
+                    "label file has boxes, but {others} of the {total} labelled images in {place} have {what}; Ultralytics refuses to train {model} model on a split that has both"
+                ),
+            )
+        };
+        for i in rare {
+            let item = &ds.items[i];
+            let mut issue = Issue::new(Rule::MixedLabelFiles, message.clone())
+                .at(item.label_display(), item.annotations[0].line)
+                .on(i)
+                .annotation(0);
+            if polygons_are_rare {
+                issue.severity = crate::rules::Severity::Warning;
+            }
+            out.push(issue);
+        }
+    }
+    out
+}
+
 fn check_classes(ds: &Dataset) -> Vec<Issue> {
     if !ds.classes_known {
         return Vec::new();
@@ -529,14 +866,123 @@ fn check_classes(ds: &Dataset) -> Vec<Issue> {
     } else {
         "no annotations"
     };
-    ds.classes
+    let unused: Vec<&Class> = ds
+        .classes
         .iter()
         .filter(|c| !used.contains(&c.id))
-        .map(|c| {
+        .collect();
+    if unused.is_empty() {
+        return Vec::new();
+    }
+    // One issue per dataset: one line per class floods the report on small
+    // samples and partial exports and buries everything else (#19).
+    let list: Vec<String> = unused
+        .iter()
+        .map(|c| format!("{} ({})", c.name, c.id))
+        .collect();
+    vec![Issue::new(
+        Rule::UnusedClass,
+        format!(
+            "{} of {} classes have {what}: {}",
+            unused.len(),
+            ds.classes.len(),
+            list.join(", ")
+        ),
+    )]
+}
+
+fn check_duplicate_class_names(ds: &Dataset) -> Vec<Issue> {
+    if !ds.classes_known {
+        return Vec::new();
+    }
+    let mut by_name: BTreeMap<String, Vec<&Class>> = BTreeMap::new();
+    for c in &ds.classes {
+        by_name
+            .entry(c.name.trim().to_lowercase())
+            .or_default()
+            .push(c);
+    }
+    let mut groups: Vec<Vec<&Class>> = by_name.into_values().filter(|g| g.len() >= 2).collect();
+    groups.sort_by_key(|g| g[0].id);
+    groups
+        .into_iter()
+        .map(|group| {
+            let parts: Vec<String> = group
+                .iter()
+                .map(|c| format!("{} `{}`", c.id, c.name))
+                .collect();
+            let listed = match parts.as_slice() {
+                [first @ .., last] => format!("{} and {last}", first.join(", ")),
+                [] => unreachable!(),
+            };
             Issue::new(
-                Rule::UnusedClass,
-                format!("class {} (`{}`) has {what}", c.id, c.name),
+                Rule::DuplicateClassName,
+                format!("classes {listed} have the same name; merge them or rename one"),
             )
+        })
+        .collect()
+}
+
+/// Classes with boxes in some split but none in an evaluation split (any
+/// split whose name does not contain `train`, in any case). A class with no
+/// boxes at all is `unused-class`, not this. A split where no image has a
+/// label file is unlabelled (a test split shipped as images only, already
+/// reported as `missing-label`) and is skipped; a split whose label files are
+/// all empty is labelled and checked.
+fn check_classes_in_splits(ds: &Dataset) -> Vec<Issue> {
+    let splits = ds.splits();
+    if splits.len() < 2 {
+        return Vec::new();
+    }
+    let mut per_split: BTreeMap<&str, BTreeSet<i64>> = BTreeMap::new();
+    let mut labelled: BTreeSet<&str> = BTreeSet::new();
+    for item in &ds.items {
+        per_split
+            .entry(&item.split)
+            .or_default()
+            .extend(item.annotations.iter().map(|a| a.class_id));
+        if item.label_path.is_some() {
+            labelled.insert(&item.split);
+        }
+    }
+    let known: BTreeSet<i64> = ds.classes.iter().map(|c| c.id).collect();
+    let used: BTreeSet<i64> = per_split
+        .values()
+        .flatten()
+        .copied()
+        // Ids outside the class list are already `class-out-of-range`.
+        .filter(|id| !ds.classes_known || known.contains(id))
+        .collect();
+    let label = |id: i64| match ds.classes.iter().find(|c| c.id == id) {
+        Some(c) => format!("{} (`{}`)", c.id, c.name),
+        None => id.to_string(),
+    };
+    splits
+        .iter()
+        .filter(|s| !s.to_ascii_lowercase().contains("train"))
+        .filter(|s| labelled.contains(s.as_str()))
+        .filter_map(|split| {
+            let present = &per_split[split.as_str()];
+            let missing: Vec<String> = used
+                .iter()
+                .filter(|id| !present.contains(id))
+                .map(|&id| label(id))
+                .collect();
+            if missing.is_empty() {
+                return None;
+            }
+            let noun = if missing.len() == 1 {
+                "class"
+            } else {
+                "classes"
+            };
+            Some(Issue::new(
+                Rule::ClassMissingInSplit,
+                format!(
+                    "split `{split}` has no boxes of {noun} {}",
+                    missing.join(", ")
+                ),
+            ))
         })
         .collect()
 }
@@ -592,7 +1038,7 @@ pub fn sort_issues(issues: &mut [Issue]) {
 }
 
 /// Formats a number with at most two decimals, without trailing zeros.
-fn fmt_num(v: f64) -> String {
+pub(crate) fn fmt_num(v: f64) -> String {
     let s = format!("{v:.2}");
     let s = s.trim_end_matches('0').trim_end_matches('.');
     if s == "-0" {
@@ -634,6 +1080,7 @@ mod tests {
             geometry: None,
             line: Some(line),
             source_id: None,
+            track: None,
         }
     }
 
@@ -818,6 +1265,123 @@ mod tests {
     }
 
     #[test]
+    fn class_missing_in_an_evaluation_split() {
+        let item = |split: &str, name: &str, classes: &[i64]| Item {
+            split: split.into(),
+            image_path: name.into(),
+            image_exists: true,
+            label_path: Some("l.txt".into()),
+            annotations: classes
+                .iter()
+                .enumerate()
+                .map(|(i, &c)| {
+                    ann(
+                        c,
+                        BBox::from_cxcywh(0.2 + 0.3 * i as f64, 0.5, 0.2, 0.2),
+                        Space::Normalized,
+                        i + 1,
+                    )
+                })
+                .collect(),
+            ..Item::default()
+        };
+        let missing = |ds: &mut Dataset| -> Vec<String> {
+            lint(ds, &opts())
+                .into_iter()
+                .filter(|i| i.rule == Rule::ClassMissingInSplit)
+                .map(|i| i.message)
+                .collect()
+        };
+
+        // `dog` is in train but not in val; test has both.
+        let mut ds = dataset(
+            Format::Yolo,
+            vec![
+                item("train", "a.jpg", &[0, 1]),
+                item("val", "b.jpg", &[0]),
+                item("test", "c.jpg", &[0, 1]),
+            ],
+        );
+        assert_eq!(
+            missing(&mut ds),
+            ["split `val` has no boxes of class 1 (`dog`)"]
+        );
+
+        // Every class in every split: nothing to report.
+        let mut ds = dataset(
+            Format::Yolo,
+            vec![
+                item("train", "a.jpg", &[0, 1]),
+                item("val", "b.jpg", &[1, 0]),
+            ],
+        );
+        assert!(missing(&mut ds).is_empty());
+
+        // A train split is never an evaluation split, and a class with no
+        // boxes anywhere is `unused-class` only.
+        let mut ds = dataset(
+            Format::Yolo,
+            vec![item("train", "a.jpg", &[0]), item("val", "b.jpg", &[0])],
+        );
+        let issues = lint(&mut ds, &opts());
+        assert!(rules(&issues).contains(&Rule::UnusedClass));
+        assert!(!rules(&issues).contains(&Rule::ClassMissingInSplit));
+
+        // One split: nothing to compare with.
+        let mut ds = dataset(Format::Yolo, vec![item("", "a.jpg", &[0])]);
+        assert!(missing(&mut ds).is_empty());
+
+        // A val split of background images (label files, all empty) is
+        // labelled, so every class that has boxes is missing from it.
+        let background = |name: &str| Item {
+            label_empty: true,
+            ..item("val", name, &[])
+        };
+        let mut ds = dataset(
+            Format::Yolo,
+            vec![
+                item("train", "a.jpg", &[0, 1]),
+                background("b.jpg"),
+                background("c.jpg"),
+            ],
+        );
+        assert_eq!(
+            missing(&mut ds),
+            ["split `val` has no boxes of classes 0 (`cat`), 1 (`dog`)"]
+        );
+
+        // A test split with no label files at all is unlabelled: each image
+        // is already `missing-label`, so the split is not reported.
+        let unlabelled = |name: &str| Item {
+            label_path: None,
+            label_missing: true,
+            ..item("test", name, &[])
+        };
+        let mut ds = dataset(
+            Format::Yolo,
+            vec![
+                item("train", "a.jpg", &[0, 1]),
+                item("val", "b.jpg", &[0, 1]),
+                unlabelled("c.jpg"),
+                unlabelled("d.jpg"),
+            ],
+        );
+        let issues = lint(&mut ds, &opts());
+        assert!(rules(&issues).contains(&Rule::MissingLabel));
+        assert!(!rules(&issues).contains(&Rule::ClassMissingInSplit));
+
+        // Split names are matched without regard to case.
+        let mut ds = dataset(
+            Format::Yolo,
+            vec![item("Train", "a.jpg", &[0, 1]), item("Val", "b.jpg", &[0])],
+        );
+        assert_eq!(
+            missing(&mut ds),
+            ["split `Val` has no boxes of class 1 (`dog`)"]
+        );
+    }
+
+    #[test]
     fn detects_truncated_jpeg_without_eoi() {
         let mut buf = Vec::new();
         let img = image::RgbImage::from_fn(32, 32, |x, y| {
@@ -866,5 +1430,133 @@ mod tests {
         assert_eq!(fmt_num(1.0), "1");
         assert_eq!(fmt_num(1.25), "1.25");
         assert_eq!(fmt_num(-0.001), "0");
+    }
+
+    /// Builds a minimal JPEG (SOF0 header only, 3x2) with an optional EXIF
+    /// orientation tag in an APP1 segment.
+    fn tiny_jpeg(orientation: Option<u8>) -> Vec<u8> {
+        let mut jpg = vec![0xFF, 0xD8];
+        if let Some(o) = orientation {
+            // APP1 segment holding a TIFF header (little-endian) whose first
+            // IFD has one entry: orientation (0x0112), type SHORT.
+            jpg.extend_from_slice(&[0xFF, 0xE1, 0x00, 0x22]);
+            jpg.extend_from_slice(b"Exif\0\0");
+            jpg.extend_from_slice(&[b'I', b'I', 42, 0, 8, 0, 0, 0, 1, 0]);
+            jpg.extend_from_slice(&[0x12, 0x01, 3, 0, 1, 0, 0, 0, o, 0, 0, 0]);
+            jpg.extend_from_slice(&[0, 0, 0, 0]);
+        }
+        jpg.extend_from_slice(&[
+            0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x00, 0x02, 0x00, 0x03, 0x01, 0x01, 0x11, 0x00,
+        ]);
+        jpg.extend_from_slice(&[0xFF, 0xD9]);
+        jpg
+    }
+
+    #[test]
+    fn exif_orientation_five_to_eight_swap_width_and_height() {
+        let probe = |orientation: Option<u8>| {
+            let path = std::env::temp_dir().join(format!(
+                "labelint-exif-{}-{orientation:?}.jpg",
+                std::process::id()
+            ));
+            std::fs::write(&path, tiny_jpeg(orientation)).unwrap();
+            let item = Item {
+                image_exists: true,
+                image_path: path.clone(),
+                ..Item::default()
+            };
+            let mut ds = dataset(Format::Yolo, vec![item]);
+            probe_sizes(&mut ds, false);
+            std::fs::remove_file(&path).unwrap();
+            ds.items[0].actual_size
+        };
+        // Orientations 5-8 display the image with width and height swapped.
+        assert_eq!(probe(Some(5)), Some((2, 3)));
+        assert_eq!(probe(Some(6)), Some((2, 3)));
+        assert_eq!(probe(Some(7)), Some((2, 3)));
+        assert_eq!(probe(Some(8)), Some((2, 3)));
+        // 1-4 and a missing tag keep the raw header size.
+        assert_eq!(probe(Some(1)), Some((3, 2)));
+        assert_eq!(probe(Some(3)), Some((3, 2)));
+        assert_eq!(probe(None), Some((3, 2)));
+    }
+
+    /// Builds a JPEG whose EXIF APP1 segment starts past the first 4 KiB,
+    /// behind a large padding APP0 segment.
+    fn padded_jpeg(orientation: u8) -> Vec<u8> {
+        let mut jpg = vec![0xFF, 0xD8];
+        // APP0 padding: length field 0x1402 covers 5120 payload bytes.
+        jpg.extend_from_slice(&[0xFF, 0xE0, 0x14, 0x02]);
+        jpg.extend_from_slice(&vec![0u8; 5120]);
+        // The same one-entry EXIF APP1 as tiny_jpeg.
+        jpg.extend_from_slice(&[0xFF, 0xE1, 0x00, 0x22]);
+        jpg.extend_from_slice(b"Exif\0\0");
+        jpg.extend_from_slice(&[b'I', b'I', 42, 0, 8, 0, 0, 0, 1, 0]);
+        jpg.extend_from_slice(&[0x12, 0x01, 3, 0, 1, 0, 0, 0, orientation, 0, 0, 0]);
+        jpg.extend_from_slice(&[0, 0, 0, 0]);
+        jpg.extend_from_slice(&[
+            0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x00, 0x02, 0x00, 0x03, 0x01, 0x01, 0x11, 0x00,
+        ]);
+        jpg.extend_from_slice(&[0xFF, 0xD9]);
+        jpg
+    }
+
+    #[test]
+    fn exif_orientation_is_read_past_the_first_four_kib() {
+        let path =
+            std::env::temp_dir().join(format!("labelint-exif-pad-{}.jpg", std::process::id()));
+        std::fs::write(&path, padded_jpeg(6)).unwrap();
+        let got = jpeg_exif_orientation(&path);
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(got, Some(6));
+    }
+
+    #[test]
+    fn unused_classes_are_reported_as_one_issue_per_dataset() {
+        let item = |class_id| Item {
+            image_exists: true,
+            actual_size: Some((10, 10)),
+            label_path: Some("l.txt".into()),
+            annotations: vec![ann(
+                class_id,
+                BBox::from_cxcywh(0.5, 0.5, 0.5, 0.5),
+                Space::Normalized,
+                1,
+            )],
+            ..Item::default()
+        };
+        let mut ds = dataset(Format::Yolo, vec![item(0)]);
+        ds.classes.push(Class {
+            id: 2,
+            name: "bird".into(),
+        });
+        let issues = lint(&mut ds, &opts());
+        let unused: Vec<&Issue> = issues
+            .iter()
+            .filter(|i| i.rule == Rule::UnusedClass)
+            .collect();
+        // One issue for the dataset, not one per class.
+        assert_eq!(unused.len(), 1);
+        assert_eq!(
+            unused[0].message,
+            "2 of 3 classes have no annotations: dog (1), bird (2)"
+        );
+
+        // A class with annotations is not listed.
+        let mut ds2 = dataset(Format::Yolo, vec![item(0), item(2)]);
+        ds2.classes.push(Class {
+            id: 2,
+            name: "bird".into(),
+        });
+        let issues2 = lint(&mut ds2, &opts());
+        let unused2: Vec<&Issue> = issues2
+            .iter()
+            .filter(|i| i.rule == Rule::UnusedClass)
+            .collect();
+        assert_eq!(unused2.len(), 1);
+        assert_eq!(
+            unused2[0].message,
+            "1 of 3 classes have no annotations: dog (1)"
+        );
     }
 }

@@ -227,7 +227,7 @@ fn allow_and_deny_warnings_control_the_exit_code() {
     );
     let (code, _, stderr) = labelint(&["lint", path, "--allow", "no-such-rule"]);
     assert_eq!(code, 2);
-    assert!(stderr.contains("unknown rule"), "{stderr}");
+    assert!(stderr.contains("invalid value 'no-such-rule'"), "{stderr}");
 }
 
 #[test]
@@ -293,6 +293,228 @@ fn coco_problems_are_found() {
     );
     let mismatch = find(&report, "size-mismatch");
     assert!(mismatch["message"].as_str().unwrap().contains("100x100"));
+}
+
+/// A COCO file with one image, and one 16 x 16 box per category id in `boxes`.
+fn coco_split(dir: &TempDir, split: &str, categories: &[(i64, &str)], boxes: &[i64], seed: u32) {
+    let categories: Vec<Value> = categories
+        .iter()
+        .map(|(id, name)| serde_json::json!({"id": id, "name": name}))
+        .collect();
+    let annotations: Vec<Value> = boxes
+        .iter()
+        .enumerate()
+        .map(|(i, id)| {
+            serde_json::json!({
+                "id": i + 1, "image_id": 1, "category_id": id,
+                "bbox": [i * 16, 8, 16, 16], "area": 256, "iscrowd": 0,
+            })
+        })
+        .collect();
+    let file = serde_json::json!({
+        "images": [{"id": 1, "file_name": "a.png", "width": 64, "height": 64}],
+        "categories": categories,
+        "annotations": annotations,
+    });
+    dir.write(
+        &format!("{split}/_annotations.coco.json"),
+        &file.to_string(),
+    );
+    dir.png(&format!("{split}/a.png"), 64, 64, seed);
+}
+
+/// The class name of every box of a split, in the order of the label file,
+/// after `labelint convert --to yolo`.
+fn names_after_convert(dir: &TempDir, extra: &[&str], split: &str) -> Vec<String> {
+    let out = TempDir::new("coco-ids-yolo");
+    let mut args = vec![
+        "convert",
+        s(dir.path()),
+        "--to",
+        "yolo",
+        "--out",
+        s(out.path()),
+        "--force",
+    ];
+    args.extend_from_slice(extra);
+    let (code, stdout, stderr) = labelint(&args);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    let yaml = fs::read_to_string(out.path().join("data.yaml")).unwrap();
+    let names: Vec<&str> = yaml
+        .lines()
+        .skip_while(|l| *l != "names:")
+        .skip(1)
+        .map(|l| l.split('"').nth(1).unwrap())
+        .collect();
+    fs::read_to_string(out.path().join(format!("labels/{split}/a.txt")))
+        .unwrap()
+        .lines()
+        .map(|l| {
+            let class: usize = l.split(' ').next().unwrap().parse().unwrap();
+            names[class].to_string()
+        })
+        .collect()
+}
+
+#[test]
+fn coco_category_id_with_another_name_in_another_split() {
+    // Issue #158: both boxes were counted, and converted, as `cat`.
+    let dir = TempDir::new("coco-ids");
+    coco_split(&dir, "train", &[(1, "cat")], &[1], 1);
+    coco_split(&dir, "val", &[(1, "dog")], &[1], 2);
+
+    let (code, report) = json_lint(&[s(dir.path())]);
+    assert_eq!(code, 1);
+    let issue = find(&report, "invalid-reference");
+    assert_eq!(issue["severity"], "error");
+    let file = issue["file"].as_str().unwrap();
+    assert!(file.ends_with("val/_annotations.coco.json"), "{issue}");
+    let message = issue["message"].as_str().unwrap();
+    assert!(
+        message.starts_with("category id 1 is `dog` here, but `cat` in `")
+            && message.ends_with("train/_annotations.coco.json`"),
+        "{message}"
+    );
+
+    let (_, stdout, _) = labelint(&["stats", s(dir.path())]);
+    for name in ["cat", "dog"] {
+        let row = stdout
+            .lines()
+            .find(|l| l.split_whitespace().nth(1) == Some(name))
+            .unwrap_or_else(|| panic!("no `{name}` in {stdout}"));
+        assert!(row.contains("50.0%"), "{row}");
+    }
+    assert_eq!(names_after_convert(&dir, &[], "train"), ["cat"]);
+    assert_eq!(names_after_convert(&dir, &[], "val"), ["dog"]);
+
+    // A class list says what every id is, whatever the files call it.
+    dir.write("classes.txt", "background\nanimal\n");
+    let classes = dir.path().join("classes.txt");
+    let extra = ["--classes", s(&classes)];
+    assert_eq!(names_after_convert(&dir, &extra, "val"), ["animal"]);
+}
+
+#[test]
+fn coco_categories_are_matched_by_name_across_files() {
+    // `test` is read first, then `train`, then `val`.
+    let dir = TempDir::new("coco-ids-order");
+    coco_split(&dir, "test", &[(1, "cat"), (2, "dog")], &[1, 2], 1);
+    coco_split(
+        &dir,
+        "train",
+        &[(1, "bird"), (2, "cat"), (3, "dog"), (4, "fish"), (5, "cow")],
+        &[1, 2, 3, 4],
+        2,
+    );
+    // `bird` gets an id of its own, and it must not be one that a later file
+    // uses: 6 here.
+    coco_split(&dir, "val", &[(1, " Cat "), (6, "owl")], &[1, 6], 3);
+    let (_, report) = json_lint(&[s(dir.path())]);
+    let messages: Vec<&str> = report["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|i| i["rule"] == "invalid-reference")
+        .map(|i| i["message"].as_str().unwrap())
+        .collect();
+    assert_eq!(messages.len(), 1, "{messages:?}");
+    assert!(
+        messages[0].starts_with("2 category ids are other classes here than in `")
+            && messages[0].ends_with(": 1 is `bird`, not `cat`; 2 is `cat`, not `dog`"),
+        "{messages:?}"
+    );
+    assert_eq!(names_after_convert(&dir, &[], "test"), ["cat", "dog"]);
+    assert_eq!(
+        names_after_convert(&dir, &[], "train"),
+        ["bird", "cat", "dog", "fish"]
+    );
+    assert_eq!(names_after_convert(&dir, &[], "val"), ["cat", "owl"]);
+}
+
+#[test]
+fn coco_files_with_the_same_categories_are_fine() {
+    let dir = TempDir::new("coco-ids-same");
+    for (i, split) in ["train", "val"].into_iter().enumerate() {
+        coco_split(
+            &dir,
+            split,
+            &[(1, "cat"), (2, "dog")],
+            &[1, 2],
+            i as u32 + 1,
+        );
+    }
+    let (code, report) = json_lint(&[s(dir.path())]);
+    assert_eq!(code, 0, "{report:#}");
+    assert_eq!(rules_of(&report), Vec::<String>::new());
+
+    // One file that gives an id to two classes is wrong by itself.
+    coco_split(&dir, "train", &[(1, "cat"), (1, "dog")], &[1], 1);
+    let (_, report) = json_lint(&[s(&dir.path().join("train/_annotations.coco.json"))]);
+    assert_eq!(
+        find(&report, "invalid-reference")["message"],
+        "category id 1 is both `cat` and `dog`"
+    );
+}
+
+#[test]
+fn coco_area_far_from_the_box_is_reported() {
+    // Every box is 30 x 40 = 1200 px. COCO evaluation sorts objects into
+    // small, medium and large by `area`, so an `area` far from the box puts
+    // the object in the wrong one.
+    let dir = TempDir::new("coco-area");
+    dir.write(
+        "annotations/instances_val.json",
+        r#"{
+  "images": [{"id": 1, "file_name": "a.png", "width": 64, "height": 64}],
+  "annotations": [
+    {"id": 1, "image_id": 1, "category_id": 1, "bbox": [10, 20, 30, 40], "area": 1200, "iscrowd": 0},
+    {"id": 2, "image_id": 1, "category_id": 1, "bbox": [10, 20, 30, 40], "area": 0, "iscrowd": 0},
+    {"id": 3, "image_id": 1, "category_id": 1, "bbox": [10, 20, 30, 40], "area": 1800, "iscrowd": 0},
+    {"id": 4, "image_id": 1, "category_id": 1, "bbox": [10, 20, 30, 40], "area": 0.29, "iscrowd": 0},
+    {"id": 5, "image_id": 1, "category_id": 1, "bbox": [10, 20, 30, 40], "area": 1200, "iscrowd": 0,
+     "segmentation": [[10, 20, 25, 20, 10, 40]]},
+    {"id": 6, "image_id": 1, "category_id": 1, "bbox": [10, 20, 30, 40], "area": 50, "iscrowd": 1,
+     "segmentation": {"counts": [1, 2], "size": [64, 64]}},
+    {"id": 7, "image_id": 1, "category_id": 1, "bbox": [10, 20, 30, 40], "iscrowd": 0},
+    {"id": 8, "image_id": 1, "category_id": 1, "bbox": [10, 20, 30, 40], "area": 0, "iscrowd": 0,
+     "segmentation": [[10, 20, 40, 20, 40, 60, 10, 60]]},
+    {"id": 9, "image_id": 1, "category_id": 1, "bbox": [10, 20, 2.07, 2.31], "area": 2.12, "iscrowd": 0,
+     "segmentation": [[10, 22.31, 10.69, 20, 11.61, 21.39, 12.07, 21.85]]}
+  ],
+  "categories": [{"id": 1, "name": "cat"}]
+}"#,
+    );
+    dir.png("images/val/a.png", 64, 64, 1);
+
+    let (_, report) = json_lint(&[s(dir.path())]);
+    let flagged: Vec<&Value> = report["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|i| i["rule"] == "area-mismatch")
+        .collect();
+    let mut annotations: Vec<u64> = flagged
+        .iter()
+        .map(|i| i["annotation"].as_u64().unwrap())
+        .collect();
+    annotations.sort_unstable();
+    // Annotations 2, 4 and 8: `area` 0, `area` as a fraction of the image,
+    // and `area` 0 on a box whose segmentation is only its corners. Not 3,
+    // which is off by exactly half; not the polygon, which this rule leaves
+    // alone even when its `area` is the box's; not the crowd region, whose
+    // `area` is its mask's; not 7,
+    // which has no `area`; and not 9, from COCO val2017 (annotation
+    // 1466150): a box 2 px wide whose four-point polygon lies within a pixel
+    // of its edges, and whose `area` is that polygon's, not 2.07 x 2.31.
+    assert_eq!(annotations, [1, 3, 7], "{flagged:#?}");
+    let first = flagged.iter().find(|i| i["annotation"] == 1).unwrap();
+    assert_eq!(first["severity"], "warning");
+    assert!(
+        first["image"].as_str().unwrap().ends_with("a.png"),
+        "{first}"
+    );
+    let msg = first["message"].as_str().unwrap();
+    assert!(msg.contains("`area` is 0") && msg.contains("1200"), "{msg}");
 }
 
 #[test]
@@ -378,6 +600,220 @@ fn convert_yolo_to_coco_and_back() {
         "{yaml}"
     );
     assert!(yaml.contains("  0: \"cat\"\n  1: \"dog\"\n"), "{yaml}");
+}
+
+#[test]
+fn convert_yolo_to_voc_and_back() {
+    let src = TempDir::new("conv-voc-src");
+    clean_yolo(&src);
+    let voc = TempDir::new("conv-voc");
+    let (code, stdout, stderr) = labelint(&[
+        "convert",
+        s(src.path()),
+        "--to",
+        "voc",
+        "--out",
+        s(voc.path()),
+        "--force",
+        "--copy-images",
+    ]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(stdout.contains("Wrote 4 images and 8 objects"), "{stdout}");
+    let xml = fs::read_to_string(voc.path().join("Annotations/img0.xml")).unwrap();
+    for part in [
+        "<filename>img0.png</filename>",
+        "<width>64</width>",
+        "<height>48</height>",
+        "<name>cat</name>",
+        "<truncated>0</truncated>",
+        "<difficult>0</difficult>",
+        "<xmin>9.6</xmin>",
+        "<ymin>7.2</ymin>",
+        "<xmax>22.4</xmax>",
+        "<ymax>16.8</ymax>",
+    ] {
+        assert!(xml.contains(part), "{part} missing in\n{xml}");
+    }
+    let sets = voc.path().join("ImageSets/Main");
+    assert_eq!(
+        fs::read_to_string(sets.join("train.txt")).unwrap(),
+        "img0\nimg1\nimg2\n"
+    );
+    assert_eq!(fs::read_to_string(sets.join("val.txt")).unwrap(), "img3\n");
+    assert!(voc.path().join("JPEGImages/img3.png").is_file());
+
+    // The VOC reader finds the images and the splits, and nothing is wrong.
+    let (code, report) = json_lint(&[s(voc.path()), "--deep"]);
+    assert_eq!(code, 0, "{report:#}");
+    assert_eq!(report["summary"]["format"], "voc");
+    assert_eq!(report["summary"]["images"], 4);
+    assert_eq!(report["summary"]["annotations"], 8);
+    assert!(rules_of(&report).is_empty(), "{report:#}");
+
+    // Back to YOLO, with the same boxes, splits and class ids.
+    let back = TempDir::new("conv-voc-back");
+    let (code, stdout, stderr) = labelint(&[
+        "convert",
+        s(voc.path()),
+        "--to",
+        "yolo",
+        "--out",
+        s(back.path()),
+        "--force",
+    ]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    let label = fs::read_to_string(back.path().join("labels/train/img0.txt")).unwrap();
+    assert_eq!(
+        label,
+        "0 0.250000 0.250000 0.200000 0.200000\n1 0.700000 0.600000 0.300000 0.400000\n"
+    );
+    let yaml = fs::read_to_string(back.path().join("data.yaml")).unwrap();
+    assert!(
+        yaml.contains("train: images/train\nval: images/val\n"),
+        "{yaml}"
+    );
+    assert!(yaml.contains("  0: \"cat\"\n  1: \"dog\"\n"), "{yaml}");
+}
+
+#[test]
+fn convert_to_voc_renames_images_that_share_a_name() {
+    let src = TempDir::new("conv-voc-names");
+    src.write("data.yaml", DATA_YAML);
+    // The same file name in both splits, and polygons, one across the right
+    // edge of the 64 x 48 image.
+    src.png("images/train/a.png", 64, 48, 1);
+    src.write("labels/train/a.txt", "0 0.7 0.4 1.1 0.5 0.7 0.6\n");
+    src.png("images/val/a.png", 64, 48, 2);
+    src.write("labels/val/a.txt", "1 0.1 0.1 0.5 0.1 0.25 0.5\n");
+    let voc = TempDir::new("conv-voc-names-out");
+    let (code, stdout, stderr) = labelint(&[
+        "convert",
+        s(src.path()),
+        "--to",
+        "voc",
+        "--out",
+        s(voc.path()),
+        "--force",
+        "--copy-images",
+    ]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(
+        stdout.contains("2 polygons and oriented boxes were written as their bounding boxes"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("1 images were given a new name"),
+        "{stdout}"
+    );
+    let train = fs::read_to_string(voc.path().join("Annotations/a.xml")).unwrap();
+    assert!(train.contains("<filename>a.png</filename>"), "{train}");
+    assert!(train.contains("<truncated>1</truncated>"), "{train}");
+    assert!(train.contains("<xmax>64</xmax>"), "{train}");
+    let val = fs::read_to_string(voc.path().join("Annotations/val_a.xml")).unwrap();
+    assert!(val.contains("<filename>val_a.png</filename>"), "{val}");
+    assert!(val.contains("<name>dog</name>"), "{val}");
+    assert!(voc.path().join("JPEGImages/a.png").is_file());
+    assert!(voc.path().join("JPEGImages/val_a.png").is_file());
+    assert_eq!(
+        fs::read_to_string(voc.path().join("ImageSets/Main/val.txt")).unwrap(),
+        "val_a\n"
+    );
+
+    // Both images are found, in their splits.
+    let (code, report) = json_lint(&[s(voc.path())]);
+    assert_eq!(code, 0, "{report:#}");
+    assert_eq!(report["summary"]["images"], 2);
+    assert_eq!(report["summary"]["errors"], 0, "{report:#}");
+    assert_eq!(
+        find(&report, "class-missing-in-split")["message"],
+        "split `val` has no boxes of class 0 (`cat`)"
+    );
+}
+
+#[test]
+fn convert_rounding_overhang_is_not_clipped() {
+    let src = TempDir::new("conv-round-overhang");
+    src.write("data.yaml", DATA_YAML);
+    // 640 x 480: width 1.000001 puts x1 at 640.00032, which rounds to 640.00.
+    src.png("images/train/img0.png", 640, 480, 1);
+    src.write(
+        "labels/train/img0.txt",
+        "0 0.500000 0.500000 1.000001 0.500000\n",
+    );
+
+    for (target, dir) in [
+        ("voc", "out-voc"),
+        ("coco", "out-coco"),
+        ("yolo", "out-yolo"),
+    ] {
+        let out = TempDir::new(dir);
+        let (code, stdout, stderr) = labelint(&[
+            "convert",
+            s(src.path()),
+            "--to",
+            target,
+            "--out",
+            s(out.path()),
+            "--force",
+        ]);
+        assert_eq!(code, 0, "{target}: {stdout}{stderr}");
+        assert!(
+            !stdout.contains("clipped to the image border"),
+            "{target} unexpectedly counted rounding overhang as clipped:\n{stdout}"
+        );
+        if target == "voc" {
+            let xml = fs::read_to_string(out.path().join("Annotations/img0.xml")).unwrap();
+            assert!(xml.contains("<truncated>0</truncated>"), "{xml}");
+            assert!(xml.contains("<xmax>640</xmax>"), "{xml}");
+        }
+    }
+}
+
+#[test]
+fn convert_coco_named_splits_to_voc() {
+    let src = TempDir::new("conv-coco-splits");
+    src.png("train2017/a.png", 64, 48, 1);
+    src.png("val2017/b.png", 64, 48, 2);
+    src.write(
+        "annotations/instances_train2017.json",
+        r#"{
+            "images": [{"id": 1, "file_name": "a.png", "width": 64, "height": 48}],
+            "annotations": [{"id": 1, "image_id": 1, "category_id": 1, "bbox": [10, 10, 20, 20], "area": 400, "iscrowd": 0}],
+            "categories": [{"id": 1, "name": "cat"}]
+        }"#,
+    );
+    src.write(
+        "annotations/instances_val2017.json",
+        r#"{
+            "images": [{"id": 2, "file_name": "b.png", "width": 64, "height": 48}],
+            "annotations": [{"id": 2, "image_id": 2, "category_id": 1, "bbox": [10, 10, 20, 20], "area": 400, "iscrowd": 0}],
+            "categories": [{"id": 1, "name": "cat"}]
+        }"#,
+    );
+
+    let voc = TempDir::new("conv-coco-splits-voc");
+    let (code, stdout, stderr) = labelint(&[
+        "convert",
+        s(src.path()),
+        "--to",
+        "voc",
+        "--out",
+        s(voc.path()),
+        "--force",
+        "--copy-images",
+    ]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    let sets = voc.path().join("ImageSets/Main");
+    assert_eq!(fs::read_to_string(sets.join("train.txt")).unwrap(), "a\n");
+    assert_eq!(fs::read_to_string(sets.join("val.txt")).unwrap(), "b\n");
+    assert!(!sets.join("train2017.txt").exists());
+    assert!(!sets.join("val2017.txt").exists());
+
+    let (code, stdout, stderr) = labelint(&["stats", s(voc.path())]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(stdout.contains("train"), "{stdout}");
+    assert!(stdout.contains("val"), "{stdout}");
+    assert!(!stdout.contains("(none)"), "{stdout}");
 }
 
 #[test]
@@ -614,7 +1050,10 @@ fn dataset_with_warnings(dir: &TempDir) {
         "0 0.25 0.25 0.2 0.2\n0 0.25 0.25 0.2 0.2\n",
     );
     fs::remove_file(dir.path().join("labels/train/img1.txt")).unwrap();
-    dir.write("labels/val/img3.txt", "0 0.5 0.5 0.01 0.01\n");
+    dir.write(
+        "labels/val/img3.txt",
+        "0 0.5 0.5 0.01 0.01\n1 0.70 0.60 0.3 0.4\n",
+    );
 }
 
 #[test]
@@ -707,7 +1146,10 @@ fn baseline_hides_known_issues_and_fails_on_new_ones() {
         "labels/train/img2.txt",
         "1 0.7 0.6 0.3 0.4\n1 0.7 0.6 0.3 0.4\n",
     );
-    dir.write("labels/val/img3.txt", "0 0.5 0.5 0.2 0.2\n");
+    dir.write(
+        "labels/val/img3.txt",
+        "0 0.5 0.5 0.2 0.2\n1 0.70 0.60 0.3 0.4\n",
+    );
     let (code, stdout, _) = labelint(&["lint", s(dir.path()), "-D", "--baseline", s(&base)]);
     assert_eq!(code, 1, "{stdout}");
     assert!(stdout.contains("img2.txt"), "{stdout}");
@@ -894,6 +1336,547 @@ fn split_keeps_related_images_together() {
     assert!(stderr.contains("invalid regex"), "{stderr}");
 }
 
+/// A MOT sequence at `at` with `frames` frames of 64x48 px and `gt` as its
+/// `gt/gt.txt`.
+fn mot_sequence(dir: &TempDir, at: &str, frames: u32, gt: &str) {
+    let name = at.rsplit('/').next().unwrap();
+    dir.write(
+        &format!("{at}/seqinfo.ini"),
+        &format!(
+            "[Sequence]\nname={name}\nimDir=img1\nframeRate=30\nseqLength={frames}\nimWidth=64\nimHeight=48\nimExt=.png\n"
+        ),
+    );
+    for f in 1..=frames {
+        dir.noise(&format!("{at}/img1/{f:06}.png"), 64, 48, f);
+    }
+    dir.write(&format!("{at}/gt/gt.txt"), gt);
+}
+
+#[test]
+fn mot_tracks_are_checked() {
+    let dir = TempDir::new("mot");
+    let mut gt = String::new();
+    for f in 1..=12 {
+        // Track 1 walks right by a pixel a frame, then someone else 30 px
+        // on takes its id in frame 9.
+        let x = 2 + f + if f >= 9 { 30 } else { 0 };
+        gt += &format!("{f},1,{x},10,6,12,1,1,1\n");
+        // Track 2 stands still; frame 6 gives it a second box.
+        gt += &format!("{f},2,40,20,8,16,1,1,0.8\n");
+        if f == 6 {
+            gt += "6,2,10,30,8,8,1,1,1\n";
+        }
+        // Track 3 is a pedestrian, then a car from frame 8, and a box that
+        // evaluation ignores (flag 0).
+        gt += &format!("{f},3,50,30,6,6,1,{},1\n", if f >= 8 { 3 } else { 1 });
+    }
+    gt += "7,4,x,1,1,1,1,1,1\n";
+    mot_sequence(&dir, "MOT/train/SEQ-01", 12, &gt);
+
+    let (code, stdout, _) = labelint(&["stats", s(&dir.path().join("MOT"))]);
+    assert_eq!(code, 0);
+    assert!(
+        stdout.contains("mot dataset: 12 images, 37 boxes"),
+        "{stdout}"
+    );
+
+    let (code, report) = json_lint(&[s(&dir.path().join("MOT"))]);
+    assert_eq!(code, 1, "{report:#}");
+    assert_eq!(report["summary"]["format"], "mot");
+    let mut rules = rules_of(&report);
+    rules.sort();
+    assert_eq!(
+        rules,
+        [
+            "parse-error",
+            "repeated-track-id",
+            "track-class-change",
+            "track-jump"
+        ],
+        "{report:#}"
+    );
+    let gt_file = |i: &Value| i["file"].as_str().unwrap().replace('\\', "/");
+    let repeated = find(&report, "repeated-track-id");
+    assert!(gt_file(repeated).ends_with("MOT/train/SEQ-01/gt/gt.txt"));
+    assert_eq!(repeated["line"], 18);
+    assert_eq!(
+        repeated["message"],
+        "track 2 has another box in frame 6 (line 17); one id is one object"
+    );
+    assert_eq!(repeated["severity"], "error");
+    let change = find(&report, "track-class-change");
+    assert_eq!(change["line"], 25);
+    assert_eq!(
+        change["message"],
+        "track 3 is `pedestrian` up to frame 7 and `car` in frame 8 (`pedestrian` in 7, `car` in 5 frames)"
+    );
+    let jump = find(&report, "track-jump");
+    assert_eq!(jump["line"], 26);
+    assert!(
+        jump["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("track 1 moves 31 px between frames 8 and 9, 3.7 times its size"),
+        "{jump:#}"
+    );
+    assert!(jump["image"].as_str().unwrap().ends_with("000009.png"));
+    assert!(
+        jump["other_image"]
+            .as_str()
+            .unwrap()
+            .ends_with("000008.png")
+    );
+    assert_eq!(jump["split"], "train");
+    let parse = find(&report, "parse-error");
+    assert_eq!(parse["line"], 38);
+    assert_eq!(parse["message"], "MOT line: left `x` is not a number");
+
+    // The gt.txt itself, and the sequence folder, are read the same way.
+    for path in [
+        dir.path().join("MOT/train/SEQ-01/gt/gt.txt"),
+        dir.path().join("MOT/train/SEQ-01"),
+    ] {
+        let (_, report) = json_lint(&[s(&path)]);
+        assert_eq!(report["summary"]["images"], 12, "{path:?}");
+        assert_eq!(find(&report, "track-jump")["line"], 26);
+    }
+}
+
+#[test]
+fn mot_without_frames_or_labels_txt() {
+    // A CVAT "MOT 1.1" export: no seqinfo.ini, classes in gt/labels.txt.
+    let dir = TempDir::new("mot-cvat");
+    dir.write("gt/labels.txt", "person\ncar\nbike\n");
+    dir.write(
+        "gt/gt.txt",
+        "1,1,5,5,10,10,1,1,1\n2,1,6,5,10,10,1,1,1\n2,2,30,20,8,8,1,2,1\n",
+    );
+    for f in 1..=3 {
+        dir.noise(&format!("img1/{f:06}.jpg"), 64, 48, f);
+    }
+    let (code, report) = json_lint(&[s(dir.path())]);
+    assert_eq!(code, 0, "{report:#}");
+    assert_eq!(report["summary"]["images"], 3);
+    assert_eq!(report["summary"]["classes"], 3);
+    assert_eq!(rules_of(&report), ["unused-class"], "{report:#}");
+
+    // Labels without the frames: one issue, not one per frame.
+    let dir = TempDir::new("mot-labels-only");
+    dir.write(
+        "MOT17/train/MOT17-02/seqinfo.ini",
+        "[Sequence]\nimDir=img1\nseqLength=600\nimWidth=1920\nimHeight=1080\nimExt=.jpg\n",
+    );
+    dir.write("MOT17/train/MOT17-02/gt/gt.txt", "1,1,5,5,10,10,1,1,1\n");
+    let (code, report) = json_lint(&[s(&dir.path().join("MOT17"))]);
+    assert_eq!(code, 1, "{report:#}");
+    assert_eq!(report["summary"]["images"], 600);
+    assert_eq!(rules_of(&report), ["images-not-found"], "{report:#}");
+}
+
+#[test]
+fn mot_boxes_at_the_border_and_ignored_boxes() {
+    // A person partly out of the picture, as MOT17 draws them, a box wholly
+    // out of it, and a thin pole that evaluation ignores (flag 0).
+    let dir = TempDir::new("mot-border");
+    // A person walking out on the left is a sliver, not a thin box.
+    let gt =
+        "1,1,-20,5,30,30,1,1,1\n1,2,70,5,10,10,1,1,1\n1,3,5,5,1,40,0,9,1\n1,4,0,5,1,30,1,1,1\n";
+    mot_sequence(&dir, "V", 1, gt);
+    let (_, report) = json_lint(&[s(&dir.path().join("V"))]);
+    assert_eq!(rules_of(&report), ["box-out-of-bounds"], "{report:#}");
+    assert_eq!(find(&report, "box-out-of-bounds")["line"], 2);
+}
+
+#[test]
+fn split_keeps_each_video_in_one_split() {
+    let dir = TempDir::new("mot-split");
+    for v in 1..=4 {
+        let gt: String = (1..=5)
+            .map(|f| format!("{f},1,{},5,10,10,1,1,1\n", 5 + f))
+            .collect();
+        mot_sequence(&dir, &format!("videos/V{v}"), 5, &gt);
+    }
+    let (code, stdout, stderr) = labelint(&[
+        "split",
+        s(&dir.path().join("videos")),
+        "--ratios",
+        "0.5,0.5",
+        "--group",
+        "none",
+    ]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    let val = fs::read_to_string(dir.path().join("videos/val.txt")).unwrap();
+    assert_eq!(val.lines().count(), 10, "{val}");
+    for v in 1..=4 {
+        let frames = val
+            .lines()
+            .filter(|l| l.contains(&format!("V{v}/")))
+            .count();
+        assert!(frames == 0 || frames == 5, "video {v} was split: {val}");
+    }
+}
+
+/// The four corners of a `w` x `h` px box turned by `deg` degrees around
+/// `(cx, cy)`, as a line of a 100x100 image.
+fn turned(class: i64, cx: f64, cy: f64, w: f64, h: f64, deg: f64) -> String {
+    let (s, c) = deg.to_radians().sin_cos();
+    let corners = [(-w, -h), (w, -h), (w, h), (-w, h)].map(|(x, y)| {
+        let (x, y) = (x / 2.0, y / 2.0);
+        let (px, py) = (cx + x * c - y * s, cy + x * s + y * c);
+        format!(" {:.6} {:.6}", px / 100.0, py / 100.0)
+    });
+    format!("{class}{}\n", corners.concat())
+}
+
+#[test]
+fn oriented_boxes_are_checked_as_turned_boxes() {
+    let dir = TempDir::new("obb");
+    dir.write("classes.txt", "ship\nplane\n");
+    dir.png("images/a.png", 100, 100, 1);
+    let ship = turned(0, 40.0, 40.0, 40.0, 10.0, 30.0);
+    let v: Vec<&str> = ship.split_whitespace().collect();
+    // The same box, starting at another corner and going the other way round.
+    let again = [0, 5, 6, 3, 4, 1, 2, 7, 8].map(|i| v[i]).join(" ");
+    let rows = [
+        ship.clone(),
+        again + "\n",
+        ship.replacen('0', "1", 1),
+        // An X of two bars: the upright boxes around them are the same.
+        turned(1, 70.0, 70.0, 40.0, 4.0, 45.0),
+        turned(1, 70.0, 70.0, 40.0, 4.0, -45.0),
+        // Cut off at the border, which is normal for an oriented box.
+        turned(1, 97.0, 20.0, 20.0, 10.0, 20.0),
+        // Corners on one line, then 1 px wide along the diagonal.
+        String::from("1 0.1 0.6 0.2 0.7 0.3 0.8 0.15 0.65\n"),
+        turned(1, 20.0, 85.0, 15.0, 1.0, 45.0),
+    ];
+    dir.write("labels/a.txt", &rows.concat());
+    let (code, report) = json_lint(&[s(dir.path())]);
+    assert_eq!(code, 1);
+    let mut found: Vec<(u64, &str)> = report["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| (i["line"].as_u64().unwrap(), i["rule"].as_str().unwrap()))
+        .collect();
+    found.sort_unstable();
+    assert_eq!(
+        found,
+        [
+            (2, "duplicate-box"),
+            (3, "conflicting-labels"),
+            (7, "degenerate-box"),
+            (8, "tiny-box"),
+        ],
+        "{report:#}"
+    );
+
+    // With other polygons than quads it is a segmentation dataset, whose
+    // polygons are checked through the box around them.
+    let star = "1 0.1 0.6 0.2 0.7 0.3 0.8 0.15 0.65 0.12 0.9\n";
+    dir.write("labels/a.txt", &[&ship, star].concat());
+    let (_, report) = json_lint(&[s(dir.path())]);
+    assert_eq!(rules_of(&report), Vec::<String>::new());
+}
+
+#[test]
+fn names_the_box_files_of_a_polygon_split() {
+    let dir = TempDir::new("mixed-files");
+    dir.write(
+        "data.yaml",
+        "path: .\ntrain: images/train\nval: images/val\nnames: [ship]\n",
+    );
+    for (i, split) in ["train", "train", "train", "val"].iter().enumerate() {
+        dir.png(&format!("images/{split}/{i}.png"), 100, 100, i as u32);
+        dir.write(
+            &format!("labels/{split}/{i}.txt"),
+            &turned(0, 50.0, 50.0, 40.0, 10.0, 30.0),
+        );
+    }
+    let (code, report) = json_lint(&[s(dir.path())]);
+    assert_eq!((code, rules_of(&report)), (0, vec![]));
+
+    dir.write("labels/train/1.txt", "\n0 0.5 0.5 0.2 0.2\n");
+    let (code, report) = json_lint(&[s(dir.path())]);
+    assert_eq!((code, rules_of(&report).len()), (1, 1));
+    let issue = find(&report, "mixed-label-files");
+    assert!(
+        issue["file"]
+            .as_str()
+            .unwrap()
+            .ends_with("labels/train/1.txt")
+    );
+    assert_eq!(issue["line"], 2);
+    assert_eq!(issue["severity"], "error");
+    let message = issue["message"].as_str().unwrap();
+    assert!(
+        message.contains("2 of the 3 labelled images in split `train` have oriented boxes"),
+        "{message}"
+    );
+
+    // Now most files have boxes, so the one with a polygon is the odd one. A
+    // detection model can still train.
+    dir.write("labels/train/2.txt", "0 0.5 0.5 0.2 0.2\n");
+    let (code, report) = json_lint(&[s(dir.path())]);
+    assert_eq!((code, rules_of(&report).len()), (0, 1));
+    let issue = find(&report, "mixed-label-files");
+    assert!(
+        issue["file"]
+            .as_str()
+            .unwrap()
+            .ends_with("labels/train/0.txt")
+    );
+    assert_eq!(issue["severity"], "warning");
+}
+
+/// The rule and message of every issue, in report order.
+fn messages(report: &Value) -> Vec<String> {
+    report["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| {
+            format!(
+                "{}: {}",
+                i["rule"].as_str().unwrap(),
+                i["message"].as_str().unwrap()
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn checks_and_converts_a_cvat_file() {
+    let dir = TempDir::new("cvat");
+    dir.png("images/Train/a b.png", 100, 100, 1);
+    dir.png("images/Validation/c.png", 100, 100, 2);
+    let xml = r#"<?xml version="1.0" encoding="utf-8"?>
+<annotations>
+  <version>1.1</version>
+  <meta><project><labels>
+    <label><name>ship</name><type>any</type></label>
+    <label><name>car</name><type>any</type></label>
+    <label><name>lane</name><type>any</type></label>
+    <label><name>bus</name><type>rectangle</type></label>
+    <label><name>body</name><type>skeleton</type></label>
+    <label><name>1</name><type>points</type><parent>body</parent></label>
+  </labels></project></meta>
+  <image id="0" name="a b.png" subset="Train" task_id="4" width="100" height="100">
+    <box label="ship" xtl="20.00" ytl="45.00" xbr="60.00" ybr="55.00" rotation="30.00" z_order="0"/>
+    <box label="ship" xtl="35.00" ytl="30.00" xbr="45.00" ybr="70.00" rotation="300.00" z_order="0"/>
+    <box label="ship" xtl="20.00" ytl="45.00" xbr="60.00" ybr="55.00" rotation="330.00" z_order="0"/>
+    <box label="car" xtl="70.00" ytl="70.00" xbr="80.00" ybr="70.00" z_order="0">
+      <attribute name="colour">red</attribute>
+    </box>
+    <box xtl="70.00" ytl="10.00" xbr="80.00" ybr="20.00"/>
+    <polyline label="lane" points="1.00,2.00;3.00,4.00"/>
+  </image>
+  <image id="1" name="c.png" subset="Validation" task_id="5" width="100" height="90">
+    <box label="car" xtl="70.00" ytl="70.00" xbr="80.00" ybr="80.00" occluded="0"/>
+    <box label="ship" xtl="10.00" ytl="10.00" xbr="30.00" ybr="30.00" rotation="45.00"/>
+  </image>
+</annotations>
+"#;
+    dir.write("annotations.xml", xml);
+    let (code, report) = json_lint(&[s(dir.path())]);
+    assert_eq!(code, 1);
+    assert_eq!(report["summary"]["format"], "cvat");
+    let mut found: Vec<(u64, &str)> = report["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| (i["line"].as_u64().unwrap_or(0), i["rule"].as_str().unwrap()))
+        .collect();
+    found.sort_unstable();
+    assert_eq!(
+        found,
+        [
+            (0, "not-checked"),
+            (0, "size-mismatch"),
+            (0, "unused-class"),
+            // The second box is the first one, drawn upright and turned.
+            (14, "duplicate-box"),
+            (16, "degenerate-box"),
+            (19, "parse-error"),
+        ],
+        "{report:#}"
+    );
+    let all = messages(&report).join("\n");
+    assert!(all.contains("parse-error: <box> has no label"), "{all}");
+    assert!(all.contains("not checked: polylines (1)"), "{all}");
+    // `lane` is used by a line, and the skeleton's labels are not for boxes.
+    assert!(
+        all.contains("1 of 3 classes have no annotations: bus"),
+        "{all}"
+    );
+
+    let (_, stdout, _) = labelint(&["fix", s(&dir.path().join("annotations.xml"))]);
+    assert!(stdout.contains("export again"), "{stdout}");
+
+    // Boxes and turned boxes make an OBB dataset, with the classes in the
+    // order of the file.
+    let out = dir.path().join("yolo");
+    let (code, _, stderr) = labelint(&["convert", s(dir.path()), "--to", "yolo", "--out", s(&out)]);
+    assert_eq!(code, 0, "{stderr}");
+    // Subsets keep their case, which Linux needs to find `images/Train`.
+    let mut splits: Vec<_> = fs::read_dir(out.join("labels"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    splits.sort();
+    assert_eq!(splits, ["Train", "Validation"]);
+    let rows = fs::read_to_string(out.join("labels/Validation/c.txt")).unwrap();
+    let rows: Vec<&str> = rows.lines().collect();
+    assert_eq!(
+        rows[0],
+        "1 0.700000 0.700000 0.800000 0.700000 0.800000 0.800000 0.700000 0.800000"
+    );
+    assert!(
+        rows[1].starts_with("0 0.200000 0.058579 0.341421 0.200000 "),
+        "{}",
+        rows[1]
+    );
+}
+
+#[test]
+fn reads_the_frames_of_a_cvat_video() {
+    let dir = TempDir::new("cvat-video");
+    dir.png("images/frame_000004.png", 64, 48, 1);
+    let track = |id: u32, label: &str, shapes: &str| {
+        format!(r#"<track id="{id}" label="{label}">{shapes}</track>"#)
+    };
+    let at = |frame: u32, outside: u32, x: u32| {
+        format!(
+            r#"<box frame="{frame}" keyframe="1" outside="{outside}" occluded="0" xtl="{x}" ytl="5" xbr="{}" ybr="15"/>"#,
+            x + 10
+        )
+    };
+    let xml = format!(
+        "<annotations><meta><task><id>5</id><original_size><width>64</width><height>48</height></original_size></task></meta>{}{}</annotations>",
+        track(0, "car", &(at(4, 0, 5) + &at(5, 0, 60) + &at(6, 1, 5))),
+        track(1, "car", &at(4, 0, 5)),
+    );
+    dir.write("annotations.xml", &xml);
+    let (_, report) = json_lint(&[s(&dir.path().join("annotations.xml"))]);
+    // Frame 6 is where the car left, and frame 5 was not exported.
+    assert_eq!(report["summary"]["images"], 2, "{report:#}");
+    assert_eq!(report["summary"]["annotations"], 3);
+    let mut rules = rules_of(&report);
+    rules.sort_unstable();
+    assert_eq!(
+        rules,
+        ["box-out-of-bounds", "duplicate-box", "missing-image"]
+    );
+
+    // The tracks of a video are checked: in frame 7 another car takes the id.
+    let shapes: String = (0..12)
+        .map(|f| at(f, 0, f + if f >= 7 { 30 } else { 0 }))
+        .collect();
+    let xml = format!(
+        "<annotations><meta><task><id>5</id><original_size><width>64</width><height>48</height></original_size></task></meta>\n{}\n</annotations>",
+        track(3, "car", &shapes.replace("/><", "/>\n<")),
+    );
+    dir.write("annotations.xml", &xml);
+    let (_, report) = json_lint(&[s(&dir.path().join("annotations.xml"))]);
+    let jump = find(&report, "track-jump");
+    assert_eq!(jump["line"], 9, "{report:#}");
+    assert!(
+        jump["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("track 3 moves 31 px between frames 6 and 7"),
+        "{jump:#}"
+    );
+}
+
+#[test]
+fn checks_and_converts_a_label_studio_export() {
+    let dir = TempDir::new("label-studio");
+    dir.png("photos/cat 1.png", 200, 100, 1);
+    dir.png("photos/dog.png", 200, 100, 2);
+    let region = |id: &str, value: Value| {
+        serde_json::json!({
+            "id": id, "type": "rectanglelabels", "from_name": "label", "to_name": "image",
+            "original_width": 200, "original_height": 100, "value": value
+        })
+    };
+    let rect = |x: f64, rotation: f64, labels: &[&str]| {
+        serde_json::json!({
+            "x": x, "y": 20, "width": 20, "height": 20, "rotation": rotation,
+            "rectanglelabels": labels
+        })
+    };
+    let task = |id: u32, image: &str, annotations: Value| serde_json::json!({"id": id, "data": {"image": image}, "annotations": annotations});
+    let tasks = serde_json::json!([
+        task(
+            11,
+            "/data/upload/3/1a2b3c4d-cat%201.png",
+            serde_json::json!([
+                {"created_at": "2026-02-02T10:00:00Z", "result": []},
+                {"created_at": "2026-02-01T10:00:00Z", "result": [
+                    region("a", rect(10.0, 0.0, &["cat"])),
+                    region("b", rect(10.5, 0.0, &["cat"])),
+                    region("c", rect(60.0, 90.0, &["cat", "dog"])),
+                    region("d", rect(70.0, 0.0, &[])),
+                    {"id": "e", "type": "keypointlabels", "to_name": "image",
+                     "value": {"x": 1, "y": 1, "width": 0.2, "keypointlabels": ["nose"]}},
+                ]},
+            ])
+        ),
+        task(12, "s3://bucket/photos/dog.png?x=1", serde_json::json!([])),
+        task(
+            13,
+            "/data/upload/3/00000000-bird.png",
+            serde_json::json!([{"was_cancelled": true, "result": []}])
+        ),
+    ]);
+    dir.write("project-3.json", &tasks.to_string());
+
+    let (code, report) = json_lint(&[s(dir.path()), "--images", s(&dir.path().join("photos"))]);
+    assert_eq!(code, 1);
+    assert_eq!(report["summary"]["format"], "labelstudio");
+    // The skipped task is in no export.
+    assert_eq!(report["summary"]["images"], 2);
+    let mut found = messages(&report);
+    found.sort_unstable();
+    let expected = [
+        "conflicting-labels: task 11, region 3 on `1a2b3c4d-cat 1.png`: box of class 1 (`dog`) overlaps region 3 of class 0 (`cat`) (IoU 1.00)",
+        "duplicate-box: task 11, region 2 on `1a2b3c4d-cat 1.png`: box duplicates region 1 (same class, IoU 0.95)",
+        "missing-label: task has no annotation",
+        "not-checked: not checked: further annotations of a task (1), keypoints (1)",
+        "parse-error: task 11, region 4 on `1a2b3c4d-cat 1.png`: has no label",
+    ];
+    assert_eq!(found.len(), expected.len(), "{found:#?}");
+    for (message, start) in found.iter().zip(expected) {
+        assert!(message.starts_with(start), "{message}");
+    }
+
+    let out = dir.path().join("yolo");
+    let export = dir.path().join("project-3.json");
+    let (code, _, stderr) = labelint(&["convert", s(&export), "--to", "yolo", "--out", s(&out)]);
+    assert_eq!(code, 0, "{stderr}");
+    let rows = fs::read_to_string(out.join("labels/all/1a2b3c4d-cat 1.txt")).unwrap();
+    // A turned box is 40 x 20 px, not 20% x 20% of something.
+    let turned = "0 0.600000 0.200000 0.600000 0.600000 0.500000 0.600000 0.500000 0.200000";
+    assert!(rows.lines().any(|l| l == turned), "{rows}");
+
+    // JSON-MIN has the same regions in another shape.
+    let mut value = rect(10.0, 0.0, &["cat"]);
+    value["original_width"] = 200.into();
+    value["original_height"] = 100.into();
+    let min =
+        serde_json::json!([{"id": 11, "image": "photos/dog.png", "label": [value.clone(), value]}]);
+    dir.write("min/export.json", &min.to_string());
+    let (_, report) = json_lint(&[s(&dir.path().join("min"))]);
+    assert_eq!(report["summary"]["annotations"], 2, "{report:#}");
+    assert_eq!(rules_of(&report), ["duplicate-box"]);
+
+    dir.write("min/export2.json", &min.to_string());
+    let (code, _, stderr) = labelint(&["lint", s(&dir.path().join("min"))]);
+    assert_eq!(code, 2);
+    assert!(stderr.contains("2 Label Studio .json files"), "{stderr}");
+}
+
 #[test]
 fn stats_and_rules_commands() {
     let dir = TempDir::new("stats");
@@ -905,11 +1888,20 @@ fn stats_and_rules_commands() {
     assert_eq!(v["annotations"], 8);
     assert_eq!(v["classes"][1]["name"], "dog");
     assert_eq!(v["image_sizes"][0]["width"], 64);
+    assert_eq!(v["class_balance"]["largest"]["name"], "dog");
+    assert_eq!(v["class_balance"]["largest"]["images"], 4);
+    assert_eq!(v["class_balance"]["smallest"]["name"], "cat");
+    assert_eq!(v["class_balance"]["smallest"]["images"], 4);
+    assert_eq!(v["class_balance"]["ratio"], 1.0);
 
     let (code, stdout, _) = labelint(&["stats", s(dir.path())]);
     assert_eq!(code, 0);
     assert!(
         stdout.contains("yolo dataset: 4 images, 8 boxes"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("class balance: largest `dog` 4 images, smallest `cat` 4 images (1x)"),
         "{stdout}"
     );
 
@@ -937,8 +1929,32 @@ fn stats_and_rules_commands() {
 
     let (code, stdout, _) = labelint(&["rules"]);
     assert_eq!(code, 0);
-    assert_eq!(stdout.lines().count(), 27);
+    let line_count = stdout.lines().count();
+    assert_eq!(line_count, 42);
     assert!(stdout.contains("split-leakage") && stdout.contains("wrong-class"));
+
+    let (code, stdout, _) = labelint(&["rules", "--output", "json"]);
+    assert_eq!(code, 0);
+    let rules_json: Value = serde_json::from_str(&stdout).unwrap();
+    let arr = rules_json.as_array().unwrap();
+    assert_eq!(arr.len(), line_count);
+    let box_oob = arr
+        .iter()
+        .find(|r| r["code"] == "box-out-of-bounds")
+        .unwrap();
+    assert_eq!(box_oob["severity"], "warning");
+    assert_eq!(box_oob["fixable"], true);
+    assert!(!box_oob["summary"].as_str().unwrap().is_empty());
+    assert!(!box_oob["advice"].as_str().unwrap().is_empty());
+
+    let (code, stdout, _) = labelint(&["rules", "split-leakage", "--output", "json"]);
+    assert_eq!(code, 0);
+    let single: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(single["code"], "split-leakage");
+    assert_eq!(single["severity"], "error");
+    assert_eq!(single["fixable"], false);
+    assert!(!single["summary"].as_str().unwrap().is_empty());
+    assert!(!single["advice"].as_str().unwrap().is_empty());
 }
 
 #[test]
@@ -953,6 +1969,27 @@ fn github_output_uses_workflow_commands() {
         line.contains("img0.txt,line=1,title=labelint not-normalized::"),
         "{line}"
     );
+}
+
+#[test]
+fn markdown_output_is_a_pull_request_comment() {
+    let dir = TempDir::new("md");
+    clean_yolo(&dir);
+    dir.write("labels/train/img0.txt", "0 0.5 0.5 1.5 0.2\n");
+    let out = dir.path().join("comment.md");
+    let (code, stdout, stderr) = labelint(&[
+        "lint",
+        s(dir.path()),
+        "--output",
+        "markdown",
+        "--output-file",
+        s(&out),
+    ]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    let md = fs::read_to_string(&out).unwrap();
+    assert!(md.starts_with("### labelint: 1 error"), "{md}");
+    assert!(md.contains("<code>not-normalized</code>: 1 error"), "{md}");
+    assert!(md.contains("img0.txt:1`"), "{md}");
 }
 
 #[test]
@@ -1299,7 +2336,12 @@ fn action_fixtures_stay_valid() {
     rules.sort();
     assert_eq!(
         rules,
-        ["class-out-of-range", "missing-image", "not-normalized"],
+        [
+            "class-missing-in-split",
+            "class-out-of-range",
+            "missing-image",
+            "not-normalized"
+        ],
         "{report:#}"
     );
 }
@@ -1623,7 +2665,7 @@ fn fix_shows_changes_then_writes_them_to_yolo_labels() {
     // without width (line 4), in a file with Windows line endings.
     let before = "0 0.5 0.5 0.2 0.2\r\n0 0.5 0.5 0.2 0.2\r\n1 0.9 0.5 0.4 0.2\r\n0 0.3 0.3 0 0.1\r\n1 0.2 0.2 0.1 0.1\r\n";
     dir.write("labels/train/a.txt", before);
-    dir.write("labels/val/b.txt", "0 0.5 0.5 0.2 0.2\n");
+    dir.write("labels/val/b.txt", "0 0.5 0.5 0.2 0.2\n1 0.2 0.2 0.1 0.1\n");
     let label = dir.path().join("labels/train/a.txt");
     let path = s(dir.path());
 
@@ -1684,7 +2726,7 @@ fn fix_diff_prints_unified_diff_without_writing() {
     dir.png("images/val/b.png", 64, 48, 2);
     let before = "0 0.5 0.5 0.2 0.2\r\n0 0.5 0.5 0.2 0.2\r\n1 0.9 0.5 0.4 0.2\r\n0 0.3 0.3 0 0.1\r\n1 0.2 0.2 0.1 0.1\r\n";
     dir.write("labels/train/a.txt", before);
-    dir.write("labels/val/b.txt", "0 0.5 0.5 0.2 0.2\n");
+    dir.write("labels/val/b.txt", "0 0.5 0.5 0.2 0.2\n1 0.2 0.2 0.1 0.1\n");
     let label = dir.path().join("labels/train/a.txt");
     let path = s(dir.path());
 
@@ -1866,6 +2908,44 @@ fn fix_removes_a_polygon_only_when_it_is_an_exact_copy() {
 }
 
 #[test]
+fn show_turns_a_photo_as_its_exif_orientation_says() {
+    use image::ImageEncoder;
+    // A phone photo stored sideways: 64 x 32 pixels, dark on the left and
+    // light on the right, with EXIF orientation 6 (turn 90 degrees
+    // clockwise). Viewers and trainers show it 32 x 64 with the dark half on
+    // top, and its label is drawn for that picture.
+    let dir = TempDir::new("show-exif");
+    clean_yolo(&dir);
+    let stored = image::RgbImage::from_fn(64, 32, |x, _| {
+        let v = if x < 32 { 30 } else { 220 };
+        image::Rgb([v, v, v])
+    });
+    // A little-endian TIFF header whose first IFD has one entry:
+    // orientation (0x0112), type SHORT, count 1, value 6.
+    let exif = vec![
+        b'I', b'I', 42, 0, 8, 0, 0, 0, 1, 0, 0x12, 0x01, 3, 0, 1, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0,
+    ];
+    let mut jpeg = Vec::new();
+    let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 95);
+    encoder.set_exif_metadata(exif).unwrap();
+    encoder
+        .write_image(stored.as_raw(), 64, 32, image::ExtendedColorType::Rgb8)
+        .unwrap();
+    fs::write(dir.path().join("images/train/phone.jpg"), jpeg).unwrap();
+    dir.write("labels/train/phone.txt", "0 0.5 0.25 0.8 0.4\n");
+
+    let out = dir.path().join("phone.png");
+    let (code, stdout, stderr) = labelint(&["show", s(dir.path()), "phone.jpg", "--out", s(&out)]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    let picture = image::open(&out).unwrap().to_rgb8();
+    // Enlarged four times: 32 x 64 becomes 128 x 256.
+    assert_eq!(picture.dimensions(), (128, 256));
+    // Turned clockwise, not counter-clockwise: the dark half is on top.
+    let (top, bottom) = (picture.get_pixel(64, 64)[0], picture.get_pixel(64, 192)[0]);
+    assert!(top < 80 && bottom > 170, "top {top}, bottom {bottom}");
+}
+
+#[test]
 fn show_draws_an_image_with_its_labels() {
     let dir = TempDir::new("show");
     clean_yolo(&dir);
@@ -1912,6 +2992,58 @@ fn show_draws_an_image_with_its_labels() {
         stderr.contains("has 2 objects, so there is no object 5"),
         "{stderr}"
     );
+}
+
+#[test]
+fn show_draws_a_second_image_beside_the_first() {
+    let dir = TempDir::new("show_other");
+    clean_yolo(&dir);
+    let out = dir.path().join("pair.png");
+    let (code, stdout, stderr) = labelint(&[
+        "show",
+        s(dir.path()),
+        "img1.png",
+        "--other",
+        "img2.png",
+        "--out",
+        s(&out),
+    ]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    // Two 64x48 images, each enlarged to 256x192, with an 8 px gap.
+    let picture = image::open(&out).unwrap();
+    assert_eq!((picture.width(), picture.height()), (256 * 2 + 8, 192));
+    assert!(stdout.contains("img1.png (64x48 px"), "{stdout}");
+    assert!(stdout.contains("img2.png (64x48 px"), "{stdout}");
+
+    // A wide image next to a tall one stays within --max-size.
+    dir.png("images/train/tall.png", 40, 800, 7);
+    dir.png("images/train/wide.png", 800, 40, 8);
+    let args = [
+        "show",
+        s(dir.path()),
+        "tall.png",
+        "--other",
+        "wide.png",
+        "--max-size",
+        "500",
+        "--out",
+        s(&out),
+    ];
+    assert_eq!(labelint(&args).0, 0);
+    let picture = image::open(&out).unwrap();
+    assert_eq!((picture.width(), picture.height()), (1 + 8 + 500, 25));
+
+    let (code, _, stderr) = labelint(&[
+        "show",
+        s(dir.path()),
+        "img1.png",
+        "--other",
+        "nope.png",
+        "--out",
+        s(&out),
+    ]);
+    assert_eq!(code, 2);
+    assert!(stderr.contains("no image `nope.png`"), "{stderr}");
 }
 
 #[test]
@@ -2069,15 +3201,35 @@ fn class_folders_are_a_classification_dataset() {
     dir.noise("train/cat/nested/b.png", 64, 48, 2);
     dir.noise("train/dog/c.png", 64, 48, 3);
     dir.write("train/bird/readme.txt", "no pictures yet\n");
+    dir.write("train/bird/anim.gif", "GIF89a");
+    dir.noise("train/.ipynb_checkpoints/x.png", 64, 48, 6);
     dir.noise("val/cat/d.png", 64, 48, 4);
-    // The same picture as train/dog/c.png.
+    // The same picture as train/dog/c.png, once as a dog and once as a cat.
     dir.noise("val/dog/e.png", 64, 48, 3);
+    dir.noise("val/cat/f.png", 64, 48, 3);
     dir.noise("val/stray.png", 64, 48, 5);
 
     let (code, v) = json_lint(&[s(dir.path()), "--deep"]);
     assert_eq!(code, 1, "{v:#}");
     assert_eq!(v["summary"]["format"], "imagefolder");
-    assert_eq!(v["summary"]["images"], 6);
+    assert_eq!(v["summary"]["images"], 7);
+    let conflicts: Vec<&Value> = v["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|i| i["rule"] == "conflicting-labels")
+        .collect();
+    assert_eq!(conflicts.len(), 1, "{v:#}");
+    let message = conflicts[0]["message"].as_str().unwrap();
+    assert!(
+        conflicts[0]["file"].as_str().unwrap().ends_with("f.png"),
+        "{message}"
+    );
+    assert!(
+        message.starts_with("image of class `cat` is a copy of `")
+            && message.ends_with("c.png` of class `dog`"),
+        "{message}"
+    );
     assert_eq!(v["summary"]["classes"], 3);
     let missing = find(&v, "missing-label");
     assert_eq!(missing["split"], "val");
@@ -2088,11 +3240,28 @@ fn class_folders_are_a_classification_dataset() {
             .contains("not in a class folder"),
         "{missing:#}"
     );
+    // One issue per dataset since #19, listing every unused class.
+    assert_eq!(
+        find(&v, "unused-class")["message"],
+        "1 of 3 classes have no images: bird (0)"
+    );
     assert!(
-        find(&v, "unused-class")["message"]
+        find(&v, "hidden-class-folder")["message"]
             .as_str()
             .unwrap()
-            .contains("`bird`) has no images")
+            .contains("`.ipynb_checkpoints`")
+    );
+    assert!(
+        find(&v, "empty-class-folder")["message"]
+            .as_str()
+            .unwrap()
+            .contains("class folder `train/bird` has no images")
+    );
+    assert!(
+        find(&v, "ignored-image-file")["message"]
+            .as_str()
+            .unwrap()
+            .contains("`.gif`")
     );
     assert!(
         find(&v, "class-folders-differ")["message"]
@@ -2110,7 +3279,7 @@ fn class_folders_are_a_classification_dataset() {
 
     let (_, stdout, _) = labelint(&["lint", s(dir.path())]);
     assert!(
-        stdout.contains("6 images in 3 classes (imagefolder)"),
+        stdout.contains("7 images in 3 classes (imagefolder)"),
         "{stdout}"
     );
 
@@ -2121,20 +3290,30 @@ fn class_folders_are_a_classification_dataset() {
     assert_eq!(st["background_images"], 1);
     let cat = &st["classes"][1];
     assert_eq!(cat["name"], "cat");
-    assert_eq!(cat["images"], 3);
+    assert_eq!(cat["images"], 4);
     assert_eq!(cat["images_per_split"]["train"], 2);
-    assert_eq!(cat["images_per_split"]["val"], 1);
+    assert_eq!(cat["images_per_split"]["val"], 2);
+    assert_eq!(st["class_balance"]["largest"]["name"], "cat");
+    assert_eq!(st["class_balance"]["largest"]["images"], 4);
+    assert_eq!(st["class_balance"]["smallest"]["name"], "dog");
+    assert_eq!(st["class_balance"]["smallest"]["images"], 2);
+    assert_eq!(st["class_balance"]["ratio"], 2.0);
 
     let (code, stdout, _) = labelint(&["stats", s(dir.path())]);
     assert_eq!(code, 0);
     assert!(
-        stdout.contains("imagefolder dataset: 6 images, 3 classes"),
+        stdout.contains("imagefolder dataset: 7 images, 3 classes"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("class balance: largest `cat` 4 images, smallest `dog` 2 images (2x)"),
         "{stdout}"
     );
     assert!(stdout.contains("images outside class folders (no class): 1"));
 
-    // Forcing the format works, and the differing class folders are an
-    // error even without --deep; detection-only commands refuse.
+    // Forcing the format works, and the empty class folder and the
+    // differing class folders are errors even without --deep;
+    // detection-only commands refuse.
     let (code, _, stderr) = labelint(&["lint", s(dir.path()), "--format", "imagefolder"]);
     assert_eq!(code, 1, "{stderr}");
     let out = dir.path().join("out");
@@ -2142,4 +3321,550 @@ fn class_folders_are_a_classification_dataset() {
     assert_ne!(code, 0);
     assert!(stderr.contains("classification dataset"), "{stderr}");
     assert!(!out.exists());
+}
+
+#[test]
+fn data_yaml_nc_mismatch_is_an_error() {
+    let dir = TempDir::new("nc-mismatch");
+    dir.write("data.yaml", &format!("nc: 3\n{DATA_YAML}"));
+    dir.png("images/train/img0.png", 64, 48, 1);
+    dir.png("images/val/img1.png", 64, 48, 2);
+    dir.write("labels/train/img0.txt", "0 0.5 0.5 0.2 0.2\n");
+    dir.write("labels/val/img1.txt", "1 0.5 0.5 0.2 0.2\n");
+
+    let (code, stdout, _) = labelint(&["lint", s(dir.path()), "--output", "json"]);
+    assert_eq!(code, 1, "{stdout}");
+    let v: Value = serde_json::from_str(&stdout).unwrap();
+    let issue = find(&v, "class-count-mismatch");
+    assert_eq!(issue["severity"], "error");
+    assert!(
+        issue["message"]
+            .as_str()
+            .unwrap()
+            .contains("`nc: 3` in `data.yaml`, but `names` lists 2 classes"),
+        "{issue:#}"
+    );
+    assert!(
+        issue["file"].as_str().unwrap().ends_with("data.yaml"),
+        "{issue:#}"
+    );
+
+    // Matching nc produces no issue.
+    dir.write("data.yaml", &format!("nc: 2\n{DATA_YAML}"));
+    let (code, stdout, _) = labelint(&["lint", s(dir.path()), "--output", "json"]);
+    assert_eq!(code, 0, "{stdout}");
+    let v: Value = serde_json::from_str(&stdout).unwrap();
+    assert!(!rules_of(&v).contains(&"class-count-mismatch".to_string()));
+}
+
+#[test]
+fn data_yaml_class_id_gap_is_an_error() {
+    let dir = TempDir::new("class-id-gap");
+    dir.write(
+        "data.yaml",
+        "path: .\ntrain: images/train\nval: images/val\nnames:\n  0: buffalo\n  1: elephant\n  3: zebra\n",
+    );
+    dir.png("images/train/img0.png", 64, 48, 1);
+    dir.png("images/val/img1.png", 64, 48, 2);
+    dir.write("labels/train/img0.txt", "0 0.5 0.5 0.2 0.2\n");
+    dir.write("labels/val/img1.txt", "1 0.5 0.5 0.2 0.2\n");
+
+    let (code, stdout, _) = labelint(&["lint", s(dir.path()), "--output", "json"]);
+    assert_eq!(code, 1, "{stdout}");
+    let v: Value = serde_json::from_str(&stdout).unwrap();
+    let issue = find(&v, "class-id-gap");
+    assert_eq!(issue["severity"], "error");
+    assert!(
+        issue["message"].as_str().unwrap().contains(
+            "`names` in `data.yaml` has ids 0, 1, 3; Ultralytics needs 0-2 for 3 classes"
+        ),
+        "{issue:#}"
+    );
+    assert!(
+        issue["file"].as_str().unwrap().ends_with("data.yaml"),
+        "{issue:#}"
+    );
+
+    // Empty `names` gives an error too.
+    dir.write(
+        "data.yaml",
+        "path: .\ntrain: images/train\nval: images/val\nnames: {}\n",
+    );
+    let (code, stdout, _) = labelint(&["lint", s(dir.path()), "--output", "json"]);
+    assert_eq!(code, 1, "{stdout}");
+    let v: Value = serde_json::from_str(&stdout).unwrap();
+    let issue = find(&v, "class-id-gap");
+    assert!(
+        issue["message"]
+            .as_str()
+            .unwrap()
+            .contains("`names` in `data.yaml` is empty"),
+        "{issue:#}"
+    );
+
+    // Ids 0 to n-1 in any order (and string keys like '0') give no issue.
+    dir.write(
+        "data.yaml",
+        "path: .\ntrain: images/train\nval: images/val\nnames:\n  1: elephant\n  '0': buffalo\n",
+    );
+    let (code, stdout, _) = labelint(&["lint", s(dir.path()), "--output", "json"]);
+    assert_eq!(code, 0, "{stdout}");
+    let v: Value = serde_json::from_str(&stdout).unwrap();
+    assert!(!rules_of(&v).contains(&"class-id-gap".to_string()));
+}
+
+#[test]
+fn duplicate_class_names_are_warned() {
+    // YOLO data.yaml with `person` and `" Person"`.
+    let dir = TempDir::new("dup-class-yolo");
+    dir.write(
+        "data.yaml",
+        "path: .\ntrain: images/train\nval: images/val\nnames: [person, car, \" Person\"]\n",
+    );
+    dir.png("images/train/img0.png", 64, 48, 1);
+    dir.png("images/val/img1.png", 64, 48, 2);
+    dir.write(
+        "labels/train/img0.txt",
+        "0 0.5 0.5 0.2 0.2\n1 0.3 0.3 0.2 0.2\n",
+    );
+    dir.write("labels/val/img1.txt", "2 0.5 0.5 0.2 0.2\n");
+
+    let (code, stdout, _) = labelint(&["lint", s(dir.path()), "--output", "json"]);
+    assert_eq!(code, 0, "{stdout}");
+    let v: Value = serde_json::from_str(&stdout).unwrap();
+    let issue = find(&v, "duplicate-class-name");
+    assert_eq!(issue["severity"], "warning");
+    assert_eq!(
+        issue["message"],
+        "classes 0 `person` and 2 ` Person` have the same name; merge them or rename one"
+    );
+
+    // COCO file with two categories of the same name (case-insensitive).
+    let coco_dir = TempDir::new("dup-class-coco");
+    coco_dir.png("images/img0.png", 64, 48, 1);
+    coco_dir.write(
+        "annotations.json",
+        r#"{
+            "images": [{"id": 1, "file_name": "img0.png", "width": 64, "height": 48}],
+            "categories": [
+                {"id": 0, "name": "person"},
+                {"id": 7, "name": "Person"}
+            ],
+            "annotations": [
+                {"id": 1, "image_id": 1, "category_id": 0, "bbox": [4, 4, 16, 16]},
+                {"id": 2, "image_id": 1, "category_id": 7, "bbox": [24, 24, 16, 16]}
+            ]
+        }"#,
+    );
+    let (code, stdout, _) = labelint(&[
+        "lint",
+        s(&coco_dir.path().join("annotations.json")),
+        "--output",
+        "json",
+    ]);
+    assert_eq!(code, 0, "{stdout}");
+    let v: Value = serde_json::from_str(&stdout).unwrap();
+    let issue = find(&v, "duplicate-class-name");
+    assert_eq!(issue["severity"], "warning");
+    assert_eq!(
+        issue["message"],
+        "classes 0 `person` and 7 `Person` have the same name; merge them or rename one"
+    );
+
+    // A class list without repeats produces no issue.
+    let clean = TempDir::new("dup-class-clean");
+    clean_yolo(&clean);
+    let (code, stdout, _) = labelint(&["lint", s(clean.path()), "--output", "json"]);
+    assert_eq!(code, 0, "{stdout}");
+    let v: Value = serde_json::from_str(&stdout).unwrap();
+    assert!(!rules_of(&v).contains(&"duplicate-class-name".to_string()));
+}
+
+#[test]
+fn same_source_in_splits_warns_without_deep_and_dedups_with_deep() {
+    let dir = TempDir::new("same-source");
+    dir.write("data.yaml", DATA_YAML);
+    let a_train = "a_jpg.rf.00000000000000000000000000000001.png";
+    let a_val = "a_jpg.rf.00000000000000000000000000000002.png";
+    let b_train1 = "b_jpg.rf.00000000000000000000000000000003.png";
+    let b_train2 = "b_jpg.rf.00000000000000000000000000000004.png";
+    // Different pictures under the same Roboflow source across splits.
+    dir.png(&format!("images/train/{a_train}"), 64, 48, 1);
+    dir.png(&format!("images/val/{a_val}"), 64, 48, 5);
+    // Two copies of one source inside train only: no cross-split warning.
+    dir.png(&format!("images/train/{b_train1}"), 64, 48, 2);
+    dir.png(&format!("images/train/{b_train2}"), 64, 48, 3);
+    dir.write(
+        "labels/train/a_jpg.rf.00000000000000000000000000000001.txt",
+        "0 0.5 0.5 0.2 0.2\n",
+    );
+    dir.write(
+        "labels/val/a_jpg.rf.00000000000000000000000000000002.txt",
+        "1 0.5 0.5 0.2 0.2\n",
+    );
+    dir.write(
+        "labels/train/b_jpg.rf.00000000000000000000000000000003.txt",
+        "0 0.5 0.5 0.2 0.2\n",
+    );
+    dir.write(
+        "labels/train/b_jpg.rf.00000000000000000000000000000004.txt",
+        "0 0.5 0.5 0.2 0.2\n",
+    );
+
+    // Without --deep: warns about `a_jpg`, does not warn about `b_jpg`.
+    let (code, stdout, _) = labelint(&["lint", s(dir.path()), "--output", "json"]);
+    assert_eq!(code, 0, "{stdout}");
+    let v: Value = serde_json::from_str(&stdout).unwrap();
+    let issue = find(&v, "same-source-in-splits");
+    assert_eq!(issue["severity"], "warning");
+    let msg = issue["message"].as_str().unwrap();
+    assert!(
+        msg.contains("`a_jpg` is in train (1 file) and val (1 file)"),
+        "{msg}"
+    );
+    assert!(msg.contains(a_train) && msg.contains(a_val), "{msg}");
+    assert!(!stdout.contains("b_jpg"), "{stdout}");
+
+    // With --deep, when pixels DO match (`split-leakage`), the pair is not reported twice.
+    let same_px = TempDir::new("same-source-deep");
+    same_px.write("data.yaml", DATA_YAML);
+    same_px.png(&format!("images/train/{a_train}"), 64, 48, 1);
+    same_px.png(&format!("images/val/{a_val}"), 64, 48, 1);
+    same_px.write(
+        "labels/train/a_jpg.rf.00000000000000000000000000000001.txt",
+        "0 0.5 0.5 0.2 0.2\n",
+    );
+    same_px.write(
+        "labels/val/a_jpg.rf.00000000000000000000000000000002.txt",
+        "1 0.5 0.5 0.2 0.2\n",
+    );
+    let (code, stdout, _) = labelint(&["lint", s(same_px.path()), "--deep", "--output", "json"]);
+    assert_eq!(code, 1, "{stdout}");
+    let v: Value = serde_json::from_str(&stdout).unwrap();
+    assert!(rules_of(&v).contains(&"split-leakage".to_string()));
+    assert!(!rules_of(&v).contains(&"same-source-in-splits".to_string()));
+}
+
+#[test]
+fn completions_prints_a_script_for_each_shell() {
+    for shell in ["bash", "zsh", "fish", "powershell"] {
+        let (code, stdout, stderr) = labelint(&["completions", shell]);
+        assert_eq!(code, 0, "{shell}: {stderr}");
+        assert!(stdout.contains("labelint"), "{shell}: {stdout}");
+        assert!(stdout.contains("lint"), "{shell}: {stdout}");
+        // Rule names complete after `rules` and `--allow`. (The
+        // PowerShell generator does not complete possible values at all.)
+        if shell != "powershell" {
+            assert!(stdout.contains("tiny-box"), "{shell}: {stdout}");
+        }
+    }
+    let (code, _, _) = labelint(&["completions", "tcsh"]);
+    assert_ne!(code, 0);
+
+    // The 41 rule names stay out of `--help`.
+    for args in [&["lint", "--help"][..], &["rules", "--help"][..]] {
+        let (code, stdout, stderr) = labelint(args);
+        assert_eq!(code, 0, "{args:?}: {stderr}");
+        assert!(!stdout.contains("tiny-box"), "{args:?}: {stdout}");
+    }
+
+    // A wrong rule name still exits with 2.
+    let (code, _, _) = labelint(&["rules", "tiny-bxo"]);
+    assert_eq!(code, 2);
+
+    // `--allow` still takes a comma-separated list.
+    let dir = TempDir::new("allow-comma");
+    clean_yolo(&dir);
+    let (code, _, stderr) = labelint(&["lint", s(dir.path()), "-A", "tiny-box,empty-label"]);
+    assert_eq!(code, 0, "{stderr}");
+}
+
+#[test]
+fn init_writes_starter_config_and_refuses_overwrite() {
+    let dir = TempDir::new("init");
+    clean_yolo(&dir);
+
+    let (code, stdout, stderr) = labelint(&["init", s(dir.path())]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(stdout.contains("labelint.toml"), "{stdout}");
+    let config_path = dir.path().join("labelint.toml");
+    let contents = fs::read_to_string(&config_path).unwrap();
+    assert!(contents.contains("# hash-distance = 4"), "{contents}");
+
+    // `labelint lint` runs cleanly with the generated starter config.
+    let (code, stdout, stderr) = labelint(&["lint", s(dir.path())]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(stdout.contains("No problems found"), "{stdout}");
+
+    // A second `init` fails without changing the existing file.
+    fs::write(&config_path, "# custom\n").unwrap();
+    let (code, _, stderr) = labelint(&["init", s(dir.path())]);
+    assert_ne!(code, 0);
+    assert!(stderr.contains("already exists"), "{stderr}");
+    assert_eq!(fs::read_to_string(&config_path).unwrap(), "# custom\n");
+}
+
+/// Writes a `w` x `h` window at (`x`, `y`) of a large textured scene as a
+/// PNG: smooth waves under a grain of 4 x 4 pixel cells.
+fn scene_png(dir: &TempDir, rel: &str, x: u32, y: u32) {
+    let p = dir.path().join(rel);
+    fs::create_dir_all(p.parent().unwrap()).unwrap();
+    let img = image::RgbImage::from_fn(128, 128, |px, py| {
+        let (u, v) = (f64::from(px + x), f64::from(py + y));
+        let waves = 60.0 * (u / 37.0 + 5.0).sin() * (v / 45.0 - 5.0).cos()
+            + 30.0 * ((u + v) / 21.0 + 10.0).sin();
+        let cell =
+            ((px + x) / 4).wrapping_mul(73_856_093) ^ ((py + y) / 4).wrapping_mul(19_349_663);
+        let grain = f64::from(cell.wrapping_mul(2_654_435_761) >> 27) - 16.0;
+        let g = (128.0 + waves + grain).clamp(0.0, 255.0) as u8;
+        image::Rgb([g, g, g])
+    });
+    img.save(&p).unwrap();
+}
+
+#[test]
+fn a_classifier_finds_images_in_the_wrong_class_folder() {
+    let dir = TempDir::new("classify-pred");
+    for i in 0..6u32 {
+        let class = ["cat", "dog"][i as usize % 2];
+        dir.noise(&format!("ds/train/{class}/{i}.png"), 64, 48, i + 1);
+    }
+    // 4.png is in `cat/`, and the model is sure that it is a dog.
+    dir.write(
+        "probs.csv",
+        "image,cat,dog\ncat/0.png,0.9,0.1\ndog/1.png,0.1,0.9\ncat/2.png,0.8,0.2\n\
+         dog/3.png,0.2,0.8\ncat/4.png,0.01,0.99\ndog/5.png,0.05,0.95\n",
+    );
+    let (ds, probs) = (dir.path().join("ds"), dir.path().join("probs.csv"));
+    let (code, report) = json_lint(&[s(&ds), "--predictions", s(&probs)]);
+    assert_eq!(code, 0, "a warning: {report:#}");
+    assert_eq!(rules_of(&report), ["wrong-class"]);
+    let issue = find(&report, "wrong-class");
+    assert!(issue["file"].as_str().unwrap().ends_with("cat/4.png"));
+    assert_eq!(issue["region"]["class_id"], 1);
+    assert_eq!(issue["region"]["confidence"], 0.99);
+
+    // The same from the files that Ultralytics writes, one per image.
+    for (i, text) in ["0.90 cat\n0.10 dog\n", "0.99 dog\n0.01 cat\n"]
+        .iter()
+        .enumerate()
+    {
+        dir.write(&format!("labels/{}.txt", [0, 4][i]), text);
+    }
+    dir.write("labels/1.txt", "0.95 dog\n0.05 cat\n");
+    let labels = dir.path().join("labels");
+    let (_, report) = json_lint(&[s(&ds), "--predictions", s(&labels)]);
+    assert_eq!(rules_of(&report), ["wrong-class"], "{report:#}");
+
+    // Boxes are not classes of images.
+    dir.write("labels/2.txt", "0 0.5 0.5 0.2 0.2 0.9\n");
+    let (code, _, stderr) = labelint(&["lint", s(&ds), "--predictions", s(&labels)]);
+    assert_eq!(code, 2);
+    assert!(
+        stderr.contains("expected `confidence class-name`"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn class_folders_in_images_are_not_a_yolo_dataset() {
+    // The layout of CUB-200: images/<class>/, and lists next to it.
+    let dir = TempDir::new("cub");
+    for (i, rel) in ["001.gull/a", "001.gull/b", "002.wren/a"]
+        .iter()
+        .enumerate()
+    {
+        dir.png(&format!("images/{rel}.png"), 64, 48, i as u32 + 1);
+    }
+    dir.write("classes.txt", "1 001.gull\n2 002.wren\n");
+    let (code, _, stderr) = labelint(&["lint", s(dir.path())]);
+    assert_eq!(code, 2);
+    assert!(
+        stderr.contains("for a classification dataset, give `") && stderr.contains("/images`"),
+        "{stderr}"
+    );
+    assert_eq!(labelint(&["lint", s(&dir.path().join("images"))]).0, 0);
+    let (code, stdout, _) = labelint(&["lint", s(dir.path()), "--format", "yolo"]);
+    assert!(code != 2 && stdout.contains("missing-label"), "{stdout}");
+
+    // Split folders, and labels that are there, are a YOLO dataset as before.
+    let dir = TempDir::new("cub-yolo");
+    for (i, rel) in ["train/a", "val/b"].iter().enumerate() {
+        dir.png(&format!("images/{rel}.png"), 64, 48, i as u32 + 1);
+    }
+    assert_ne!(labelint(&["lint", s(dir.path())]).0, 2);
+}
+
+#[test]
+fn split_copies_class_folders() {
+    let dir = TempDir::new("split-classes");
+    // Ten cats and ten dogs, each saved twice; the same file names in both
+    // splits; one fox; and an image that has no class.
+    for i in 0..10u32 {
+        for copy in 0..2 {
+            let rel = |class| {
+                format!(
+                    "ds/{}/{class}/{}_{copy}.png",
+                    ["train", "val"][i as usize % 2],
+                    i / 2
+                )
+            };
+            scene_png(&dir, &rel("cat"), 1000 * i, 0);
+            scene_png(&dir, &rel("dog"), 1000 * i, 5000);
+        }
+    }
+    scene_png(&dir, "ds/train/fox/0.png", 0, 9000);
+    scene_png(&dir, "ds/train/unfiled.png", 1000, 9000);
+    dir.write("ds/train/cat/clip.gif", "GIF89a");
+    let (ds, out) = (dir.path().join("ds"), dir.path().join("new/split"));
+
+    let (code, _, stderr) = labelint(&["split", s(&ds)]);
+    assert_eq!(code, 2);
+    assert!(stderr.contains("say where with --out DIR"), "{stderr}");
+    let (code, _, stderr) = labelint(&["split", s(&ds), "--out", s(&ds.join("new"))]);
+    assert_eq!(code, 2);
+    assert!(stderr.contains("is inside the dataset"), "{stderr}");
+    assert!(!ds.join("new").exists());
+
+    let args = ["split", s(&ds), "--ratios", "0.5,0.5", "--out", s(&out)];
+    let (code, stdout, stderr) = labelint(&args);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    for note in [
+        "leaving out 1 image outside the class folders",
+        "leaving out 1 image of a type torchvision does not load",
+    ] {
+        assert!(stderr.contains(note), "{stderr}");
+    }
+    assert!(
+        stdout.contains("Kept 40 images together in 20 groups (largest: 2 images)")
+            && stdout.contains("has no image of `fox` (1 in all)"),
+        "{stdout}"
+    );
+    // Every image is there once, and both splits have all three classes.
+    let files = |rel: &str| fs::read_dir(out.join(rel)).unwrap().count();
+    for class in ["cat", "dog"] {
+        assert_eq!(files(&format!("train/{class}")), 10, "{class}");
+        assert_eq!(files(&format!("val/{class}")), 10, "{class}");
+    }
+    assert_eq!(files("train/fox") + files("val/fox"), 1);
+    assert!(ds.join("val/dog/4_1.png").exists(), "the source is kept");
+    // Nothing leaks: both copies of an image are in one split.
+    let (_, report) = json_lint(&[s(&out), "--deep", "--allow", "duplicate-image"]);
+    assert_eq!(rules_of(&report), ["empty-class-folder"], "{report:#}");
+
+    let (code, _, stderr) = labelint(&args);
+    assert_eq!(code, 2);
+    assert!(stderr.contains("is not empty"), "{stderr}");
+}
+
+#[test]
+fn split_refuses_classes_that_differ_only_in_case() {
+    let dir = TempDir::new("split-case");
+    for (i, rel) in ["train/fox/a", "train/cat/b", "val/Fox/c", "val/cat/d"]
+        .iter()
+        .enumerate()
+    {
+        dir.png(&format!("ds/{rel}.png"), 64, 48, i as u32 + 1);
+    }
+    let out = dir.path().join("out");
+    let ds = dir.path().join("ds");
+    let (code, _, stderr) = labelint(&["split", s(&ds), "--out", s(&out)]);
+    assert_eq!(code, 2);
+    assert!(
+        stderr.contains("class folders `Fox` and `fox` differ only in case"),
+        "{stderr}"
+    );
+    assert!(!out.exists());
+}
+
+#[test]
+fn split_keeps_moved_copies_together() {
+    // Six scenes, each with a copy moved 6 pixels right and 4 down.
+    let dir = TempDir::new("split-moved");
+    for i in 0..6u32 {
+        for (copy, (dx, dy)) in [(0, 0), (6, 4)].into_iter().enumerate() {
+            let name = format!("scene{i}_{copy}");
+            scene_png(&dir, &format!("images/{name}.png"), 1000 * i + dx, dy);
+            dir.write(&format!("labels/{name}.txt"), "0 0.5 0.5 0.5 0.5\n");
+        }
+    }
+    dir.write("classes.txt", "a\n");
+    let (code, stdout, stderr) = labelint(&["split", s(dir.path()), "--ratios", "0.5,0.5"]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(
+        stdout.contains("Kept 12 images together in 6 groups (largest: 2 images)"),
+        "{stdout}"
+    );
+    let val = fs::read_to_string(dir.path().join("val.txt")).unwrap();
+    for i in 0..6 {
+        let copies = val.lines().filter(|l| l.contains(&format!("scene{i}_")));
+        assert!(copies.count() % 2 == 0, "scene {i} was split: {val}");
+    }
+}
+
+#[test]
+fn a_moved_copy_in_val_leaks() {
+    let dir = TempDir::new("moved-leak");
+    dir.write("data.yaml", DATA_YAML);
+    // The val picture is the train picture moved 6 pixels right and 4 down.
+    scene_png(&dir, "images/train/a.png", 0, 0);
+    scene_png(&dir, "images/val/b.png", 6, 4);
+    for rel in ["labels/train/a.txt", "labels/val/b.txt"] {
+        dir.write(rel, "0 0.3 0.3 0.2 0.2\n1 0.7 0.7 0.2 0.2\n");
+    }
+    let yaml = dir.path().join("data.yaml");
+    let (code, report) = json_lint(&[s(&yaml)]);
+    assert_eq!(
+        code, 0,
+        "without --deep the pixels are not compared: {report:#}"
+    );
+    let (code, report) = json_lint(&[s(&yaml), "--deep"]);
+    assert_eq!(code, 1, "{report:#}");
+    assert_eq!(rules_of(&report), ["split-leakage"]);
+    let leak = find(&report, "split-leakage");
+    let message = leak["message"].as_str().unwrap();
+    assert!(
+        message.starts_with("image in split `val` is a copy of `")
+            && message.contains("a.png` in split `train`, shifted by about 5% of its size (pixel correlation 1.00 after trying shifts and zooms)"),
+        "{message}"
+    );
+    assert!(leak["file"].as_str().unwrap().ends_with("b.png"));
+}
+
+#[test]
+fn embed_says_what_it_needs() {
+    let dir = TempDir::new("embed");
+    let run = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_labelint"))
+            .args(["lint", s(&dir.path().join("ds")), "--embed"])
+            .args(args)
+            .env("HF_HUB_CACHE", dir.path())
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2), "{out:?}");
+        assert!(out.stdout.is_empty(), "{out:?}");
+        String::from_utf8(out.stderr).unwrap()
+    };
+    for i in 0..10 {
+        dir.noise(&format!("ds/train/cat/{i}.png"), 32, 32, i);
+    }
+    dir.noise("ds/train/dog/0.png", 32, 32, 100);
+    // labelint does not download the model, but says how to get it.
+    let err = run(&[]);
+    assert!(err.contains("hf download facebook/dinov2-small model.safetensors"));
+    assert!(err.contains("--embed-model"), "{err}");
+
+    dir.write("other.safetensors", "not a model");
+    let model = dir.path().join("other.safetensors");
+    let err = run(&["--embed-model", s(&model)]);
+    assert!(err.contains("only one with at least 10 examples"), "{err}");
+
+    for i in 1..10 {
+        dir.noise(&format!("ds/train/dog/{i}.png"), 32, 32, 100 + i);
+    }
+    let err = run(&["--embed-model", s(&model)]);
+    assert!(
+        err.contains("not the model.safetensors of facebook/dinov2-small"),
+        "{err}"
+    );
 }

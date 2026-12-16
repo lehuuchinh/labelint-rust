@@ -19,7 +19,7 @@ use rmcp::{ErrorData, ServerHandler, ServiceExt, schemars, tool, tool_handler, t
 use serde::Deserialize;
 use serde_json::Value;
 
-const INSTRUCTIONS: &str = "labelint checks computer-vision datasets (YOLO, COCO, Pascal VOC detection datasets, and classification datasets with one folder per class) for label errors, missing files and images shared between train and val.
+const INSTRUCTIONS: &str = "labelint checks computer-vision datasets (YOLO, COCO, Pascal VOC, CVAT and Label Studio detection datasets, and classification datasets with one folder per class) for label errors, missing files and images shared between train and val.
 
 Start with `lint` on the dataset. Each issue names its rule, file, line, `image` and `annotation` (the object's number in the image). `explain_rule` says what a rule means and how to fix its issues. `show_image` draws an image with its labels and highlights one object, so you can see whether a label is right before you change it.
 
@@ -30,12 +30,13 @@ Relative paths start from the directory the server was started in.";
 /// The dataset a tool works on.
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct DatasetParams {
-    /// Dataset directory, YOLO data.yaml or COCO .json file. A relative path
-    /// starts from the directory the server runs in.
+    /// Dataset directory, YOLO data.yaml, COCO or Label Studio .json, or CVAT
+    /// .xml file. A relative path starts from the directory the server runs in.
     path: String,
     /// The format, if detection picks the wrong one.
     format: Option<FormatParam>,
-    /// The image directory of a COCO file, if it is not found automatically.
+    /// The image directory of a COCO, CVAT or Label Studio file, if it is not
+    /// found automatically.
     images: Option<String>,
     /// A file of class names, one per line (YOLO without data.yaml, Pascal VOC).
     classes: Option<String>,
@@ -47,6 +48,9 @@ enum FormatParam {
     Yolo,
     Coco,
     Voc,
+    Cvat,
+    LabelStudio,
+    Mot,
 }
 
 impl FormatParam {
@@ -55,6 +59,9 @@ impl FormatParam {
             FormatParam::Yolo => "yolo",
             FormatParam::Coco => "coco",
             FormatParam::Voc => "voc",
+            FormatParam::Cvat => "cvat",
+            FormatParam::LabelStudio => "labelstudio",
+            FormatParam::Mot => "mot",
         }
     }
 }
@@ -86,8 +93,16 @@ struct LintParams {
     #[serde(default)]
     deep: bool,
     /// A model's predictions to compare with the labels: a directory of YOLO
-    /// .txt files with a confidence column, or a COCO results .json file.
+    /// .txt files with a confidence column, or a COCO results .json file. For a
+    /// classification dataset: a .csv file with an `image` column and the
+    /// probability of each class in a column named after it.
     predictions: Option<String>,
+    /// Also look at every labelled object with the vision model DINOv2 and
+    /// report those that look like another class (`suspect-class`). Needs no
+    /// trained model. Takes minutes for ten thousand objects. If the weights
+    /// are missing, the error says how the user can get them.
+    #[serde(default)]
+    embed: bool,
     /// Rules to leave out, such as `missing-label`.
     #[serde(default)]
     allow: Vec<String>,
@@ -120,6 +135,9 @@ struct ShowParams {
     /// for small objects.
     #[serde(default)]
     crop: bool,
+    /// A second image to draw to the right of the first, to compare them: the
+    /// `other_image` of a duplicate or leak.
+    other_image: Option<String>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -146,7 +164,9 @@ struct SplitParams {
     /// Also keep together images whose paths give the same match of this
     /// regex (its first group, if any), such as a video or patient id.
     group_by: Option<String>,
-    /// Where to write the lists. Default: the dataset directory.
+    /// Where to write the lists. Default: the dataset directory. Required for
+    /// a classification dataset of class folders: a new directory outside the
+    /// dataset, which gets a copy of every image in `<split>/<class>/`.
     out: Option<String>,
 }
 
@@ -168,6 +188,7 @@ struct ConvertParams {
 enum TargetParam {
     Yolo,
     Coco,
+    Voc,
 }
 
 /// The labelint MCP server.
@@ -200,6 +221,9 @@ impl Labelint {
         }
         if let Some(pred) = &p.predictions {
             args.extend(["--predictions".into(), pred.into()]);
+        }
+        if p.embed {
+            args.push("--embed".into());
         }
         for rule in &p.allow {
             args.extend(["--allow".into(), rule.into()]);
@@ -248,7 +272,7 @@ impl Labelint {
 
     /// Draws an image with its labels.
     #[tool(
-        description = "Draw an image of the dataset with its labels, to see what an issue is about. Every object is outlined in a color of its class and tagged with its number (the `annotation` of an issue); the one given as `annotation` is red. Returns the picture and a list of the objects with their classes and boxes. Use `crop` to enlarge a small object, and look at the `other_image` of a duplicate or leak too.",
+        description = "Draw an image of the dataset with its labels, to see what an issue is about. Every object is outlined in a color of its class and tagged with its number (the `annotation` of an issue); the one given as `annotation` is red. Returns the picture and a list of the objects with their classes and boxes. Use `crop` to enlarge a small object. For a duplicate or leak, pass its `other_image` as `other_image` to draw both images side by side.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn show_image(
@@ -265,6 +289,9 @@ impl Labelint {
         }
         if p.crop && p.annotation.is_some() {
             args.push("--crop".into());
+        }
+        if let Some(other) = p.other_image {
+            args.extend(["--other".into(), other.into()]);
         }
         args.extend(p.dataset.args());
         args.extend(["--".into(), p.image.into()]);
@@ -314,7 +341,7 @@ impl Labelint {
 
     /// Writes a split.
     #[tool(
-        description = "Write a new stratified train/val/test split as Ultralytics image lists (train.txt, val.txt, ...), keeping near-identical images and frames of one scene in the same split, so that validation holds no copy of a training image. Hashes every image first. Refuses to overwrite existing lists. Returns the sizes of the splits and the lines to put in data.yaml.",
+        description = "Write a new stratified train/val/test split as Ultralytics image lists (train.txt, val.txt, ...), keeping near-identical images and frames of one scene in the same split, so that validation holds no copy of a training image. A classification dataset of class folders is copied into the new directory `out` as `<split>/<class>/<image>` instead. Hashes every image first. Never overwrites a list or an image. Returns the sizes of the splits and the lines to put in data.yaml.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -347,7 +374,7 @@ impl Labelint {
 
     /// Converts a dataset.
     #[tool(
-        description = "Convert a dataset to YOLO or COCO in a new directory, with boxes, polygons and keypoints. The source is not changed. Returns what was written and what had to change.",
+        description = "Convert a dataset to YOLO, COCO or Pascal VOC in a new directory, with boxes, polygons and keypoints (Pascal VOC: boxes only). The source is not changed. Returns what was written and what had to change.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -361,6 +388,7 @@ impl Labelint {
         let to = match p.to {
             TargetParam::Yolo => "yolo",
             TargetParam::Coco => "coco",
+            TargetParam::Voc => "voc",
         };
         let mut args: Vec<OsString> = vec!["convert".into()];
         args.extend(p.dataset.args());
