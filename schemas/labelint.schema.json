@@ -112,6 +112,14 @@
           "description": "Class ids in data.yaml `names` do not run from 0 to n-1; Ultralytics refuses the file.",
           "enum": ["error", "warning", "note", "off"]
         },
+        "wrong-flip-idx": {
+          "description": "`flip_idx` in data.yaml does not pair each keypoint with its mirror twin; Ultralytics refuses it or trains flipped images with keypoints in the wrong places.",
+          "enum": ["error", "warning", "note", "off"]
+        },
+        "no-flip-idx": {
+          "description": "YOLO pose dataset has no `flip_idx` in data.yaml, so Ultralytics trains it without left-right flips.",
+          "enum": ["error", "warning", "note", "off"]
+        },
         "class-out-of-range": {
           "description": "Class id is negative or not defined in the class list.",
           "enum": ["error", "warning", "note", "off"]
@@ -178,6 +186,10 @@
         },
         "area-mismatch": {
           "description": "COCO `area` of a box differs from its width x height by more than half.",
+          "enum": ["error", "warning", "note", "off"]
+        },
+        "keypoint-at-origin": {
+          "description": "Keypoint at (0, 0) counts as labelled, so the model learns a point in the top-left corner.",
           "enum": ["error", "warning", "note", "off"]
         },
         "unused-class": {
@@ -302,6 +314,8 @@
         "mixed-label-files",
         "class-count-mismatch",
         "class-id-gap",
+        "wrong-flip-idx",
+        "no-flip-idx",
         "class-out-of-range",
         "not-normalized",
         "degenerate-box",
@@ -319,6 +333,7 @@
         "tiny-box",
         "extreme-aspect-ratio",
         "area-mismatch",
+        "keypoint-at-origin",
         "unused-class",
         "duplicate-class-name",
         "hidden-class-folder",

@@ -51,6 +51,11 @@ pub enum Rule {
     ClassCountMismatch,
     /// Class ids in `data.yaml` `names` do not run from 0 to n-1 (or `names` is empty).
     ClassIdGap,
+    /// `flip_idx` in data.yaml does not pair each keypoint with its mirror twin.
+    WrongFlipIdx,
+    /// A YOLO pose dataset has no `flip_idx`, so Ultralytics trains it without
+    /// left-right flips.
+    NoFlipIdx,
     /// A class id is negative or not defined in the class list.
     ClassOutOfRange,
     /// A YOLO coordinate is outside the range Ultralytics accepts (`[-0.01, 1.01]`).
@@ -86,6 +91,9 @@ pub enum Rule {
     ExtremeAspectRatio,
     /// A COCO annotation's `area` is far from its box's width x height.
     AreaMismatch,
+    /// A keypoint at (0, 0) counts as labelled: a missing point written as a
+    /// real one.
+    KeypointAtOrigin,
     /// A class is defined but never used.
     UnusedClass,
     /// Two classes share the same name (ignoring case and outer spaces).
@@ -133,12 +141,14 @@ pub enum Rule {
 
 impl Rule {
     /// All rules, in documentation order.
-    pub const ALL: [Rule; 42] = [
+    pub const ALL: [Rule; 45] = [
         Rule::ParseError,
         Rule::MixedLabelRows,
         Rule::MixedLabelFiles,
         Rule::ClassCountMismatch,
         Rule::ClassIdGap,
+        Rule::WrongFlipIdx,
+        Rule::NoFlipIdx,
         Rule::ClassOutOfRange,
         Rule::NotNormalized,
         Rule::DegenerateBox,
@@ -156,6 +166,7 @@ impl Rule {
         Rule::TinyBox,
         Rule::ExtremeAspectRatio,
         Rule::AreaMismatch,
+        Rule::KeypointAtOrigin,
         Rule::UnusedClass,
         Rule::DuplicateClassName,
         Rule::HiddenClassFolder,
@@ -186,6 +197,8 @@ impl Rule {
             Rule::MixedLabelFiles => "mixed-label-files",
             Rule::ClassCountMismatch => "class-count-mismatch",
             Rule::ClassIdGap => "class-id-gap",
+            Rule::WrongFlipIdx => "wrong-flip-idx",
+            Rule::NoFlipIdx => "no-flip-idx",
             Rule::ClassOutOfRange => "class-out-of-range",
             Rule::NotNormalized => "not-normalized",
             Rule::DegenerateBox => "degenerate-box",
@@ -203,6 +216,7 @@ impl Rule {
             Rule::TinyBox => "tiny-box",
             Rule::ExtremeAspectRatio => "extreme-aspect-ratio",
             Rule::AreaMismatch => "area-mismatch",
+            Rule::KeypointAtOrigin => "keypoint-at-origin",
             Rule::UnusedClass => "unused-class",
             Rule::DuplicateClassName => "duplicate-class-name",
             Rule::HiddenClassFolder => "hidden-class-folder",
@@ -234,6 +248,7 @@ impl Rule {
             | Rule::MixedLabelFiles
             | Rule::ClassCountMismatch
             | Rule::ClassIdGap
+            | Rule::WrongFlipIdx
             | Rule::ClassOutOfRange
             | Rule::NotNormalized
             | Rule::DegenerateBox
@@ -254,6 +269,8 @@ impl Rule {
             | Rule::TinyBox
             | Rule::ExtremeAspectRatio
             | Rule::AreaMismatch
+            | Rule::KeypointAtOrigin
+            | Rule::NoFlipIdx
             | Rule::UnusedClass
             | Rule::DuplicateClassName
             | Rule::HiddenClassFolder
@@ -289,6 +306,9 @@ impl Rule {
             Rule::ClassIdGap => {
                 "Class ids in data.yaml `names` do not run from 0 to n-1; Ultralytics refuses the file."
             }
+            Rule::WrongFlipIdx => {
+                "`flip_idx` in data.yaml does not pair each keypoint with its mirror twin; Ultralytics refuses it or trains flipped images with keypoints in the wrong places."
+            }
             Rule::ClassOutOfRange => "Class id is negative or not defined in the class list.",
             Rule::NotNormalized => {
                 "YOLO coordinate outside [-0.01, 1.01]; Ultralytics skips the whole image."
@@ -315,6 +335,12 @@ impl Rule {
             Rule::ExtremeAspectRatio => "Box aspect ratio is above --max-aspect.",
             Rule::AreaMismatch => {
                 "COCO `area` of a box differs from its width x height by more than half."
+            }
+            Rule::NoFlipIdx => {
+                "YOLO pose dataset has no `flip_idx` in data.yaml, so Ultralytics trains it without left-right flips."
+            }
+            Rule::KeypointAtOrigin => {
+                "Keypoint at (0, 0) counts as labelled, so the model learns a point in the top-left corner."
             }
             Rule::UnusedClass => "Class is defined but has no annotations.",
             Rule::DuplicateClassName => {
@@ -389,6 +415,9 @@ impl Rule {
             Rule::ClassIdGap => {
                 "Renumber the mapping keys in `names` from 0 to n-1 without gaps (or list the names as a YAML array), and update the class ids in the label files to match."
             }
+            Rule::WrongFlipIdx => {
+                "When Ultralytics flips an image left to right, point i of each object becomes point flip_idx[i] of the original, so the left eye of a flipped person is where the right eye was. Give `flip_idx` one entry per keypoint (as many as the first number of `kpt_shape`), and pair every point that has a mirror twin with it (`left_eye` with `right_eye`) and every point on the middle line with itself. When the keypoint names say left and right, the message gives the list they call for."
+            }
             Rule::ClassOutOfRange => {
                 "Add the class to the class list (`names` in data.yaml, classes.txt or the COCO categories), or give the object a class that exists. YOLO class ids start at 0."
             }
@@ -439,6 +468,12 @@ impl Rule {
             }
             Rule::AreaMismatch => {
                 "COCO evaluation sorts objects into small, medium and large by `area`, so this object may be counted in the wrong one. Set `area` to the box's width x height; an exporter that writes 0 or another unit usually does it for every box."
+            }
+            Rule::NoFlipIdx => {
+                "Ultralytics flips half of the training images left to right, but not those of a pose dataset without `flip_idx`, because it cannot know which keypoint becomes which: it turns flips off with a warning that is easy to miss in the log. Add `flip_idx` to data.yaml, with one entry per keypoint: the number of its mirror twin (`left_eye` for `right_eye`), or its own number for a point on the middle line. When the keypoint names say left and right, the message gives the list. If flipped pictures would be wrong for the dataset (text, for example), allow the rule."
+            }
+            Rule::KeypointAtOrigin => {
+                "A point that was not labelled must be marked as missing. In YOLO, write three values per keypoint (`kpt_shape: [k, 3]`) and give a missing point `0 0 0`: with two values per keypoint, Ultralytics cannot tell that `0 0` is missing and trains on a point in the top-left corner. In COCO, a missing point is `0, 0, 0`; a point with visibility 1 or 2 is labelled, and evaluation compares predictions with it."
             }
             Rule::UnusedClass => {
                 "Remove the class from the list (YOLO ids after it then shift by one), or label objects of that class."

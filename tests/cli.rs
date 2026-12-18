@@ -1988,7 +1988,7 @@ fn stats_and_rules_commands() {
     let (code, stdout, _) = labelint(&["rules"]);
     assert_eq!(code, 0);
     let line_count = stdout.lines().count();
-    assert_eq!(line_count, 42);
+    assert_eq!(line_count, 45);
     assert!(stdout.contains("split-leakage") && stdout.contains("wrong-class"));
 
     let (code, stdout, _) = labelint(&["rules", "--output", "json"]);
@@ -2332,6 +2332,155 @@ fn pose_lines_without_kpt_shape_get_a_hint() {
             .unwrap()
             .ends_with("found 55; if these are keypoints, add `kpt_shape: [17, 3]` to data.yaml"),
         "{err}"
+    );
+}
+
+/// A pose dataset with three keypoints: nose, left_eye and right_eye.
+fn pose_yolo(dir: &TempDir, dims: usize, flip: &str, line: &str) {
+    dir.write(
+        "data.yaml",
+        &format!(
+            "path: .\ntrain: images/train\nval: images/val\nnames:\n  0: person\nkpt_shape: [3, {dims}]\n{flip}kpt_names:\n  0: [nose, left_eye, right_eye]\n"
+        ),
+    );
+    for split in ["train", "val"] {
+        dir.png(&format!("images/{split}/a.png"), 64, 48, 1);
+        dir.write(&format!("labels/{split}/a.txt"), &format!("{line}\n"));
+    }
+}
+
+#[test]
+fn good_pose_dataset_passes() {
+    let dir = TempDir::new("pose-good");
+    pose_yolo(
+        &dir,
+        3,
+        "flip_idx: [0, 2, 1]\n",
+        "0 0.5 0.5 0.4 0.4 0.5 0.4 2 0.45 0.35 2 0 0 0",
+    );
+    let (code, stdout, _) = labelint(&["lint", s(dir.path())]);
+    assert_eq!(code, 0, "{stdout}");
+    assert!(stdout.contains("No problems found"), "{stdout}");
+}
+
+#[test]
+fn wrong_flip_idx_is_an_error() {
+    let dir = TempDir::new("pose-flip");
+    pose_yolo(
+        &dir,
+        3,
+        "flip_idx: [0, 1, 2]\n",
+        "0 0.5 0.5 0.4 0.4 0.5 0.4 2 0.45 0.35 2 0.55 0.35 2",
+    );
+    let (code, report) = json_lint(&[s(dir.path())]);
+    assert_eq!(code, 1);
+    let issue = find(&report, "wrong-flip-idx");
+    assert_eq!(issue["severity"], "error");
+    assert_eq!(
+        issue["message"],
+        "`flip_idx` in `data.yaml` pairs `left_eye` (1) with itself, but its mirror twin is `right_eye` (2), so Ultralytics trains flipped images with keypoints in the wrong places; from the keypoint names, it should be `[0, 2, 1]`"
+    );
+
+    pose_yolo(
+        &dir,
+        3,
+        "flip_idx: [0, 2]\n",
+        "0 0.5 0.5 0.4 0.4 0.5 0.4 2 0.45 0.35 2 0.55 0.35 2",
+    );
+    let (_, report) = json_lint(&[s(dir.path())]);
+    assert_eq!(
+        find(&report, "wrong-flip-idx")["message"],
+        "`flip_idx` in `data.yaml` has 2 entries, but `kpt_shape` gives 3 keypoints; Ultralytics refuses to train"
+    );
+
+    // Without flip_idx, Ultralytics turns flips off: another rule.
+    pose_yolo(
+        &dir,
+        3,
+        "",
+        "0 0.5 0.5 0.4 0.4 0.5 0.4 2 0.45 0.35 2 0.55 0.35 2",
+    );
+    let (code, report) = json_lint(&[s(dir.path())]);
+    assert_eq!(code, 0, "{report:#}");
+    assert_eq!(rules_of(&report), ["no-flip-idx"]);
+    let issue = find(&report, "no-flip-idx");
+    assert_eq!(issue["severity"], "warning");
+    assert_eq!(
+        issue["message"],
+        "`data.yaml` has no `flip_idx`, so Ultralytics turns off left-right flips for this pose dataset; from the keypoint names, it should be `flip_idx: [0, 2, 1]`"
+    );
+}
+
+#[test]
+fn keypoint_at_origin_with_two_values_per_point() {
+    let dir = TempDir::new("pose-origin2");
+    pose_yolo(
+        &dir,
+        2,
+        "flip_idx: [0, 2, 1]\n",
+        "0 0.5 0.5 0.4 0.4 0.5 0.4 0 0 0 0",
+    );
+    let (code, report) = json_lint(&[s(dir.path())]);
+    assert_eq!(code, 0, "{report:#}");
+    let issue = find(&report, "keypoint-at-origin");
+    assert_eq!(issue["severity"], "warning");
+    assert_eq!(issue["line"], 1);
+    assert_eq!(
+        issue["message"],
+        "keypoints `left_eye` and `right_eye` are `0 0`; with 2 values per keypoint (`kpt_shape: [3, 2]`) Ultralytics cannot tell a missing point, so it trains them as points in the top-left corner"
+    );
+    // Both splits have the line.
+    assert_eq!(
+        rules_of(&report)
+            .iter()
+            .filter(|r| *r == "keypoint-at-origin")
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn keypoint_at_origin_marked_visible() {
+    let dir = TempDir::new("pose-origin3");
+    pose_yolo(
+        &dir,
+        3,
+        "flip_idx: [0, 2, 1]\n",
+        "0 0.5 0.5 0.4 0.4 0.5 0.4 2 0 0 2 0 0 0",
+    );
+    let (_, report) = json_lint(&[s(dir.path())]);
+    assert_eq!(
+        find(&report, "keypoint-at-origin")["message"],
+        "keypoint `left_eye` is at (0, 0) with visibility 2, so trainers and evaluation take it for labelled; a missing point has visibility 0"
+    );
+}
+
+#[test]
+fn coco_keypoint_at_origin() {
+    let dir = TempDir::new("coco-origin");
+    dir.png("images/a.png", 64, 48, 1);
+    dir.write(
+        "annotations.json",
+        r#"{"images": [{"id": 1, "file_name": "a.png", "width": 64, "height": 48}],
+            "categories": [{"id": 1, "name": "person", "keypoints": ["nose", "left_eye"], "skeleton": [[1, 2]]}],
+            "annotations": [
+              {"id": 5, "image_id": 1, "category_id": 1, "bbox": [10, 10, 30, 20], "area": 600, "iscrowd": 0,
+               "keypoints": [20, 15, 2, 0, 0, 1], "num_keypoints": 2},
+              {"id": 6, "image_id": 1, "category_id": 1, "bbox": [40, 10, 10, 20], "area": 200, "iscrowd": 0,
+               "keypoints": [45, 15, 2, 0, 0, 0], "num_keypoints": 1}
+            ]}"#,
+    );
+    let (_, report) = json_lint(&[s(&dir.path().join("annotations.json"))]);
+    let found: Vec<&Value> = report["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|i| i["rule"] == "keypoint-at-origin")
+        .collect();
+    assert_eq!(found.len(), 1, "{report:#}");
+    assert_eq!(
+        found[0]["message"],
+        "annotation 5 on `a.png`: keypoint `left_eye` is at (0, 0) with visibility 1, so trainers and evaluation take it for labelled; a missing point has visibility 0"
     );
 }
 

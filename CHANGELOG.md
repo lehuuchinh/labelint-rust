@@ -24,6 +24,20 @@ All notable changes to this project are documented here. The format follows
   dataset and counts what `lint --deep` finds: 160 of 160 on Imagenette 160,
   with no false alarm. By @sumitkhond111-del (#164).
 
+- Checks for pose datasets:
+  - `wrong-flip-idx`, an error: `flip_idx` in `data.yaml` does not pair each
+    keypoint with its mirror twin. Ultralytics refuses a wrong length, stops
+    at an entry that is not a keypoint, and silently trains flipped images
+    with the keypoints in the wrong places when the pairs are wrong. When
+    `kpt_names` say left and right, the message gives the list they call for.
+  - `no-flip-idx`, a warning: a YOLO pose dataset without `flip_idx`, which
+    Ultralytics trains without left-right flips. Ultralytics' own
+    `dog-pose.yaml` is one.
+  - `keypoint-at-origin`, a warning: a keypoint at (0, 0) that counts as
+    labelled. With `kpt_shape: [k, 2]`, Ultralytics cannot tell a missing
+    point, so `0 0` trains as a point in the top-left corner.
+  - `kpt_names` in `data.yaml` are read, and messages name the keypoints.
+
 ### Changed
 
 - When the format cannot be detected because the dataset sits one folder

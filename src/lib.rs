@@ -37,6 +37,7 @@ mod matrix;
 pub mod model;
 mod obb;
 pub mod phash;
+mod pose;
 pub mod predict;
 mod progress;
 pub mod report;

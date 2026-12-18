@@ -476,6 +476,15 @@ fn load_file(
         }
         let geometry = if opts.geometry {
             coco_geometry(&ann, shape, crowd).map(Box::new)
+        } else if shape == Shape::Keypoints {
+            // The keypoint checks need the points; polygons are left out to
+            // save memory.
+            keypoint_triples(&ann).map(|keypoints| {
+                Box::new(Geometry {
+                    polygons: Vec::new(),
+                    keypoints,
+                })
+            })
         } else {
             None
         };

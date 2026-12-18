@@ -59,7 +59,9 @@ fn find_oriented_boxes(ds: &mut Dataset, geometry: bool) {
     for ann in ds.items.iter_mut().flat_map(|i| &mut i.annotations) {
         if oriented && ann.geometry.as_deref().is_some_and(is_quad) {
             ann.shape = Shape::OrientedBox;
-        } else if !geometry {
+        } else if !geometry && ann.shape != Shape::Keypoints {
+            // The keypoint checks need the points; polygons are left out
+            // to save memory.
             ann.geometry = None;
         }
     }
@@ -117,6 +119,20 @@ fn load_yaml(yaml_path: &Path, opts: &LoadOptions) -> Result<Dataset> {
     let yaml_disp = display_path(yaml_path);
     let mut ds = Dataset::new(Format::Yolo, root.clone());
     ds.kpt_shape = parse_kpt_shape(&doc["kpt_shape"]);
+    let kpt_names = parse_kpt_names(&doc["kpt_names"]);
+    if let [first, rest @ ..] = kpt_names.as_slice()
+        && rest.iter().all(|n| n == first)
+    {
+        ds.kpt_names = first.clone();
+    }
+    check_flip_idx(
+        &doc["flip_idx"],
+        ds.kpt_shape,
+        &kpt_names,
+        yaml_path,
+        &yaml_disp,
+        &mut ds.issues,
+    );
     if let Some(file) = &opts.classes_file {
         set_class_names(&mut ds, read_class_names(file)?);
     } else if let Some(classes) = parse_names(&doc) {
@@ -387,6 +403,104 @@ fn yaml_scalar(v: &Yaml) -> String {
     }
 }
 
+/// The keypoint names of `kpt_names` in data.yaml, one list per class:
+/// Ultralytics writes `kpt_names: {0: [nose, left_eye, ...]}`. A single list
+/// is taken for all classes.
+fn parse_kpt_names(v: &Yaml) -> Vec<Vec<String>> {
+    let list = |v: &Yaml| -> Option<Vec<String>> {
+        let a = v.as_vec()?;
+        a.iter()
+            .all(|n| !matches!(n, Yaml::Array(_) | Yaml::Hash(_)))
+            .then(|| a.iter().map(yaml_scalar).collect())
+    };
+    match v {
+        Yaml::Hash(h) => h.values().filter_map(list).collect(),
+        Yaml::Array(a) if a.iter().all(|n| matches!(n, Yaml::Array(_))) => {
+            a.iter().filter_map(list).collect()
+        }
+        Yaml::Array(_) => list(v).into_iter().collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Reports a `flip_idx` in data.yaml that Ultralytics refuses, or that flips
+/// the keypoints of an object to the wrong points (see [`crate::pose`]), and
+/// a pose dataset without one, for which Ultralytics turns flips off.
+fn check_flip_idx(
+    v: &Yaml,
+    kpt_shape: Option<(usize, usize)>,
+    names: &[Vec<String>],
+    yaml_path: &Path,
+    yaml_disp: &str,
+    issues: &mut Vec<Issue>,
+) {
+    // Without kpt_shape the dataset is not a pose dataset, and Ultralytics
+    // does not use flip_idx.
+    let Some((points, _)) = kpt_shape else {
+        return;
+    };
+    let file_name = yaml_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("data.yaml");
+    let problem = match v {
+        Yaml::BadValue | Yaml::Null => {
+            let should = names
+                .iter()
+                .find(|n| n.len() == points)
+                .and_then(|n| crate::pose::flip_idx_from_names(n))
+                .map(|f| {
+                    let list: Vec<String> = f.iter().map(usize::to_string).collect();
+                    format!(
+                        "; from the keypoint names, it should be `flip_idx: [{}]`",
+                        list.join(", ")
+                    )
+                })
+                .unwrap_or_default();
+            issues.push(
+                Issue::new(
+                    Rule::NoFlipIdx,
+                    format!(
+                        "`{file_name}` has no `flip_idx`, so Ultralytics turns off left-right flips for this pose dataset{should}"
+                    ),
+                )
+                .file(yaml_disp.to_string()),
+            );
+            return;
+        }
+        Yaml::Array(a) => {
+            let mut flip = Vec::with_capacity(a.len());
+            let mut bad = None;
+            for (i, e) in a.iter().enumerate() {
+                match e.as_i64() {
+                    Some(n) => flip.push(n),
+                    None => {
+                        bad = Some(format!(
+                            "has `{}` at position {i}, which is not a keypoint number; Ultralytics stops at the first image it flips",
+                            yaml_scalar(e)
+                        ));
+                        break;
+                    }
+                }
+            }
+            bad.or_else(|| crate::pose::flip_idx_problem(&flip, points, names))
+        }
+        _ => Some(String::from(
+            "is not a list of keypoint numbers, such as `[0, 2, 1]`; Ultralytics refuses this file",
+        )),
+    };
+    let Some(problem) = problem else {
+        return;
+    };
+    issues.push(
+        Issue::new(
+            Rule::WrongFlipIdx,
+            format!("`flip_idx` in `{file_name}` {problem}"),
+        )
+        .file(yaml_disp.to_string()),
+    );
+}
+
 fn parse_kpt_shape(v: &Yaml) -> Option<(usize, usize)> {
     let a = v.as_vec()?;
     match a.as_slice() {
@@ -641,9 +755,12 @@ fn parse_label_bytes(
                     space: Space::Normalized,
                     crowd: false,
                     shape: parsed.shape,
+                    // Four corners may be an oriented box, and the keypoint
+                    // checks need the points; other polygons are kept only
+                    // when asked for, to save memory.
                     geometry: parsed
                         .geometry
-                        .filter(|g| fmt.geometry || is_quad(g))
+                        .filter(|g| fmt.geometry || is_quad(g) || parsed.shape == Shape::Keypoints)
                         .map(Box::new),
                     line: Some(line_no),
                     source_id: None,

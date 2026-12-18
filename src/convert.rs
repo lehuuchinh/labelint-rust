@@ -513,34 +513,6 @@ fn to_yolo(ds: &Dataset, opts: &ConvertOptions) -> Result<ConvertReport> {
     Ok(report)
 }
 
-/// `flip_idx` for Ultralytics, from keypoint names with `left` and `right`
-/// in them (COCO's `left_eye`, `right_eye`, ...). Ultralytics turns off
-/// horizontal flips for a pose dataset without one.
-fn flip_idx(names: &[String]) -> Option<Vec<usize>> {
-    let index: HashMap<&str, usize> = names
-        .iter()
-        .enumerate()
-        .map(|(i, n)| (n.as_str(), i))
-        .collect();
-    let mut swapped = false;
-    let idx = names
-        .iter()
-        .enumerate()
-        .map(|(i, n)| {
-            let mirror = if n.contains("left") {
-                n.replace("left", "right")
-            } else if n.contains("right") {
-                n.replace("right", "left")
-            } else {
-                return Some(i);
-            };
-            swapped = true;
-            index.get(mirror.as_str()).copied()
-        })
-        .collect::<Option<Vec<usize>>>()?;
-    swapped.then_some(idx)
-}
-
 fn data_yaml(ds: &Dataset, map: &HashMap<i64, i64>, out: &Path, kind: YoloKind) -> String {
     let splits: Vec<String> = ds
         .splits()
@@ -576,7 +548,7 @@ fn data_yaml(ds: &Dataset, map: &HashMap<i64, i64>, out: &Path, kind: YoloKind) 
     if let YoloKind::Pose(k, dims) = kind {
         y.push_str(&format!("kpt_shape: [{k}, {dims}]\n"));
         if ds.kpt_names.len() == k
-            && let Some(idx) = flip_idx(&ds.kpt_names)
+            && let Some(idx) = crate::pose::flip_idx_from_names(&ds.kpt_names)
         {
             let list: Vec<String> = idx.iter().map(usize::to_string).collect();
             y.push_str(&format!("flip_idx: [{}]\n", list.join(", ")));
@@ -1126,16 +1098,5 @@ mod tests {
             "a&amp;b &lt;c&gt; &quot;d&quot; &apos;e&apos;"
         );
         assert_eq!(xml_escape("traffic light"), "traffic light");
-    }
-
-    #[test]
-    fn flip_idx_swaps_left_and_right() {
-        let names: Vec<String> = ["nose", "left_eye", "right_eye", "left_ear", "right_ear"]
-            .map(String::from)
-            .to_vec();
-        assert_eq!(flip_idx(&names), Some(vec![0, 2, 1, 4, 3]));
-        assert_eq!(flip_idx(&["a".to_string(), "b".to_string()]), None);
-        // A left point without a right one gives no flip_idx.
-        assert_eq!(flip_idx(&["left_hand".to_string()]), None);
     }
 }

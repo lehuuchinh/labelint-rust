@@ -439,6 +439,7 @@ The format is detected from the path. You can force it with `--format`.
 | `mixed-label-files` | error | YOLO split has label files with boxes and others with polygons; Ultralytics refuses to train a segment or OBB model. A warning for the files with polygons when most files have boxes, since a detection model can still train. |
 | `class-count-mismatch` | error | `nc` in `data.yaml` does not match the number of `names`; Ultralytics refuses the file. |
 | `class-id-gap` | error | Class ids in `data.yaml` `names` do not run from 0 to n-1; Ultralytics refuses the file. |
+| `wrong-flip-idx` | error | `flip_idx` in `data.yaml` does not pair each keypoint with its mirror twin. Ultralytics refuses a wrong length, stops at an entry that is not a keypoint, and trains flipped images with the keypoints in the wrong places when the pairs are wrong. When the keypoint names (`kpt_names`) say left and right, the message gives the right list. |
 | `class-out-of-range` | error | Class id is negative or not defined in the class list. |
 | `not-normalized` | error | YOLO coordinate outside `[-0.01, 1.01]`; Ultralytics skips the whole image. |
 | `degenerate-box` | error | Box has zero or negative width or height. |
@@ -458,6 +459,8 @@ The format is detected from the path. You can force it with `--format`.
 | `tiny-box` | warning | Box is smaller than `--min-box` pixels (default 2) in width or height. |
 | `extreme-aspect-ratio` | warning | Box aspect ratio is above `--max-aspect` (default 20). |
 | `area-mismatch` | warning | COCO `area` of a box differs from its width x height by more than half; COCO evaluation sorts objects into small, medium and large by `area`. |
+| `no-flip-idx` | warning | YOLO pose dataset without `flip_idx` in `data.yaml`: Ultralytics turns off left-right flips, with a warning that is easy to miss. When the keypoint names say left and right, the message gives the list. |
+| `keypoint-at-origin` | warning | Keypoint at (0, 0) that counts as labelled. With two values per keypoint (`kpt_shape: [k, 2]`), Ultralytics cannot tell a missing point, so `0 0` trains as a point in the top-left corner; elsewhere, a point at (0, 0) with a visibility above 0. |
 | `unused-class` | warning | Class is defined but has no annotations. |
 | `duplicate-class-name` | warning | Two classes share the same name (ignoring case and outer spaces). |
 | `hidden-class-folder` | warning | Hidden folder in a split is a class for torchvision's ImageFolder. |

@@ -569,6 +569,9 @@ fn check_item(ctx: &Ctx<'_>, item: &Item) -> Vec<Issue> {
             };
             out.push(issue(Rule::ClassOutOfRange, msg));
         }
+        if let Some(msg) = keypoints_at_origin(ctx.ds, ann) {
+            out.push(issue(Rule::KeypointAtOrigin, msg));
+        }
 
         let b = ann.bbox;
         if !(b.width() > 0.0 && b.height() > 0.0) {
@@ -702,6 +705,64 @@ fn check_item(ctx: &Ctx<'_>, item: &Item) -> Vec<Issue> {
         }
     }
     out
+}
+
+/// Keypoints of `ann` at (0, 0) that count as labelled. With two values per
+/// keypoint (`kpt_shape: [k, 2]`), Ultralytics takes every point for a
+/// labelled one, so `0 0`, where exporters leave a missing point, becomes a
+/// point in the top-left corner; labelint reads it as missing. Otherwise a
+/// point is labelled when its visibility is above 0.
+fn keypoints_at_origin(ds: &Dataset, ann: &Annotation) -> Option<String> {
+    let points = &ann.geometry.as_ref()?.keypoints;
+    let two = ds.format == Format::Yolo && ds.kpt_shape.is_some_and(|(_, d)| d == 2);
+    let at: Vec<usize> = points
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| p[0] == 0.0 && p[1] == 0.0 && (two || p[2] > 0.0))
+        .map(|(i, _)| i)
+        .collect();
+    let (first, rest) = at.split_first()?;
+    let named = ds.kpt_names.len() == points.len();
+    let name = |i: usize| match named {
+        true => format!("`{}`", ds.kpt_names[i]),
+        false => i.to_string(),
+    };
+    let list = match rest.split_last() {
+        None => name(*first),
+        Some((last, middle)) => {
+            let mut s = name(*first);
+            for &i in middle {
+                s.push_str(", ");
+                s.push_str(&name(i));
+            }
+            format!("{s} and {}", name(*last))
+        }
+    };
+    let one = rest.is_empty();
+    let what = match (one, named) {
+        (true, true) => format!("keypoint {list} is"),
+        (true, false) => format!("keypoint {list} (counting from 0) is"),
+        (false, true) => format!("keypoints {list} are"),
+        (false, false) => format!("keypoints {list} (counting from 0) are"),
+    };
+    Some(if two {
+        let k = points.len();
+        let (it, points) = if one {
+            ("it", "a point")
+        } else {
+            ("them", "points")
+        };
+        format!(
+            "{what} `0 0`; with 2 values per keypoint (`kpt_shape: [{k}, 2]`) Ultralytics cannot tell a missing point, so it trains {it} as {points} in the top-left corner"
+        )
+    } else {
+        let v = points[*first][2];
+        format!(
+            "{what} at (0, 0) with visibility {}, so trainers and evaluation take {} for labelled; a missing point has visibility 0",
+            fmt_num(v),
+            if one { "it" } else { "them" }
+        )
+    })
 }
 
 /// Whether the box reaches the border of the image.
