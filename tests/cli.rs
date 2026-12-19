@@ -2042,7 +2042,7 @@ fn stats_and_rules_commands() {
     let (code, stdout, _) = labelint(&["rules"]);
     assert_eq!(code, 0);
     let line_count = stdout.lines().count();
-    assert_eq!(line_count, 45);
+    assert_eq!(line_count, 46);
     assert!(stdout.contains("split-leakage") && stdout.contains("wrong-class"));
 
     let (code, stdout, _) = labelint(&["rules", "--output", "json"]);
@@ -2535,6 +2535,60 @@ fn coco_keypoint_at_origin() {
     assert_eq!(
         found[0]["message"],
         "annotation 5 on `a.png`: keypoint `left_eye` is at (0, 0) with visibility 1, so trainers and evaluation take it for labelled; a missing point has visibility 0"
+    );
+}
+
+#[test]
+fn coco_num_keypoints_and_keypoint_count() {
+    let dir = TempDir::new("coco-num-kpts");
+    dir.png("images/a.png", 64, 48, 1);
+    // 5: points labelled, count 0. 6: nothing labelled, count 2. 7: right.
+    // 8: two counts above 0 that differ do not matter to pycocotools or
+    // MMPose. 9: three points for a category of two. 10: no count.
+    dir.write(
+        "annotations.json",
+        r#"{"images": [{"id": 1, "file_name": "a.png", "width": 64, "height": 48}],
+            "categories": [{"id": 1, "name": "person", "keypoints": ["nose", "left_eye"]}],
+            "annotations": [
+              {"id": 5, "image_id": 1, "category_id": 1, "bbox": [10, 10, 30, 20], "area": 600, "iscrowd": 0,
+               "keypoints": [20, 15, 2, 25, 15, 2], "num_keypoints": 0},
+              {"id": 6, "image_id": 1, "category_id": 1, "bbox": [40, 10, 10, 20], "area": 200, "iscrowd": 0,
+               "keypoints": [0, 0, 0, 0, 0, 0], "num_keypoints": 2},
+              {"id": 7, "image_id": 1, "category_id": 1, "bbox": [40, 30, 10, 10], "area": 100, "iscrowd": 0,
+               "keypoints": [45, 35, 2, 0, 0, 0], "num_keypoints": 1},
+              {"id": 8, "image_id": 1, "category_id": 1, "bbox": [10, 30, 10, 10], "area": 100, "iscrowd": 0,
+               "keypoints": [15, 35, 2, 0, 0, 0], "num_keypoints": 2},
+              {"id": 9, "image_id": 1, "category_id": 1, "bbox": [20, 30, 10, 10], "area": 100, "iscrowd": 0,
+               "keypoints": [25, 35, 2, 26, 35, 2, 27, 35, 2], "num_keypoints": 3},
+              {"id": 10, "image_id": 1, "category_id": 1, "bbox": [30, 30, 10, 10], "area": 100, "iscrowd": 0,
+               "keypoints": [35, 35, 2, 36, 35, 1]}
+            ]}"#,
+    );
+    let (_, report) = json_lint(&[s(&dir.path().join("annotations.json"))]);
+    let messages = |rule: &str| -> Vec<String> {
+        report["issues"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|i| i["rule"] == rule)
+            .map(|i| i["message"].as_str().unwrap().to_string())
+            .collect()
+    };
+    assert_eq!(
+        messages("wrong-num-keypoints"),
+        [
+            "1 annotation with keypoints has no `num_keypoints`; pycocotools' keypoint evaluation stops with a KeyError on the first one",
+            "annotation 5 on `a.png`: `num_keypoints` is 0, but 2 keypoints are labelled, so COCO evaluation leaves the object out, and so does MMPose's top-down training",
+            "annotation 6 on `a.png`: `num_keypoints` is 2, but no keypoint is labelled, so COCO evaluation expects a prediction for the object and scores it against the box",
+        ],
+        "{report:#}"
+    );
+    assert_eq!(
+        messages("parse-error"),
+        [
+            "annotation 9 on `a.png`: `keypoints` has 9 values, but category `person` names 2 keypoints, which take 6 (x, y and visibility for each)"
+        ],
+        "{report:#}"
     );
 }
 

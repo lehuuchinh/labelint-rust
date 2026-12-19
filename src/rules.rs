@@ -94,6 +94,9 @@ pub enum Rule {
     /// A keypoint at (0, 0) counts as labelled: a missing point written as a
     /// real one.
     KeypointAtOrigin,
+    /// A COCO `num_keypoints` of 0 for an object with labelled points (or the
+    /// other way round), or no `num_keypoints` at all.
+    WrongNumKeypoints,
     /// A class is defined but never used.
     UnusedClass,
     /// Two classes share the same name (ignoring case and outer spaces).
@@ -141,7 +144,7 @@ pub enum Rule {
 
 impl Rule {
     /// All rules, in documentation order.
-    pub const ALL: [Rule; 45] = [
+    pub const ALL: [Rule; 46] = [
         Rule::ParseError,
         Rule::MixedLabelRows,
         Rule::MixedLabelFiles,
@@ -167,6 +170,7 @@ impl Rule {
         Rule::ExtremeAspectRatio,
         Rule::AreaMismatch,
         Rule::KeypointAtOrigin,
+        Rule::WrongNumKeypoints,
         Rule::UnusedClass,
         Rule::DuplicateClassName,
         Rule::HiddenClassFolder,
@@ -217,6 +221,7 @@ impl Rule {
             Rule::ExtremeAspectRatio => "extreme-aspect-ratio",
             Rule::AreaMismatch => "area-mismatch",
             Rule::KeypointAtOrigin => "keypoint-at-origin",
+            Rule::WrongNumKeypoints => "wrong-num-keypoints",
             Rule::UnusedClass => "unused-class",
             Rule::DuplicateClassName => "duplicate-class-name",
             Rule::HiddenClassFolder => "hidden-class-folder",
@@ -270,6 +275,7 @@ impl Rule {
             | Rule::ExtremeAspectRatio
             | Rule::AreaMismatch
             | Rule::KeypointAtOrigin
+            | Rule::WrongNumKeypoints
             | Rule::NoFlipIdx
             | Rule::UnusedClass
             | Rule::DuplicateClassName
@@ -341,6 +347,9 @@ impl Rule {
             }
             Rule::KeypointAtOrigin => {
                 "Keypoint at (0, 0) counts as labelled, so the model learns a point in the top-left corner."
+            }
+            Rule::WrongNumKeypoints => {
+                "COCO `num_keypoints` is 0 for an object with labelled keypoints, or the other way round, or missing."
             }
             Rule::UnusedClass => "Class is defined but has no annotations.",
             Rule::DuplicateClassName => {
@@ -474,6 +483,9 @@ impl Rule {
             }
             Rule::KeypointAtOrigin => {
                 "A point that was not labelled must be marked as missing. In YOLO, write three values per keypoint (`kpt_shape: [k, 3]`) and give a missing point `0 0 0`: with two values per keypoint, Ultralytics cannot tell that `0 0` is missing and trains on a point in the top-left corner. In COCO, a missing point is `0, 0, 0`; a point with visibility 1 or 2 is labelled, and evaluation compares predictions with it."
+            }
+            Rule::WrongNumKeypoints => {
+                "Set `num_keypoints` to the number of keypoints with visibility above 0. COCO evaluation (pycocotools) leaves out every object whose `num_keypoints` is 0, and MMPose's top-down training skips it, so an object with labelled points but `num_keypoints: 0` is neither trained nor evaluated. pycocotools needs the field on every object: without it, keypoint evaluation stops with a KeyError. An exporter that gets it wrong usually does so for every object."
             }
             Rule::UnusedClass => {
                 "Remove the class from the list (YOLO ids after it then shift by one), or label objects of that class."
