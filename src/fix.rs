@@ -35,10 +35,11 @@ use crate::report::{Palette, plural};
 use crate::rules::{Issue, Rule};
 
 /// The rules [`plan`] can fix.
-pub const FIXABLE: [Rule; 3] = [
+pub const FIXABLE: [Rule; 4] = [
     Rule::DegenerateBox,
     Rule::DuplicateBox,
     Rule::BoxOutOfBounds,
+    Rule::KeypointAtOrigin,
 ];
 
 /// Version of the JSON written by [`write_json`].
@@ -177,12 +178,28 @@ pub fn plan(ds: &Dataset, issues: &[Issue], rules: &[Rule]) -> Plan {
             *out.manual.entry(issue.rule).or_default() += 1;
         }
     }
+    let upgrade_kpt = rules.contains(&Rule::KeypointAtOrigin)
+        && ds.format == Format::Yolo
+        && matches!(ds.kpt_shape, Some((_, 2)))
+        && issues.iter().any(|i| i.rule == Rule::KeypointAtOrigin);
+
     // One action per object: removing it wins over clipping it.
     let mut wanted: BTreeMap<(usize, usize), &Issue> = BTreeMap::new();
     for issue in issues
         .iter()
         .filter(|i| rules.contains(&i.rule) && FIXABLE.contains(&i.rule))
     {
+        if issue.rule == Rule::KeypointAtOrigin && !upgrade_kpt {
+            let reason = if ds.format == Format::Coco
+                || (ds.format == Format::Yolo && ds.kpt_shape.is_some_and(|(_, d)| d == 3))
+            {
+                "the keypoint already has a visibility value, so whether it is missing or at (0, 0) is a judgement call; look at the image"
+            } else {
+                "only YOLO pose datasets with kpt_shape: [k, 2] are rewritten to 3 values per keypoint"
+            };
+            out.skipped.push(skip(issue, reason));
+            continue;
+        }
         let (Some(item), Some(ann)) = (issue.item, issue.annotation) else {
             out.skipped
                 .push(skip(issue, "the issue does not name one object"));
@@ -191,6 +208,28 @@ pub fn plan(ds: &Dataset, issues: &[Issue], rules: &[Rule]) -> Plan {
         let slot = wanted.entry((item, ann)).or_insert(issue);
         if action_of(slot.rule) == Action::Clip && action_of(issue.rule) == Action::Remove {
             *slot = issue;
+        }
+    }
+
+    if upgrade_kpt {
+        for (i, item) in ds.items.iter().enumerate() {
+            for (k, ann) in item.annotations.iter().enumerate() {
+                if ann.shape != Shape::Keypoints {
+                    continue;
+                }
+                if let Some(first) = issues.iter().find(|iss| {
+                    iss.rule == Rule::KeypointAtOrigin
+                        && iss.item == Some(i)
+                        && iss.annotation == Some(k)
+                }) {
+                    wanted.entry((i, k)).or_insert(first);
+                } else if !wanted.contains_key(&(i, k))
+                    && let Some(first) =
+                        issues.iter().find(|iss| iss.rule == Rule::KeypointAtOrigin)
+                {
+                    wanted.insert((i, k), first);
+                }
+            }
         }
     }
 
@@ -235,7 +274,7 @@ pub fn plan(ds: &Dataset, issues: &[Issue], rules: &[Rule]) -> Plan {
                     .entry(path.clone())
                     .or_insert_with(|| read_lines(&path))
                     .as_deref();
-                yolo_change(ds, item, ann, issue, lines)
+                yolo_change(ds, item, ann, issue, lines, upgrade_kpt, k)
             }
             Format::Coco => coco_change(item, ann, issue),
             Format::Voc => voc_change(item, ann, issue),
@@ -262,6 +301,9 @@ pub fn plan(ds: &Dataset, issues: &[Issue], rules: &[Rule]) -> Plan {
             Ok(None) => {}
             Err(reason) => out.skipped.push(skip(issue, &reason)),
         }
+    }
+    if upgrade_kpt {
+        plan_kpt_shape_yaml(ds, &mut files, &mut out.skipped);
     }
     for f in files.values_mut() {
         f.changes.sort_by_key(|c| (c.line, c.source));
@@ -307,7 +349,7 @@ fn has_copy(item: &Item, k: usize) -> bool {
 
 fn action_of(rule: Rule) -> Action {
     match rule {
-        Rule::BoxOutOfBounds => Action::Clip,
+        Rule::BoxOutOfBounds | Rule::KeypointAtOrigin => Action::Clip,
         _ => Action::Remove,
     }
 }
@@ -349,6 +391,8 @@ fn yolo_change(
     ann: &Annotation,
     issue: &Issue,
     lines: Option<&[String]>,
+    upgrade_kpt: bool,
+    ann_index: usize,
 ) -> std::result::Result<Option<Change>, String> {
     let lines = lines.ok_or("the label file cannot be read")?;
     let line_no = ann.line.ok_or("the object has no line number")?;
@@ -365,7 +409,7 @@ fn yolo_change(
         )));
     }
     let dims = ds.kpt_shape.map(|(_, d)| d);
-    Ok(match clip_yolo_line(text, ann.shape, dims) {
+    Ok(match clip_yolo_line(text, ann.shape, dims, upgrade_kpt) {
         None => Some(new_change(
             issue,
             item,
@@ -382,6 +426,12 @@ fn yolo_change(
                 text.clone(),
                 Edit::Line(new.clone()),
             );
+            c.annotation = Some(ann_index);
+            c.line = Some(line_no);
+            if upgrade_kpt && issue.rule == Rule::KeypointAtOrigin && issue.line != Some(line_no) {
+                let k = ds.kpt_shape.map_or(0, |(k, _)| k);
+                c.message = format!("write 3 values per keypoint for `kpt_shape: [{k}, 3]`");
+            }
             c.after = Some(new);
             Some(c)
         }
@@ -390,7 +440,12 @@ fn yolo_change(
 
 /// The YOLO line clipped to the image, or `None` when nothing of the object
 /// is left inside it. Values that do not change keep their spelling.
-fn clip_yolo_line(line: &str, shape: Shape, kpt_dims: Option<usize>) -> Option<String> {
+fn clip_yolo_line(
+    line: &str,
+    shape: Shape,
+    kpt_dims: Option<usize>,
+    upgrade_kpt: bool,
+) -> Option<String> {
     let mut tokens: Vec<String> = line.split_whitespace().map(str::to_string).collect();
     let values: Vec<f64> = tokens
         .iter()
@@ -439,10 +494,115 @@ fn clip_yolo_line(line: &str, shape: Shape, kpt_dims: Option<usize>) -> Option<S
                         }
                     }
                 }
+                if upgrade_kpt && d == 2 {
+                    upgrade_pose_tokens(&mut tokens);
+                }
             }
         }
     }
     Some(tokens.join(" "))
+}
+
+fn upgrade_pose_tokens(tokens: &mut Vec<String>) {
+    if tokens.len() <= 5 {
+        return;
+    }
+    let mut out = Vec::with_capacity(5 + (tokens.len() - 5) / 2 * 3);
+    out.extend_from_slice(&tokens[..5]);
+    for pair in tokens[5..].chunks(2) {
+        if pair.len() < 2 {
+            out.extend_from_slice(pair);
+            continue;
+        }
+        let is_origin =
+            pair[0].parse::<f64>().ok() == Some(0.0) && pair[1].parse::<f64>().ok() == Some(0.0);
+        if is_origin {
+            out.push(String::from("0"));
+            out.push(String::from("0"));
+            out.push(String::from("0"));
+        } else {
+            out.push(pair[0].clone());
+            out.push(pair[1].clone());
+            out.push(String::from("2"));
+        }
+    }
+    *tokens = out;
+}
+
+fn plan_kpt_shape_yaml(
+    ds: &Dataset,
+    files: &mut BTreeMap<PathBuf, FileFix>,
+    skipped: &mut Vec<Skipped>,
+) {
+    let yaml_path = if ds.root.is_file() {
+        Some(ds.root.clone())
+    } else {
+        crate::io::yolo::find_data_yaml(&ds.root)
+    };
+    let Some(path) = yaml_path else {
+        return;
+    };
+    let Ok(text) = fs::read_to_string(&path) else {
+        skipped.push(Skipped {
+            rule: Rule::KeypointAtOrigin,
+            file: Some(display_path(&path)),
+            line: None,
+            reason: String::from("data.yaml cannot be read"),
+        });
+        return;
+    };
+    let body = text.trim_start_matches('\u{feff}');
+    for (i, piece) in body.split_inclusive('\n').enumerate() {
+        let content = piece.strip_suffix('\n').unwrap_or(piece);
+        let content = content.strip_suffix('\r').unwrap_or(content);
+        if let Some(new_line) = rewrite_kpt_shape_line(content) {
+            let k = ds.kpt_shape.map_or(0, |(k, _)| k);
+            let disp = display_path(&path);
+            files
+                .entry(path.clone())
+                .or_insert_with(|| FileFix {
+                    file: disp.clone(),
+                    changes: Vec::new(),
+                    path,
+                    format: Format::Yolo,
+                })
+                .changes
+                .push(Change {
+                    rule: Rule::KeypointAtOrigin,
+                    action: Action::Clip,
+                    message: format!("change `kpt_shape` from [{k}, 2] to [{k}, 3]"),
+                    image: disp,
+                    annotation: None,
+                    line: Some(i + 1),
+                    annotation_id: None,
+                    before: content.trim().to_string(),
+                    after: Some(new_line.trim().to_string()),
+                    source: None,
+                    edit: Edit::Line(new_line),
+                });
+            return;
+        }
+    }
+}
+
+fn rewrite_kpt_shape_line(line: &str) -> Option<String> {
+    let trimmed = line.trim_start();
+    let rest = trimmed.strip_prefix("kpt_shape:")?;
+    let open = rest.find('[')?;
+    let close = rest[open..].find(']')? + open;
+    let inside = &rest[open + 1..close];
+    let (first, second) = inside.split_once(',')?;
+    if second.trim() != "2" {
+        return None;
+    }
+    let replaced_second = second.replacen('2', "3", 1);
+    let prefix_len = line.len() - trimmed.len() + "kpt_shape:".len() + open + 1;
+    let suffix_start = prefix_len + first.len() + 1 + second.len();
+    Some(format!(
+        "{}{first},{replaced_second}{}",
+        &line[..prefix_len],
+        &line[suffix_start..]
+    ))
 }
 
 /// The image size to clip to; unknown sides do not limit the box.
@@ -1594,31 +1754,50 @@ mod tests {
     #[test]
     fn box_lines_are_clipped_and_keep_unchanged_values() {
         // x from 0.9 to 1.1 becomes 0.9 to 1; y is untouched.
-        let new = clip_yolo_line("3 1.0 0.50 0.2 0.25", Shape::Box, None).unwrap();
+        let new = clip_yolo_line("3 1.0 0.50 0.2 0.25", Shape::Box, None, false).unwrap();
         assert_eq!(new, "3 0.95 0.50 0.1 0.25");
         // Wholly outside: nothing is left.
-        assert_eq!(clip_yolo_line("0 1.2 0.5 0.1 0.1", Shape::Box, None), None);
+        assert_eq!(
+            clip_yolo_line("0 1.2 0.5 0.1 0.1", Shape::Box, None, false),
+            None
+        );
     }
 
     #[test]
     fn polygon_lines_are_clipped() {
-        let new = clip_yolo_line("1 0.5 0.5 1.5 0.5 1.5 0.9 0.5 0.9", Shape::Polygon, None);
+        let new = clip_yolo_line(
+            "1 0.5 0.5 1.5 0.5 1.5 0.9 0.5 0.9",
+            Shape::Polygon,
+            None,
+            false,
+        );
         assert_eq!(new.as_deref(), Some("1 0.5 0.5 1 0.5 1 0.9 0.5 0.9"));
-        let outside = clip_yolo_line("1 1.2 0.5 1.5 0.5 1.5 0.9", Shape::Polygon, None);
+        let outside = clip_yolo_line("1 1.2 0.5 1.5 0.5 1.5 0.9", Shape::Polygon, None, false);
         assert_eq!(outside, None);
     }
 
     #[test]
     fn pose_keypoints_outside_the_image_are_cleared() {
         let line = "0 0.5 0.5 1.2 0.4 0.2 0.3 2 1.05 0.5 2 0 0 0";
-        let new = clip_yolo_line(line, Shape::Keypoints, Some(3)).unwrap();
+        let new = clip_yolo_line(line, Shape::Keypoints, Some(3), false).unwrap();
         assert_eq!(new, "0 0.5 0.5 1 0.4 0.2 0.3 2 0 0 0 0 0 0");
         let two = clip_yolo_line(
             "0 0.5 0.5 0.4 0.4 1.1 0.5 0.3 0.3",
             Shape::Keypoints,
             Some(2),
+            false,
         );
         assert_eq!(two.as_deref(), Some("0 0.5 0.5 0.4 0.4 0 0 0.3 0.3"));
+        let upgraded = clip_yolo_line(
+            "0 0.5 0.5 0.4 0.4 0.5 0.4 0 0",
+            Shape::Keypoints,
+            Some(2),
+            true,
+        );
+        assert_eq!(
+            upgraded.as_deref(),
+            Some("0 0.5 0.5 0.4 0.4 0.5 0.4 2 0 0 0")
+        );
     }
 
     #[test]
