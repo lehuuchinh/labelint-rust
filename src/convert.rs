@@ -19,6 +19,7 @@ use std::io::{BufWriter, Write};
 use std::path::{Component, Path, PathBuf};
 
 use serde::Serialize;
+use serde_json::Value;
 
 use crate::error::{Error, Result};
 use crate::model::{Annotation, BBox, Dataset, Format, Geometry, Item, Shape, Space};
@@ -619,7 +620,7 @@ struct CocoAnnotationOut {
     iscrowd: u8,
     segmentation: Vec<Vec<f64>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    keypoints: Option<Vec<f64>>,
+    keypoints: Option<Vec<Value>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     num_keypoints: Option<usize>,
 }
@@ -736,7 +737,17 @@ fn to_coco(ds: &Dataset, opts: &ConvertOptions) -> Result<ConvertReport> {
                             let labelled = points.iter().filter(|p| p[2] > 0.0).count();
                             let flat = points
                                 .iter()
-                                .flat_map(|p| [round2(p[0]), round2(p[1]), p[2]])
+                                .flat_map(|p| {
+                                    let visibility = match p[2] {
+                                        0.0 | 1.0 | 2.0 => Value::from(p[2] as u8),
+                                        v => Value::from(v),
+                                    };
+                                    [
+                                        Value::from(round2(p[0])),
+                                        Value::from(round2(p[1])),
+                                        visibility,
+                                    ]
+                                })
                                 .collect();
                             (Some(flat), Some(labelled))
                         }

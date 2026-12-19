@@ -70,6 +70,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- COCO conversion writes keypoint visibility flags as integers without rounding
+  the coordinates to integers.
 - `fix` cleared a keypoint outside the image to `0 0` in a YOLO pose file
   with two values per keypoint. Ultralytics trains `0 0` there as a point in
   the top-left corner, so the keypoint now goes to the nearest point of the

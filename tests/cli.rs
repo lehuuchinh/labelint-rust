@@ -931,7 +931,7 @@ fn convert_keeps_keypoints_both_ways() {
     let ann = &train["annotations"][0];
     assert_eq!(
         ann["keypoints"],
-        serde_json::json!([25.6, 19.2, 2.0, 38.4, 28.8, 1.0])
+        serde_json::json!([25.6, 19.2, 2, 38.4, 28.8, 1])
     );
     assert_eq!(ann["num_keypoints"], 2);
     assert_eq!(
@@ -1957,7 +1957,7 @@ fn reads_cvat_skeletons_as_keypoints() {
     );
     assert_eq!(
         v["annotations"][0]["keypoints"],
-        serde_json::json!([50.0, 30.0, 2.0, 40.0, 20.0, 1.0, 0.0, 0.0, 0.0])
+        serde_json::json!([50.0, 30.0, 2, 40.0, 20.0, 1, 0.0, 0.0, 0])
     );
     assert_eq!(v["annotations"][0]["num_keypoints"], 2);
 }
