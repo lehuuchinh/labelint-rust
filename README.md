@@ -466,6 +466,7 @@ dataset.
 | `duplicate-box` | warning | Two boxes of the same class cover the same object (IoU ≥ 0.95). |
 | `conflicting-labels` | warning | Two boxes of different classes cover the same object, or copies of an image are in different classes (`--deep`). |
 | `tiny-box` | warning | Box is smaller than `--min-box` pixels (default 2) in width or height. |
+| `vanishing-box` | warning | YOLO box that shrinks to 2 px or less at the size Ultralytics trains at (`--imgsz`, default 640): its augmentation drops such boxes, so the object is trained on rarely or never. |
 | `extreme-aspect-ratio` | warning | Box aspect ratio is above `--max-aspect` (default 20). |
 | `area-mismatch` | warning | COCO `area` of a box differs from its width x height by more than half; COCO evaluation sorts objects into small, medium and large by `area`. |
 | `no-flip-idx` | warning | YOLO pose dataset without `flip_idx` in `data.yaml`: Ultralytics turns off left-right flips, with a warning that is easy to miss. When the keypoint names say left and right, the message gives the list. |
@@ -491,7 +492,7 @@ dataset.
 | `unusable-prediction` | note | Predictions that cannot be read or match no image (`--predictions`). |
 
 Skip rules with `--allow missing-label,empty-label`. Thresholds can be changed
-with `--iou`, `--min-box`, `--max-aspect`, `--bounds-tolerance`,
+with `--iou`, `--min-box`, `--max-aspect`, `--imgsz`, `--bounds-tolerance`,
 `--hash-distance` and `--pred-conf`.
 
 ### Settings and baselines

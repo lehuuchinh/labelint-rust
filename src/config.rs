@@ -52,6 +52,9 @@ pub fn starter_toml() -> String {
 # min-box = {min_box}
 # Maximum box aspect ratio.
 # max-aspect = {max_aspect}
+# Size Ultralytics trains at: YOLO boxes that shrink to 2 px or less at it are
+# reported (vanishing-box); 0 turns this off.
+# imgsz = 640
 # Pixels a box may extend past the image border.
 # bounds-tolerance = {bounds_tolerance}
 # Max Hamming distance (0-64) between image hashes counted as duplicates (--deep).
@@ -114,6 +117,8 @@ pub struct LintConfig {
     pub min_box: Option<f64>,
     /// `--max-aspect`.
     pub max_aspect: Option<f64>,
+    /// `--imgsz`.
+    pub imgsz: Option<u32>,
     /// `--bounds-tolerance`.
     pub bounds_tolerance: Option<f64>,
     /// `--hash-distance`.

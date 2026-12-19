@@ -54,6 +54,12 @@
           "default": 20,
           "description": "Maximum box aspect ratio."
         },
+        "imgsz": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 640,
+          "description": "Size Ultralytics trains at: YOLO boxes that shrink to 2 px or less at it are reported (vanishing-box); 0 turns this off."
+        },
         "bounds-tolerance": {
           "type": "number",
           "minimum": 0,
@@ -182,6 +188,10 @@
         },
         "tiny-box": {
           "description": "Box is smaller than --min-box pixels in width or height.",
+          "enum": ["error", "warning", "note", "off"]
+        },
+        "vanishing-box": {
+          "description": "Box shrinks to 2 px or less at the training size (--imgsz, 640), so Ultralytics trains on it rarely or never.",
           "enum": ["error", "warning", "note", "off"]
         },
         "extreme-aspect-ratio": {
@@ -340,6 +350,7 @@
         "duplicate-box",
         "conflicting-labels",
         "tiny-box",
+        "vanishing-box",
         "extreme-aspect-ratio",
         "area-mismatch",
         "keypoint-at-origin",

@@ -202,6 +202,10 @@ struct LintArgs {
     /// Maximum box aspect ratio [default: 20]
     #[arg(long, value_name = "RATIO")]
     max_aspect: Option<f64>,
+    /// Size Ultralytics trains at: YOLO boxes that shrink to 2 px or less at
+    /// it are reported (vanishing-box); 0 turns this off [default: 640]
+    #[arg(long, value_name = "PX")]
+    imgsz: Option<u32>,
     /// Pixels a box may extend past the image border [default: 1]
     #[arg(long, value_name = "PX")]
     bounds_tolerance: Option<f64>,
@@ -510,6 +514,10 @@ fn lint(args: &LintArgs, p: &Palette) -> Result<ExitCode> {
             .max_aspect
             .or(c.max_aspect)
             .unwrap_or(defaults.max_aspect),
+        imgsz: args
+            .imgsz
+            .or(c.imgsz)
+            .map_or(defaults.imgsz, |n| (n > 0).then_some(n)),
         bounds_tolerance_px: args
             .bounds_tolerance
             .or(c.bounds_tolerance)

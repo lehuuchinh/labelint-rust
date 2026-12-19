@@ -8,6 +8,14 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- `vanishing-box`, a warning: a YOLO box that shrinks to 2 px or less when
+  Ultralytics resizes the image to the size it trains at (`--imgsz`, 640 by
+  default, 0 to turn it off). Its augmentation then scales the image by 0.5
+  to 1.5 and drops every box that ends up 2 px wide or tall or less, so a
+  box of 1.33 px or less at that size is never trained on. This happens to
+  small objects in large photos, such as drone pictures. Read from
+  Ultralytics 8.4.228; no false alarm on eight of its datasets (87,411
+  objects).
 - CVAT skeletons are read as keypoints, in images and in video tracks, so
   the pose checks and `stats` cover them and `convert` turns a CVAT pose
   task into a YOLO pose dataset for Ultralytics (`kpt_shape`, `kpt_names`,

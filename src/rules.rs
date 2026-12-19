@@ -89,6 +89,9 @@ pub enum Rule {
     ConflictingLabels,
     /// A box is only a pixel or two wide or tall.
     TinyBox,
+    /// A box shrinks to 2 px or less when Ultralytics resizes the image to
+    /// the training size, and its augmentation then drops it.
+    VanishingBox,
     /// A box is extremely thin.
     ExtremeAspectRatio,
     /// A COCO annotation's `area` is far from its box's width x height.
@@ -146,7 +149,7 @@ pub enum Rule {
 
 impl Rule {
     /// All rules, in documentation order.
-    pub const ALL: [Rule; 47] = [
+    pub const ALL: [Rule; 48] = [
         Rule::ParseError,
         Rule::MixedLabelRows,
         Rule::MixedLabelFiles,
@@ -170,6 +173,7 @@ impl Rule {
         Rule::DuplicateBox,
         Rule::ConflictingLabels,
         Rule::TinyBox,
+        Rule::VanishingBox,
         Rule::ExtremeAspectRatio,
         Rule::AreaMismatch,
         Rule::KeypointAtOrigin,
@@ -222,6 +226,7 @@ impl Rule {
             Rule::DuplicateBox => "duplicate-box",
             Rule::ConflictingLabels => "conflicting-labels",
             Rule::TinyBox => "tiny-box",
+            Rule::VanishingBox => "vanishing-box",
             Rule::ExtremeAspectRatio => "extreme-aspect-ratio",
             Rule::AreaMismatch => "area-mismatch",
             Rule::KeypointAtOrigin => "keypoint-at-origin",
@@ -277,6 +282,7 @@ impl Rule {
             | Rule::DuplicateBox
             | Rule::ConflictingLabels
             | Rule::TinyBox
+            | Rule::VanishingBox
             | Rule::ExtremeAspectRatio
             | Rule::AreaMismatch
             | Rule::KeypointAtOrigin
@@ -344,6 +350,9 @@ impl Rule {
                 "Two boxes of different classes cover the same object, or copies of an image are in different classes (--deep)."
             }
             Rule::TinyBox => "Box is smaller than --min-box pixels in width or height.",
+            Rule::VanishingBox => {
+                "Box shrinks to 2 px or less at the training size (--imgsz, 640), so Ultralytics trains on it rarely or never."
+            }
             Rule::ExtremeAspectRatio => "Box aspect ratio is above --max-aspect.",
             Rule::AreaMismatch => {
                 "COCO `area` of a box differs from its width x height by more than half."
@@ -480,6 +489,9 @@ impl Rule {
             }
             Rule::TinyBox => {
                 "Check whether there is an object. Boxes this small are often slips of the mouse: remove them, or draw the object again."
+            }
+            Rule::VanishingBox => {
+                "Ultralytics resizes each training image so that its long side is `imgsz`, scales it at random by 0.5 to 1.5, and drops every box that ends up 2 px wide or tall or less. A box of 1.33 px or less at `imgsz` is never trained on, and one of 2 px about half of the time. Train at a larger `imgsz`, or with `tile=True` where your Ultralytics version has it: it trains on windows of the image at full size. Lint with the `--imgsz` you train at; if the objects are too small to matter, allow the rule."
             }
             Rule::ExtremeAspectRatio => {
                 "Check the box: very thin boxes are often a drag that went wrong. Draw it again or remove it. If such objects are expected (poles, cables), raise --max-aspect or allow the rule."

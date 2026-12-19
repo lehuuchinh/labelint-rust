@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use rayon::prelude::*;
 
-use crate::model::{Annotation, Class, Dataset, Format, Item, Shape, Space};
+use crate::model::{Annotation, BBox, Class, Dataset, Format, Item, Shape, Space};
 use crate::obb;
 use crate::progress::Progress;
 use crate::rules::{Issue, Rule};
@@ -25,6 +25,10 @@ pub struct LintOptions {
     pub min_box_px: f64,
     /// Boxes with a larger width/height (or height/width) ratio are reported.
     pub max_aspect: f64,
+    /// The size Ultralytics trains at (`imgsz`). In a YOLO dataset, boxes
+    /// that shrink to 2 px or less at this size are reported
+    /// (`vanishing-box`); `None` turns the check off.
+    pub imgsz: Option<u32>,
     /// How many pixels a box may stick out of the image before it is reported.
     pub bounds_tolerance_px: f64,
     /// Maximum Hamming distance between perceptual hashes of duplicate images.
@@ -42,6 +46,7 @@ impl Default for LintOptions {
             iou_threshold: 0.95,
             min_box_px: 2.0,
             max_aspect: 20.0,
+            imgsz: Some(640),
             bounds_tolerance_px: 1.0,
             hash_distance: 4,
             progress: false,
@@ -639,6 +644,11 @@ fn check_item(ctx: &Ctx<'_>, item: &Item) -> Vec<Issue> {
                     Rule::TinyBox,
                     format!("box is only {} x {} px", fmt_num(w), fmt_num(h)),
                 ));
+            } else if let (Format::Yolo, Some(imgsz), Some(size), Some(b)) =
+                (ctx.ds.format, opts.imgsz, size, ann.pixel_bbox(size))
+                && let Some(msg) = vanishing(b, size, imgsz)
+            {
+                out.push(issue(Rule::VanishingBox, msg));
             }
             let ratio = (w / h).max(h / w);
             if ratio > opts.max_aspect {
@@ -1114,6 +1124,39 @@ pub fn sort_issues(issues: &mut [Issue]) {
 }
 
 /// Formats a number with at most two decimals, without trailing zeros.
+/// Why Ultralytics' augmentation drops box `b` of an image of `size` when it
+/// trains at `imgsz`, or `None` if it keeps it.
+///
+/// Ultralytics resizes a training image so that its long side is `imgsz`
+/// (`BaseDataset.load_image`), then scales it at random by 0.5 to 1.5 (the
+/// default `scale=0.5`) and keeps only the boxes that end up more than 2 px
+/// wide and tall (`RandomPerspective.box_candidates`). The axis-aligned box
+/// is the one measured, for polygons and oriented boxes too.
+fn vanishing(b: BBox, size: (u32, u32), imgsz: u32) -> Option<String> {
+    let long = size.0.max(size.1);
+    if long == 0 {
+        return None;
+    }
+    let r = f64::from(imgsz) / f64::from(long);
+    let (w, h) = (b.width() * r, b.height() * r);
+    let short = w.min(h);
+    if short > 2.0 {
+        return None;
+    }
+    let how_often = if short * 1.5 <= 2.0 {
+        "never trains on it"
+    } else {
+        "trains on it at most half of the time"
+    };
+    Some(format!(
+        "box is {} x {} px, which is {} x {} px at imgsz {imgsz}; Ultralytics drops boxes that end up 2 px or less after scaling the image by 0.5 to 1.5, so it {how_often}",
+        fmt_num(b.width()),
+        fmt_num(b.height()),
+        fmt_num(w),
+        fmt_num(h),
+    ))
+}
+
 pub(crate) fn fmt_num(v: f64) -> String {
     let s = format!("{v:.2}");
     let s = s.trim_end_matches('0').trim_end_matches('.');
@@ -1635,5 +1678,83 @@ mod tests {
             unused2[0].message,
             "1 of 3 classes have no annotations: dog (1)"
         );
+    }
+
+    #[test]
+    fn boxes_that_vanish_at_the_training_size() {
+        // A 4000 x 3000 photo is trained at 640 x 480: every length is 0.16
+        // of what it was.
+        let boxes = [
+            (8.0, 30.0),  // 1.28 px wide at 640: never trained on
+            (12.0, 30.0), // 1.92 px: at most half of the time
+            (40.0, 30.0), // 6.4 x 4.8 px: kept
+            (1.0, 30.0),  // 1 px wide already: tiny-box, not both
+        ];
+        let item = |format: Format| Item {
+            image_exists: true,
+            actual_size: Some((4000, 3000)),
+            annotations: boxes
+                .iter()
+                .enumerate()
+                .map(|(i, &(w, h))| {
+                    let (bbox, space) = if format == Format::Yolo {
+                        (
+                            BBox::from_cxcywh(0.5, 0.5, w / 4000.0, h / 3000.0),
+                            Space::Normalized,
+                        )
+                    } else {
+                        (BBox::from_cxcywh(2000.0, 1500.0, w, h), Space::Pixel)
+                    };
+                    ann(0, bbox, space, i + 1)
+                })
+                .collect(),
+            ..Item::default()
+        };
+        let found = |format: Format, imgsz: Option<u32>| {
+            let mut ds = dataset(format, vec![item(format)]);
+            let issues = lint(&mut ds, &LintOptions { imgsz, ..opts() });
+            issues
+                .into_iter()
+                .filter(|i| matches!(i.rule, Rule::VanishingBox | Rule::TinyBox))
+                .map(|i| (i.rule, i.line, i.message))
+                .collect::<Vec<_>>()
+        };
+
+        let mut yolo = found(Format::Yolo, Some(640));
+        yolo.sort_by_key(|(_, line, _)| *line);
+        assert_eq!(
+            yolo.iter().map(|(r, l, _)| (*r, *l)).collect::<Vec<_>>(),
+            [
+                (Rule::VanishingBox, Some(1)),
+                (Rule::VanishingBox, Some(2)),
+                (Rule::TinyBox, Some(4)),
+            ]
+        );
+        assert_eq!(
+            yolo[0].2,
+            "box is 8 x 30 px, which is 1.28 x 4.8 px at imgsz 640; Ultralytics drops boxes that end up 2 px or less after scaling the image by 0.5 to 1.5, so it never trains on it"
+        );
+        assert!(
+            yolo[1].2.contains("1.92 x 4.8 px at imgsz 640"),
+            "{}",
+            yolo[1].2
+        );
+        assert!(
+            yolo[1].2.ends_with("at most half of the time"),
+            "{}",
+            yolo[1].2
+        );
+
+        // Trained at 1280, the boxes are twice as big and all kept.
+        let rules_at = |format, imgsz| -> Vec<Rule> {
+            found(format, imgsz)
+                .into_iter()
+                .map(|(r, _, _)| r)
+                .collect()
+        };
+        assert_eq!(rules_at(Format::Yolo, Some(1280)), [Rule::TinyBox]);
+        // Off, and only for the format Ultralytics trains on.
+        assert_eq!(rules_at(Format::Yolo, None), [Rule::TinyBox]);
+        assert_eq!(rules_at(Format::Coco, Some(640)), [Rule::TinyBox]);
     }
 }

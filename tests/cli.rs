@@ -1111,6 +1111,43 @@ fn dataset_with_warnings(dir: &TempDir) {
 }
 
 #[test]
+fn vanishing_boxes_follow_imgsz() {
+    let dir = TempDir::new("imgsz");
+    clean_yolo(&dir);
+    // A wide photo: Ultralytics trains it at 640 x 32, so the first box, 4 px
+    // wide, is 1.28 px wide there; the second, 40 px, is 12.8 px.
+    dir.png("images/val/img3.png", 2000, 100, 4);
+    dir.write(
+        "labels/val/img3.txt",
+        "0 0.5 0.5 0.002 0.5\n1 0.5 0.5 0.02 0.5\n",
+    );
+    let (code, report) = json_lint(&[s(dir.path())]);
+    assert_eq!(code, 0, "{report:#}");
+    assert_eq!(rules_of(&report), ["vanishing-box"]);
+    let issue = find(&report, "vanishing-box");
+    assert_eq!(issue["line"], 1);
+    assert!(
+        issue["file"].as_str().unwrap().ends_with("img3.txt"),
+        "{issue}"
+    );
+    let msg = issue["message"].as_str().unwrap();
+    assert!(
+        msg.contains("box is 4 x 50 px, which is 1.28 x 16 px at imgsz 640")
+            && msg.ends_with("never trains on it"),
+        "{msg}"
+    );
+
+    // Trained at 1280, the box is 2.56 px wide and kept; 0 turns the check off.
+    for imgsz in ["1280", "0"] {
+        let (_, report) = json_lint(&[s(dir.path()), "--imgsz", imgsz]);
+        assert!(rules_of(&report).is_empty(), "{imgsz}: {report:#}");
+    }
+    dir.write("labelint.toml", "[lint]\nimgsz = 1280\n");
+    let (_, report) = json_lint(&[s(dir.path())]);
+    assert!(rules_of(&report).is_empty(), "{report:#}");
+}
+
+#[test]
 fn settings_file_sets_defaults_severity_and_ignores() {
     let dir = TempDir::new("config");
     dataset_with_warnings(&dir);
@@ -2186,7 +2223,7 @@ fn stats_and_rules_commands() {
     let (code, stdout, _) = labelint(&["rules"]);
     assert_eq!(code, 0);
     let line_count = stdout.lines().count();
-    assert_eq!(line_count, 47);
+    assert_eq!(line_count, 48);
     assert!(stdout.contains("split-leakage") && stdout.contains("wrong-class"));
 
     let (code, stdout, _) = labelint(&["rules", "--output", "json"]);
