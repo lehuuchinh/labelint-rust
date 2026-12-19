@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-19
+
 ### Added
 
 - `stats` counts the videos and tracks of a tracking dataset, per split, and
@@ -44,6 +46,8 @@ All notable changes to this project are documented here. The format follows
   - A COCO `keypoints` list whose length does not fit the keypoints its
     category names is a `parse-error`.
   - `kpt_names` in `data.yaml` are read, and messages name the keypoints.
+    `convert --to yolo` writes them, so the names survive a round trip. By
+    @sumitkhond111-del (#203).
 
 ### Fixed
 
