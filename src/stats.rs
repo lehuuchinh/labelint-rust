@@ -39,6 +39,9 @@ pub struct Stats {
     /// Video and track counts, when the dataset has frames or track ids.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub videos: Option<VideoStats>,
+    /// Keypoint counts per split, when the dataset has keypoints.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keypoints: Option<Vec<KeypointSplitStats>>,
 }
 
 /// Counts for one split.
@@ -166,6 +169,26 @@ pub struct TrackLength {
     pub max: usize,
 }
 
+/// Keypoint counts for one split.
+#[derive(Debug, Clone, Serialize)]
+pub struct KeypointSplitStats {
+    /// Split name (empty when the dataset has no splits).
+    pub name: String,
+    /// Number of objects with keypoints in this split.
+    pub objects: usize,
+    /// Counts for each keypoint in order.
+    pub points: Vec<KeypointCount>,
+}
+
+/// How often one keypoint is labelled.
+#[derive(Debug, Clone, Serialize)]
+pub struct KeypointCount {
+    /// Keypoint name (from `kpt_names` or COCO `keypoints`, or its index).
+    pub name: String,
+    /// Number of objects where this keypoint has visibility above 0.
+    pub labelled: usize,
+}
+
 /// Computes statistics. Call [`crate::lint::probe_sizes`] first to know YOLO image sizes.
 pub fn compute(ds: &Dataset) -> Stats {
     let mut classes: BTreeMap<i64, ClassStats> = ds
@@ -265,6 +288,7 @@ pub fn compute(ds: &Dataset) -> Stats {
     image_sizes.truncate(10);
 
     let videos = compute_videos(ds, &splits);
+    let keypoints = compute_keypoints(ds, &splits);
 
     Stats {
         format: ds.format,
@@ -288,6 +312,7 @@ pub fn compute(ds: &Dataset) -> Stats {
         box_sizes: sizes,
         image_sizes,
         videos,
+        keypoints,
     }
 }
 
@@ -365,6 +390,67 @@ fn compute_videos(ds: &Dataset, splits: &[SplitStats]) -> Option<VideoStats> {
         splits: split_stats,
         track_length,
     })
+}
+
+fn compute_keypoints(ds: &Dataset, splits: &[SplitStats]) -> Option<Vec<KeypointSplitStats>> {
+    let k = ds
+        .items
+        .iter()
+        .flat_map(|i| &i.annotations)
+        .filter_map(|a| a.geometry.as_deref())
+        .map(|g| g.keypoints.len())
+        .max()
+        .unwrap_or(0);
+    if k == 0 {
+        return None;
+    }
+    let names: Vec<String> = (0..k)
+        .map(|i| {
+            ds.kpt_names
+                .get(i)
+                .cloned()
+                .unwrap_or_else(|| i.to_string())
+        })
+        .collect();
+
+    let mut out = Vec::new();
+    for sp in splits {
+        let mut objects = 0usize;
+        let mut counts = vec![0usize; k];
+        for item in ds.items.iter().filter(|i| i.split == sp.name) {
+            for ann in &item.annotations {
+                let Some(g) = ann.geometry.as_deref() else {
+                    continue;
+                };
+                if g.keypoints.is_empty() {
+                    continue;
+                }
+                objects += 1;
+                for (i, kp) in g.keypoints.iter().enumerate() {
+                    if kp[2] > 0.0 {
+                        counts[i] += 1;
+                    }
+                }
+            }
+        }
+        if objects == 0 {
+            continue;
+        }
+        let points = names
+            .iter()
+            .zip(counts)
+            .map(|(name, labelled)| KeypointCount {
+                name: name.clone(),
+                labelled,
+            })
+            .collect();
+        out.push(KeypointSplitStats {
+            name: sp.name.clone(),
+            objects,
+            points,
+        });
+    }
+    (!out.is_empty()).then_some(out)
 }
 
 fn compute_class_balance(classes: &[ClassStats]) -> Option<ClassBalance> {

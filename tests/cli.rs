@@ -2476,6 +2476,46 @@ fn degenerate_polygon_is_reported() {
 }
 
 #[test]
+fn pose_stats_counts_labelled_keypoints() {
+    let dir = TempDir::new("pose-stats");
+    pose_yolo(
+        &dir,
+        3,
+        "flip_idx: [0, 2, 1]\n",
+        "0 0.5 0.5 0.4 0.4 0.5 0.4 2 0.45 0.35 1 0 0 0",
+    );
+    // Add a second object in train where only nose is labelled.
+    dir.write(
+        "labels/train/a.txt",
+        "0 0.5 0.5 0.4 0.4 0.5 0.4 2 0.45 0.35 1 0 0 0\n\
+         0 0.2 0.2 0.2 0.2 0.2 0.15 2 0 0 0 0 0 0\n",
+    );
+
+    let (code, stdout, _) = labelint(&["stats", s(dir.path())]);
+    assert_eq!(code, 0, "{stdout}");
+    assert!(stdout.contains("Keypoints (train, 2 objects)"), "{stdout}");
+    assert!(stdout.contains("nose"), "{stdout}");
+    assert!(stdout.contains("100%"), "{stdout}");
+    assert!(stdout.contains("50%"), "{stdout}");
+    assert!(stdout.contains("Keypoints (val, 1 object)"), "{stdout}");
+
+    let (code, stdout, _) = labelint(&["stats", s(dir.path()), "--output", "json"]);
+    assert_eq!(code, 0, "{stdout}");
+    let v: Value = serde_json::from_str(&stdout).unwrap();
+    let train = &v["keypoints"][0];
+    assert_eq!(train["name"], "train");
+    assert_eq!(train["objects"], 2);
+    assert_eq!(
+        train["points"],
+        serde_json::json!([
+            {"name": "nose", "labelled": 2},
+            {"name": "left_eye", "labelled": 1},
+            {"name": "right_eye", "labelled": 0},
+        ])
+    );
+}
+
+#[test]
 fn wrong_flip_idx_is_an_error() {
     let dir = TempDir::new("pose-flip");
     pose_yolo(

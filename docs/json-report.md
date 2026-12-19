@@ -101,6 +101,11 @@ gives `videos` and `tracks`, the same two counts for each split in `splits`
 (each with `name`), and `track_length` with `min`, `median` and `max`: the
 number of frames in which a track has a box. A track is one id in one video,
 so id 1 in two videos counts as two tracks. Other datasets have no `videos`.
+For a pose dataset, `keypoints` lists each split with keypoint annotations
+(`name`, `objects` with keypoints, and `points`: each keypoint's `name` — from
+`kpt_names` or COCO `keypoints`, or its index — and `labelled`, the number of
+objects where its visibility is above 0). Datasets without keypoints have no
+`keypoints`.
 
 ## `labelint fix --output json`
 
