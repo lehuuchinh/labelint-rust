@@ -749,6 +749,11 @@ fn parse_label_bytes(
                             .annotation(item.annotations.len()),
                     );
                 }
+                let degenerate_polygon = parsed.shape == Shape::Polygon
+                    && parsed
+                        .geometry
+                        .as_ref()
+                        .is_some_and(|g| super::polygon_is_degenerate(&g.polygons, parsed.bbox));
                 item.annotations.push(Annotation {
                     class_id: parsed.class_id,
                     bbox: parsed.bbox,
@@ -762,6 +767,7 @@ fn parse_label_bytes(
                         .geometry
                         .filter(|g| fmt.geometry || is_quad(g) || parsed.shape == Shape::Keypoints)
                         .map(Box::new),
+                    degenerate_polygon,
                     line: Some(line_no),
                     source_id: None,
                     track: None,

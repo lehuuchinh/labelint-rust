@@ -179,6 +179,9 @@ pub struct Annotation {
     /// [oriented box](Shape::OrientedBox).
     #[serde(skip)]
     pub geometry: Option<Box<Geometry>>,
+    /// Whether a polygon annotation's area is (almost) zero compared to its box.
+    #[serde(skip)]
+    pub degenerate_polygon: bool,
     /// 1-based line in the label file (YOLO, VOC, CVAT).
     pub line: Option<usize>,
     /// Annotation id (COCO), object index (VOC) or region index (Label Studio).

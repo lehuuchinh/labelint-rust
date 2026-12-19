@@ -132,6 +132,10 @@
           "description": "Box has zero or negative width or height.",
           "enum": ["error", "warning", "note", "off"]
         },
+        "degenerate-polygon": {
+          "description": "Polygon has (almost) zero area, leaving an empty mask.",
+          "enum": ["error", "warning", "note", "off"]
+        },
         "box-out-of-bounds": {
           "description": "Box extends beyond the image border.",
           "enum": ["error", "warning", "note", "off"]
@@ -319,6 +323,7 @@
         "class-out-of-range",
         "not-normalized",
         "degenerate-box",
+        "degenerate-polygon",
         "box-out-of-bounds",
         "missing-image",
         "images-not-found",

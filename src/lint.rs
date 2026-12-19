@@ -585,6 +585,14 @@ fn check_item(ctx: &Ctx<'_>, item: &Item) -> Vec<Issue> {
             ));
             continue;
         }
+        if ann.shape == Shape::Polygon && ann.degenerate_polygon {
+            out.push(issue(
+                Rule::DegeneratePolygon,
+                String::from(
+                    "polygon has no area: the object is trained with a box and an empty mask",
+                ),
+            ));
+        }
 
         let turned = corners(ann, size).map(obb::hull);
         if let Some(hull) = &turned {
@@ -1139,6 +1147,7 @@ mod tests {
             crowd: false,
             shape: crate::model::Shape::Box,
             geometry: None,
+            degenerate_polygon: false,
             line: Some(line),
             source_id: None,
             track: None,

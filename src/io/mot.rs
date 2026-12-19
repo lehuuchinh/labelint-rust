@@ -295,6 +295,7 @@ fn read_sequence(ds: &mut Dataset, seq: &Sequence, frames_dir: Option<PathBuf>) 
                 crowd: !row.consider,
                 shape: Shape::Box,
                 geometry: None,
+                degenerate_polygon: false,
                 line: Some(i + 1),
                 source_id: None,
                 track: (row.track >= 0).then_some(row.track),

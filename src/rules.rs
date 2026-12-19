@@ -62,6 +62,8 @@ pub enum Rule {
     NotNormalized,
     /// A box has zero or negative width or height.
     DegenerateBox,
+    /// A polygon has (almost) zero area, so its mask is empty.
+    DegeneratePolygon,
     /// A box extends beyond the image border.
     BoxOutOfBounds,
     /// An annotation refers to an image file that does not exist.
@@ -141,7 +143,7 @@ pub enum Rule {
 
 impl Rule {
     /// All rules, in documentation order.
-    pub const ALL: [Rule; 45] = [
+    pub const ALL: [Rule; 46] = [
         Rule::ParseError,
         Rule::MixedLabelRows,
         Rule::MixedLabelFiles,
@@ -152,6 +154,7 @@ impl Rule {
         Rule::ClassOutOfRange,
         Rule::NotNormalized,
         Rule::DegenerateBox,
+        Rule::DegeneratePolygon,
         Rule::BoxOutOfBounds,
         Rule::MissingImage,
         Rule::ImagesNotFound,
@@ -202,6 +205,7 @@ impl Rule {
             Rule::ClassOutOfRange => "class-out-of-range",
             Rule::NotNormalized => "not-normalized",
             Rule::DegenerateBox => "degenerate-box",
+            Rule::DegeneratePolygon => "degenerate-polygon",
             Rule::BoxOutOfBounds => "box-out-of-bounds",
             Rule::MissingImage => "missing-image",
             Rule::ImagesNotFound => "images-not-found",
@@ -263,6 +267,7 @@ impl Rule {
             | Rule::SplitLeakage
             | Rule::ClassFoldersDiffer => Severity::Error,
             Rule::BoxOutOfBounds
+            | Rule::DegeneratePolygon
             | Rule::MissingLabel
             | Rule::DuplicateBox
             | Rule::ConflictingLabels
@@ -314,6 +319,7 @@ impl Rule {
                 "YOLO coordinate outside [-0.01, 1.01]; Ultralytics skips the whole image."
             }
             Rule::DegenerateBox => "Box has zero or negative width or height.",
+            Rule::DegeneratePolygon => "Polygon has (almost) zero area, leaving an empty mask.",
             Rule::BoxOutOfBounds => "Box extends beyond the image border.",
             Rule::MissingImage => "Annotation refers to an image file that does not exist.",
             Rule::ImagesNotFound => {
@@ -426,6 +432,9 @@ impl Rule {
             }
             Rule::DegenerateBox => {
                 "The box has no area, so it labels nothing. Remove it, or draw it again if there is an object. `labelint fix` removes it."
+            }
+            Rule::DegeneratePolygon => {
+                "The polygon's points lie on one line or have fewer than three distinct points, so the object is trained with a box and an empty mask. Remove it or draw the polygon again."
             }
             Rule::BoxOutOfBounds => {
                 "Clip the box to the image. `labelint fix` does that, together with the polygon and keypoints, unless the annotation gives the image another size than the file has: then the image was probably resized after labelling, and `size-mismatch` must be fixed first."

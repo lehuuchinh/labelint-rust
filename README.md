@@ -443,6 +443,7 @@ The format is detected from the path. You can force it with `--format`.
 | `class-out-of-range` | error | Class id is negative or not defined in the class list. |
 | `not-normalized` | error | YOLO coordinate outside `[-0.01, 1.01]`; Ultralytics skips the whole image. |
 | `degenerate-box` | error | Box has zero or negative width or height. |
+| `degenerate-polygon` | warning | Polygon has (almost) zero area, leaving an empty mask. |
 | `missing-image` | error | Annotation refers to an image file that does not exist. |
 | `images-not-found` | error | A split or annotation file points to images that cannot be found. |
 | `corrupt-image` | error | Image file cannot be read or decoded. |

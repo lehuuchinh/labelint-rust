@@ -395,3 +395,13 @@ fn ring_bbox(ring: &[f64]) -> BBox {
     }
     b
 }
+
+/// Whether a polygon's area is (almost) zero compared to its bounding box.
+pub(crate) fn polygon_is_degenerate(polygons: &[Vec<f64>], bbox: BBox) -> bool {
+    if polygons.is_empty() {
+        return false;
+    }
+    let box_area = bbox.width() * bbox.height();
+    let poly_area: f64 = polygons.iter().map(|r| crate::convert::ring_area(r)).sum();
+    poly_area <= 0.0 || (box_area > 0.0 && poly_area < box_area * 1e-3)
+}

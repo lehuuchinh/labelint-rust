@@ -247,6 +247,7 @@ fn load_xml(
             crowd: false,
             shape: Shape::Box,
             geometry: None,
+            degenerate_polygon: false,
             line: Some(line),
             source_id: Some(k as i64 + 1),
             track: None,

@@ -474,19 +474,27 @@ fn load_file(
                 .annotation(ds.items[idx].annotations.len()),
             );
         }
-        let geometry = if opts.geometry {
-            coco_geometry(&ann, shape, crowd).map(Box::new)
+        let (geometry, degenerate_polygon) = if opts.geometry {
+            let g = coco_geometry(&ann, shape, crowd);
+            let deg = shape == Shape::Polygon
+                && g.as_ref()
+                    .is_some_and(|g| super::polygon_is_degenerate(&g.polygons, bbox));
+            (g.map(Box::new), deg)
         } else if shape == Shape::Keypoints {
             // The keypoint checks need the points; polygons are left out to
             // save memory.
-            keypoint_triples(&ann).map(|keypoints| {
+            let g = keypoint_triples(&ann).map(|keypoints| {
                 Box::new(Geometry {
                     polygons: Vec::new(),
                     keypoints,
                 })
-            })
+            });
+            (g, false)
+        } else if shape == Shape::Polygon {
+            let rings = polygon_rings(&ann, crowd);
+            (None, super::polygon_is_degenerate(&rings, bbox))
         } else {
-            None
+            (None, false)
         };
         ds.items[idx].annotations.push(Annotation {
             class_id,
@@ -495,6 +503,7 @@ fn load_file(
             crowd,
             shape,
             geometry,
+            degenerate_polygon,
             line: None,
             source_id: ann.id.as_ref().and_then(CocoId::as_i64),
             track: None,

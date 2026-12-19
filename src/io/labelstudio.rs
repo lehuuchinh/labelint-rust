@@ -130,7 +130,7 @@ pub(crate) fn load(path: &Path, opts: &LoadOptions) -> Result<Dataset> {
                     Some("has no label, so a YOLO export leaves it out")
                 }
                 Drawn::Bad(problem) => Some(*problem),
-                Drawn::Object(shape, bbox, geometry) => {
+                Drawn::Object(shape, bbox, geometry, degenerate_polygon) => {
                     // With several labels, every export writes one object each.
                     for label in &region.labels {
                         names[i].push(label.clone());
@@ -141,6 +141,7 @@ pub(crate) fn load(path: &Path, opts: &LoadOptions) -> Result<Dataset> {
                             crowd: false,
                             shape: *shape,
                             geometry: geometry.clone().map(Box::new),
+                            degenerate_polygon: *degenerate_polygon,
                             line: None,
                             source_id: Some(k as i64 + 1),
                             track: None,
@@ -369,7 +370,7 @@ fn labels_of(value: &Object) -> Vec<String> {
 
 #[derive(Debug, PartialEq)]
 enum Drawn {
-    Object(Shape, BBox, Option<Geometry>),
+    Object(Shape, BBox, Option<Geometry>, bool),
     /// A kind of region that labelint does not check, in the plural.
     Unchecked(&'static str),
     Bad(&'static str),
@@ -426,11 +427,12 @@ fn read_region(kind: &str, v: &Object, size: Option<(u32, u32)>, geometry: bool)
             Some(ring) if ring.len() >= 6 => {
                 let ring: Vec<f64> = ring.iter().map(|c| c / 100.0).collect();
                 let bbox = super::ring_bbox(&ring);
+                let degenerate = super::polygon_is_degenerate(std::slice::from_ref(&ring), bbox);
                 let geometry = geometry.then(|| Geometry {
                     polygons: vec![ring],
                     keypoints: Vec::new(),
                 });
-                Drawn::Object(Shape::Polygon, bbox, geometry)
+                Drawn::Object(Shape::Polygon, bbox, geometry, degenerate)
             }
             Some(_) => Drawn::Bad("is a polygon with fewer than three points"),
             None => Drawn::Bad("has points that are not pairs of numbers"),
@@ -445,7 +447,8 @@ fn read_region(kind: &str, v: &Object, size: Option<(u32, u32)>, geometry: bool)
         }
         let (bbox, ring) = super::ellipse([x * w, y * h], [rx * w, ry * h], rotation);
         let (bbox, ring) = fractions(bbox, ring);
-        return Drawn::Object(Shape::Polygon, bbox, geometry.then_some(ring));
+        let degenerate = super::polygon_is_degenerate(&ring.polygons, bbox);
+        return Drawn::Object(Shape::Polygon, bbox, geometry.then_some(ring), degenerate);
     }
     if v.contains_key("rle") || kind.starts_with("bitmask") {
         return Drawn::Unchecked("brush masks");
@@ -469,7 +472,7 @@ fn read_region(kind: &str, v: &Object, size: Option<(u32, u32)>, geometry: bool)
     };
     let b = BBox::from_xywh(x, y, bw, bh);
     if !turned {
-        return Drawn::Object(Shape::Box, b.scale(0.01, 0.01), None);
+        return Drawn::Object(Shape::Box, b.scale(0.01, 0.01), None, false);
     }
     if size.is_none() {
         return NO_SIZE;
@@ -478,7 +481,7 @@ fn read_region(kind: &str, v: &Object, size: Option<(u32, u32)>, geometry: bool)
     let b = b.scale(w, h);
     let (bbox, ring) = turned_box(&b, [b.x0, b.y0], rotation);
     let (bbox, ring) = fractions(bbox, ring);
-    Drawn::Object(Shape::OrientedBox, bbox, Some(ring))
+    Drawn::Object(Shape::OrientedBox, bbox, Some(ring), false)
 }
 
 /// The address of the image a region is on. The name of the control (`image`)
@@ -609,12 +612,12 @@ mod tests {
                           "rotation": rotation, "rectanglelabels": ["a"]}
             }))
         };
-        let Drawn::Object(Shape::Box, b, None) = region(0.0) else {
+        let Drawn::Object(Shape::Box, b, None, _) = region(0.0) else {
             panic!("not a box");
         };
         assert!((b.x0 - 0.5).abs() < 1e-9 && (b.x1 - 0.7).abs() < 1e-9);
         // 40 x 10 px at (100, 50), turned a quarter: 10 x 40 px to its left.
-        let Drawn::Object(Shape::OrientedBox, b, Some(g)) = region(90.0) else {
+        let Drawn::Object(Shape::OrientedBox, b, Some(g), _) = region(90.0) else {
             panic!("not turned");
         };
         for (v, want) in [(b.x0, 0.45), (b.y0, 0.5), (b.x1, 0.5), (b.y1, 0.9)] {
@@ -626,7 +629,7 @@ mod tests {
     #[test]
     fn other_regions() {
         let kind = |entry| match read(entry) {
-            Drawn::Object(shape, b, _) => {
+            Drawn::Object(shape, b, _, _) => {
                 format!("{shape:?} {:.2} {:.2} {:.2} {:.2}", b.x0, b.y0, b.x1, b.y1)
             }
             other => format!("{other:?}"),

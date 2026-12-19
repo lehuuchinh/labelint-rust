@@ -72,7 +72,7 @@ pub(crate) fn load(path: &Path, opts: &LoadOptions) -> Result<Dataset> {
         } else {
             match read_shape(node, opts.geometry) {
                 None => return,
-                Some(Ok((shape, bbox, geometry))) => {
+                Some(Ok((shape, bbox, geometry, degenerate_polygon))) => {
                     names.push(label.to_string());
                     item.annotations.push(Annotation {
                         class_id: -1,
@@ -81,6 +81,7 @@ pub(crate) fn load(path: &Path, opts: &LoadOptions) -> Result<Dataset> {
                         crowd: false,
                         shape,
                         geometry: geometry.map(Box::new),
+                        degenerate_polygon,
                         line: Some(line),
                         source_id: None,
                         track: None,
@@ -182,7 +183,7 @@ fn unchecked_shape(tag: &str) -> Option<&'static str> {
     })
 }
 
-type Drawn = (Shape, BBox, Option<Geometry>);
+type Drawn = (Shape, BBox, Option<Geometry>, bool);
 
 /// Reads a `<box>`, `<polygon>`, `<ellipse>` or `<mask>`; an error says which
 /// attributes it needs. `None` for an element that is not a shape.
@@ -197,11 +198,12 @@ fn read_shape(
     };
     let rotation = num("rotation").unwrap_or(0.0);
     let polygon = |ring: Vec<f64>, bbox: BBox| {
+        let degenerate = super::polygon_is_degenerate(std::slice::from_ref(&ring), bbox);
         let geometry = geometry.then(|| Geometry {
             polygons: vec![ring],
             keypoints: Vec::new(),
         });
-        (Shape::Polygon, bbox, geometry)
+        (Shape::Polygon, bbox, geometry, degenerate)
     };
     Some(match node.tag_name().name() {
         "box" => (|| {
@@ -212,7 +214,7 @@ fn read_shape(
                 y1: num("ybr")?,
             };
             if rotation % 360.0 == 0.0 {
-                return Some((Shape::Box, b, None));
+                return Some((Shape::Box, b, None, false));
             }
             // CVAT turns a box around its centre.
             let centre = [(b.x0 + b.x1) / 2.0, (b.y0 + b.y1) / 2.0];
@@ -221,7 +223,7 @@ fn read_shape(
                 polygons: vec![ring],
                 keypoints: Vec::new(),
             };
-            Some((Shape::OrientedBox, bbox, Some(geometry)))
+            Some((Shape::OrientedBox, bbox, Some(geometry), false))
         })()
         .ok_or("the numbers xtl, ytl, xbr and ybr"),
         "polygon" => (|| {
@@ -247,7 +249,7 @@ fn read_shape(
         "mask" => (|| {
             let (x, y) = (num("left")?, num("top")?);
             let bbox = BBox::from_xywh(x, y, num("width")?, num("height")?);
-            Some((Shape::Polygon, bbox, None))
+            Some((Shape::Polygon, bbox, None, false))
         })()
         .ok_or("the numbers left, top, width and height"),
         _ => return None,
@@ -443,10 +445,10 @@ mod tests {
         let xml = |r: &str| {
             format!(r#"<box label="a" xtl="40" ytl="45" xbr="60" ybr="55" rotation="{r}"/>"#)
         };
-        let (s, b, g) = shape(&xml("0.00")).unwrap();
+        let (s, b, g, _) = shape(&xml("0.00")).unwrap();
         assert_eq!((s, g), (Shape::Box, None));
         assert_eq!((b.x0, b.y1), (40.0, 55.0));
-        let (s, b, g) = shape(&xml("90")).unwrap();
+        let (s, b, g, _) = shape(&xml("90")).unwrap();
         assert_eq!(s, Shape::OrientedBox);
         for (v, want) in [(b.x0, 45.0), (b.y0, 40.0), (b.x1, 55.0), (b.y1, 60.0)] {
             assert!((v - want).abs() < 1e-9, "{b:?}");
@@ -458,14 +460,14 @@ mod tests {
 
     #[test]
     fn other_shapes_and_bad_values() {
-        let (s, b, g) = shape(r#"<polygon points="1.0,2.0;5,2;5,9.5"/>"#).unwrap();
+        let (s, b, g, _) = shape(r#"<polygon points="1.0,2.0;5,2;5,9.5"/>"#).unwrap();
         assert_eq!(
             (s, b),
             (Shape::Polygon, BBox::from_xywh(1.0, 2.0, 4.0, 7.5))
         );
         assert_eq!(g.unwrap().polygons[0], [1.0, 2.0, 5.0, 2.0, 5.0, 9.5]);
         let mask = r#"<mask rle="3, 5" left="7" top="8" width="13" height="15"/>"#;
-        let (s, b, _) = shape(mask).unwrap();
+        let (s, b, _, _) = shape(mask).unwrap();
         assert_eq!(
             (s, b),
             (Shape::Polygon, BBox::from_xywh(7.0, 8.0, 13.0, 15.0))

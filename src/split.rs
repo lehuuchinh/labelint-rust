@@ -475,6 +475,7 @@ mod tests {
                     crowd: false,
                     shape: crate::model::Shape::Box,
                     geometry: None,
+                    degenerate_polygon: false,
                     line: None,
                     source_id: None,
                     track: None,

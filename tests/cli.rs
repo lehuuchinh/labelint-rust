@@ -1988,7 +1988,7 @@ fn stats_and_rules_commands() {
     let (code, stdout, _) = labelint(&["rules"]);
     assert_eq!(code, 0);
     let line_count = stdout.lines().count();
-    assert_eq!(line_count, 45);
+    assert_eq!(line_count, 46);
     assert!(stdout.contains("split-leakage") && stdout.contains("wrong-class"));
 
     let (code, stdout, _) = labelint(&["rules", "--output", "json"]);
@@ -2361,6 +2361,64 @@ fn good_pose_dataset_passes() {
     let (code, stdout, _) = labelint(&["lint", s(dir.path())]);
     assert_eq!(code, 0, "{stdout}");
     assert!(stdout.contains("No problems found"), "{stdout}");
+}
+
+#[test]
+fn degenerate_polygon_is_reported() {
+    // YOLO segment diagonal sliver: box has area, polygon has none.
+    let yolo = TempDir::new("deg-poly-yolo");
+    yolo.write(
+        "data.yaml",
+        "path: .\ntrain: images/train\nval: images/val\nnames:\n  0: cat\n",
+    );
+    for split in ["train", "val"] {
+        yolo.png(&format!("images/{split}/a.png"), 64, 64, 1);
+    }
+    yolo.write("labels/train/a.txt", "0 0.1 0.1 0.2 0.2 0.3 0.3\n");
+    yolo.write("labels/val/a.txt", "0 0.1 0.1 0.5 0.1 0.5 0.5 0.1 0.5\n");
+
+    let (code, report) = json_lint(&[s(yolo.path())]);
+    assert_eq!(code, 0, "{report:#}");
+    let found: Vec<&Value> = report["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|i| i["rule"] == "degenerate-polygon")
+        .collect();
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert_eq!(found[0]["severity"], "warning");
+    assert_eq!(found[0]["line"], 1);
+    assert!(
+        found[0]["message"].as_str().unwrap().contains("empty mask"),
+        "{}",
+        found[0]
+    );
+
+    // COCO segmentation polygon with collinear points.
+    let coco = TempDir::new("deg-poly-coco");
+    coco.png("images/val/a.png", 64, 64, 1);
+    coco.write(
+        "annotations/instances_val.json",
+        r#"{
+  "images": [{"id": 1, "file_name": "a.png", "width": 64, "height": 64}],
+  "categories": [{"id": 1, "name": "cat"}],
+  "annotations": [
+    {"id": 1, "image_id": 1, "category_id": 1, "bbox": [10, 10, 20, 20], "area": 400, "iscrowd": 0,
+     "segmentation": [[10, 10, 20, 20, 30, 30]]},
+    {"id": 2, "image_id": 1, "category_id": 1, "bbox": [10, 10, 20, 20], "area": 200, "iscrowd": 0,
+     "segmentation": [[10, 10, 30, 10, 30, 30]]}
+  ]
+}"#,
+    );
+    let (_, report) = json_lint(&[s(coco.path())]);
+    let found: Vec<&Value> = report["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|i| i["rule"] == "degenerate-polygon")
+        .collect();
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert_eq!(found[0]["annotation"], 0);
 }
 
 #[test]

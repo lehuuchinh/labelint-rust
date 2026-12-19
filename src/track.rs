@@ -315,6 +315,7 @@ mod tests {
                         crowd: false,
                         shape: Shape::Box,
                         geometry: None,
+                        degenerate_polygon: false,
                         line: Some(line),
                         source_id: None,
                         track: Some(track),
