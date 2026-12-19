@@ -6,6 +6,18 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `degenerate-polygon`, a warning: a polygon whose area is zero, or under a
+  thousandth of its box, which leaves segmentation an empty mask to train.
+  Read from YOLO, COCO, CVAT and Label Studio polygons. No false alarm on
+  carparts-seg (32,658 polygons) or package-seg (11,836). By
+  @sumitkhond111-del (#207).
+- `stats` counts how often each keypoint of a pose dataset is labelled, per
+  split, also under `keypoints` in `--output json`. On Ultralytics'
+  dog-pose, it shows that four of the 24 keypoints are labelled in none of
+  the 8,476 dogs. By @sumitkhond111-del (#204).
+
 ## [0.16.0] - 2026-12-19
 
 ### Added
