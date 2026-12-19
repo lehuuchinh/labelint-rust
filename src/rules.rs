@@ -428,7 +428,7 @@ impl Rule {
                 "The box has no area, so it labels nothing. Remove it, or draw it again if there is an object. `labelint fix` removes it."
             }
             Rule::BoxOutOfBounds => {
-                "Clip the box to the image. `labelint fix` does that, together with the polygon and keypoints, unless the annotation gives the image another size than the file has: then the image was probably resized after labelling, and `size-mismatch` must be fixed first."
+                "Clip the box to the image. `labelint fix` does that, together with the polygon and keypoints (a keypoint outside the image is marked as missing, or, with two values per keypoint, which cannot mark one, moved to the border), unless the annotation gives the image another size than the file has: then the image was probably resized after labelling, and `size-mismatch` must be fixed first."
             }
             Rule::MissingImage => {
                 "Restore the image, or remove the label file or annotation if the image was deleted on purpose."

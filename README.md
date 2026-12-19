@@ -250,7 +250,10 @@ The summary says what was changed.
   polygons or pose objects with the same box can still be different objects,
   so one is removed only when it is an exact copy.
 - `box-out-of-bounds`: the box is clipped to the image, together with its
-  polygon and keypoints. An object with nothing left inside is removed.
+  polygon and keypoints. A keypoint outside the image is marked as missing;
+  with two values per keypoint (`kpt_shape: [k, 2]`), which cannot mark one,
+  it is moved to the border instead of to `0 0`, which Ultralytics would train
+  as a point in the corner. An object with nothing left inside is removed.
 
 ```text
 $ labelint fix site-cam

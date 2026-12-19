@@ -38,6 +38,13 @@ All notable changes to this project are documented here. The format follows
     point, so `0 0` trains as a point in the top-left corner.
   - `kpt_names` in `data.yaml` are read, and messages name the keypoints.
 
+### Fixed
+
+- `fix` cleared a keypoint outside the image to `0 0` in a YOLO pose file
+  with two values per keypoint. Ultralytics trains `0 0` there as a point in
+  the top-left corner, so the keypoint now goes to the nearest point of the
+  border.
+
 ### Changed
 
 - When the format cannot be detected because the dataset sits one folder
