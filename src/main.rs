@@ -855,6 +855,7 @@ fn stats(args: StatsArgs, p: &Palette) -> Result<ExitCode> {
         writeln!(out, "{bold}Image sizes{bold:#}: {}", sizes.join(", "))?;
     }
     write_video_stats(&mut out, &s, p)?;
+    write_keypoint_stats(&mut out, &s, p)?;
     out.flush()?;
     Ok(ExitCode::SUCCESS)
 }
@@ -975,6 +976,55 @@ fn write_video_stats(out: &mut dyn Write, s: &labelint::stats::Stats, p: &Palett
             tl.median,
             group_digits(tl.max),
         )?;
+    }
+    Ok(())
+}
+
+fn write_keypoint_stats(
+    out: &mut dyn Write,
+    s: &labelint::stats::Stats,
+    p: &Palette,
+) -> Result<()> {
+    let Some(splits) = &s.keypoints else {
+        return Ok(());
+    };
+    let bold = p.bold;
+    for sp in splits {
+        let count = group_digits(sp.objects);
+        let word = if sp.objects == 1 { "object" } else { "objects" };
+        if sp.name.is_empty() {
+            writeln!(out, "\n{bold}Keypoints{bold:#} ({count} {word})")?;
+        } else {
+            writeln!(
+                out,
+                "\n{bold}Keypoints{bold:#} ({}, {count} {word})",
+                sp.name
+            )?;
+        }
+        let name_width = sp
+            .points
+            .iter()
+            .map(|pt| pt.name.chars().count())
+            .max()
+            .unwrap_or(1)
+            .clamp(1, 30);
+        let count_width = sp
+            .points
+            .iter()
+            .map(|pt| group_digits(pt.labelled).len())
+            .max()
+            .unwrap_or(1)
+            .max(5);
+        for pt in &sp.points {
+            let pct = (100.0 * pt.labelled as f64 / sp.objects.max(1) as f64).round() as usize;
+            writeln!(
+                out,
+                "  {:<name_width$}  {:>count_width$}  {:>3}%",
+                pt.name,
+                group_digits(pt.labelled),
+                pct,
+            )?;
+        }
     }
     Ok(())
 }
