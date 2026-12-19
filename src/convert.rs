@@ -13,7 +13,7 @@
 //! Pascal VOC holds upright boxes only, so polygons and oriented boxes are
 //! written as their bounding box and keypoints are left out.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io::{BufWriter, Write};
 use std::path::{Component, Path, PathBuf};
@@ -547,11 +547,34 @@ fn data_yaml(ds: &Dataset, map: &HashMap<i64, i64>, out: &Path, kind: YoloKind) 
     }
     if let YoloKind::Pose(k, dims) = kind {
         y.push_str(&format!("kpt_shape: [{k}, {dims}]\n"));
-        if ds.kpt_names.len() == k
-            && let Some(idx) = crate::pose::flip_idx_from_names(&ds.kpt_names)
-        {
-            let list: Vec<String> = idx.iter().map(usize::to_string).collect();
-            y.push_str(&format!("flip_idx: [{}]\n", list.join(", ")));
+        if ds.kpt_names.len() == k {
+            if let Some(idx) = crate::pose::flip_idx_from_names(&ds.kpt_names) {
+                let list: Vec<String> = idx.iter().map(usize::to_string).collect();
+                y.push_str(&format!("flip_idx: [{}]\n", list.join(", ")));
+            }
+            let mut kpt_classes: BTreeSet<i64> = ds
+                .items
+                .iter()
+                .flat_map(|i| &i.annotations)
+                .filter(|a| {
+                    a.geometry
+                        .as_deref()
+                        .is_some_and(|g| !g.keypoints.is_empty())
+                })
+                .filter_map(|a| map.get(&a.class_id).copied())
+                .collect();
+            if kpt_classes.is_empty() {
+                kpt_classes = map.values().copied().collect();
+            }
+            if !kpt_classes.is_empty() {
+                y.push_str("kpt_names:\n");
+                for id in kpt_classes {
+                    y.push_str(&format!("  {id}:\n"));
+                    for name in &ds.kpt_names {
+                        y.push_str(&format!("    - {}\n", yaml_string(name)));
+                    }
+                }
+            }
         }
     }
     y.push_str("names:\n");

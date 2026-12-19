@@ -956,6 +956,60 @@ fn convert_keeps_keypoints_both_ways() {
         fs::read_to_string(back.path().join("labels/train/a.txt")).unwrap(),
         "0 0.500000 0.500000 0.400000 0.400000 0.400000 0.400000 2 0.600000 0.600000 1\n"
     );
+
+    // Named keypoints survive COCO -> YOLO -> COCO.
+    let named_coco = TempDir::new("conv-pose-named-coco");
+    named_coco.png("images/a.png", 64, 48, 1);
+    named_coco.write(
+        "annotations/instances_train.json",
+        &COCO_PARTS
+            .replace(
+                "KEYPOINT_NAMES",
+                r#", "keypoints": ["nose", "left_eye", "right_eye"]"#,
+            )
+            .replace(
+                "KEYPOINTS",
+                r#", "keypoints": [20, 15, 2, 30, 15, 2, 40, 15, 2]"#,
+            ),
+    );
+    let named_yolo = TempDir::new("conv-pose-named-yolo");
+    let (code, stdout, stderr) = labelint(&[
+        "convert",
+        s(named_coco.path()),
+        "--to",
+        "yolo",
+        "--out",
+        s(named_yolo.path()),
+        "--force",
+        "--copy-images",
+    ]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    let named_yaml = fs::read_to_string(named_yolo.path().join("data.yaml")).unwrap();
+    assert!(
+        named_yaml.contains(
+            "kpt_names:\n  0:\n    - \"nose\"\n    - \"left_eye\"\n    - \"right_eye\"\n"
+        ),
+        "{named_yaml}"
+    );
+    let named_back = TempDir::new("conv-pose-named-back");
+    let (code, stdout, stderr) = labelint(&[
+        "convert",
+        s(named_yolo.path()),
+        "--to",
+        "coco",
+        "--out",
+        s(named_back.path()),
+        "--force",
+    ]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    let back_json: Value = serde_json::from_str(
+        &fs::read_to_string(named_back.path().join("annotations/instances_train.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        back_json["categories"][0]["keypoints"],
+        serde_json::json!(["nose", "left_eye", "right_eye"])
+    );
 }
 
 const COCO_PARTS: &str = r#"{
