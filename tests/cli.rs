@@ -1988,7 +1988,7 @@ fn stats_and_rules_commands() {
     let (code, stdout, _) = labelint(&["rules"]);
     assert_eq!(code, 0);
     let line_count = stdout.lines().count();
-    assert_eq!(line_count, 45);
+    assert_eq!(line_count, 46);
     assert!(stdout.contains("split-leakage") && stdout.contains("wrong-class"));
 
     let (code, stdout, _) = labelint(&["rules", "--output", "json"]);
@@ -2481,6 +2481,40 @@ fn coco_keypoint_at_origin() {
     assert_eq!(
         found[0]["message"],
         "annotation 5 on `a.png`: keypoint `left_eye` is at (0, 0) with visibility 1, so trainers and evaluation take it for labelled; a missing point has visibility 0"
+    );
+}
+
+#[test]
+fn keypoint_outside_box_is_reported() {
+    let dir = TempDir::new("pose-outside-box");
+    // Box is [0.3, 0.7] x [0.3, 0.7] (width 0.4, height 0.4).
+    // - nose (0.5, 0.5, 2): inside box
+    // - left_eye (0.95, 0.5, 2): 0.25/0.4 = 0.625 box widths outside -> flagged
+    // - right_eye (0.95, 0.5, 1): hidden (v=1) outside box -> not flagged
+    pose_yolo(
+        &dir,
+        3,
+        "flip_idx: [0, 2, 1]\n",
+        "0 0.5 0.5 0.4 0.4 0.5 0.5 2 0.95 0.5 2 0.95 0.5 1",
+    );
+    let (code, report) = json_lint(&[s(dir.path())]);
+    assert_eq!(code, 0, "{report:#}");
+    let found: Vec<&Value> = report["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|i| i["rule"] == "keypoint-outside-box")
+        .collect();
+    assert_eq!(found.len(), 2, "{found:#?}");
+    assert_eq!(found[0]["severity"], "warning");
+    assert_eq!(found[0]["line"], 1);
+    assert!(
+        found[0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("keypoint `left_eye` is far outside its box"),
+        "{}",
+        found[0]
     );
 }
 

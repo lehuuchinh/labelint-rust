@@ -192,6 +192,10 @@
           "description": "Keypoint at (0, 0) counts as labelled, so the model learns a point in the top-left corner.",
           "enum": ["error", "warning", "note", "off"]
         },
+        "keypoint-outside-box": {
+          "description": "Visible keypoint lies far outside its object's box.",
+          "enum": ["error", "warning", "note", "off"]
+        },
         "unused-class": {
           "description": "Class is defined but has no annotations.",
           "enum": ["error", "warning", "note", "off"]
@@ -334,6 +338,7 @@
         "extreme-aspect-ratio",
         "area-mismatch",
         "keypoint-at-origin",
+        "keypoint-outside-box",
         "unused-class",
         "duplicate-class-name",
         "hidden-class-folder",
