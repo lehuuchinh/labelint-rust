@@ -94,6 +94,8 @@ pub enum Rule {
     /// A keypoint at (0, 0) counts as labelled: a missing point written as a
     /// real one.
     KeypointAtOrigin,
+    /// A visible keypoint lies far outside its object's box.
+    KeypointOutsideBox,
     /// A class is defined but never used.
     UnusedClass,
     /// Two classes share the same name (ignoring case and outer spaces).
@@ -141,7 +143,7 @@ pub enum Rule {
 
 impl Rule {
     /// All rules, in documentation order.
-    pub const ALL: [Rule; 45] = [
+    pub const ALL: [Rule; 46] = [
         Rule::ParseError,
         Rule::MixedLabelRows,
         Rule::MixedLabelFiles,
@@ -167,6 +169,7 @@ impl Rule {
         Rule::ExtremeAspectRatio,
         Rule::AreaMismatch,
         Rule::KeypointAtOrigin,
+        Rule::KeypointOutsideBox,
         Rule::UnusedClass,
         Rule::DuplicateClassName,
         Rule::HiddenClassFolder,
@@ -217,6 +220,7 @@ impl Rule {
             Rule::ExtremeAspectRatio => "extreme-aspect-ratio",
             Rule::AreaMismatch => "area-mismatch",
             Rule::KeypointAtOrigin => "keypoint-at-origin",
+            Rule::KeypointOutsideBox => "keypoint-outside-box",
             Rule::UnusedClass => "unused-class",
             Rule::DuplicateClassName => "duplicate-class-name",
             Rule::HiddenClassFolder => "hidden-class-folder",
@@ -270,6 +274,7 @@ impl Rule {
             | Rule::ExtremeAspectRatio
             | Rule::AreaMismatch
             | Rule::KeypointAtOrigin
+            | Rule::KeypointOutsideBox
             | Rule::NoFlipIdx
             | Rule::UnusedClass
             | Rule::DuplicateClassName
@@ -342,6 +347,7 @@ impl Rule {
             Rule::KeypointAtOrigin => {
                 "Keypoint at (0, 0) counts as labelled, so the model learns a point in the top-left corner."
             }
+            Rule::KeypointOutsideBox => "Visible keypoint lies far outside its object's box.",
             Rule::UnusedClass => "Class is defined but has no annotations.",
             Rule::DuplicateClassName => {
                 "Two classes share the same name (ignoring case and outer spaces)."
@@ -474,6 +480,9 @@ impl Rule {
             }
             Rule::KeypointAtOrigin => {
                 "A point that was not labelled must be marked as missing. In YOLO, write three values per keypoint (`kpt_shape: [k, 3]`) and give a missing point `0 0 0`: with two values per keypoint, Ultralytics cannot tell that `0 0` is missing and trains on a point in the top-left corner. In COCO, a missing point is `0, 0, 0`; a point with visibility 1 or 2 is labelled, and evaluation compares predictions with it."
+            }
+            Rule::KeypointOutsideBox => {
+                "Check the image with `labelint show`: the keypoint may belong to another object, or the box was redrawn without moving its keypoints."
             }
             Rule::UnusedClass => {
                 "Remove the class from the list (YOLO ids after it then shift by one), or label objects of that class."
