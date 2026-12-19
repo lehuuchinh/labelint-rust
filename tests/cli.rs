@@ -2440,6 +2440,56 @@ fn keypoint_at_origin_with_two_values_per_point() {
 }
 
 #[test]
+fn keypoint_at_origin_fix_upgrades_to_three_values() {
+    let dir = TempDir::new("pose-origin-fix");
+    dir.write(
+        "data.yaml",
+        "# pose dataset\npath: .\ntrain: images/train\nval: images/val\nnames:\n  0: person\nkpt_shape: [3, 2] # two values\nflip_idx: [0, 2, 1]\nkpt_names:\n  0: [nose, left_eye, right_eye]\n",
+    );
+    dir.png("images/train/a.png", 64, 48, 1);
+    dir.write("labels/train/a.txt", "0 0.5 0.5 0.4 0.4 0.5 0.4 0 0 0 0\n");
+    dir.png("images/val/b.png", 64, 48, 1);
+    // val has no (0, 0) points, but must still get 3 values per keypoint.
+    dir.write(
+        "labels/val/b.txt",
+        "0 0.5 0.5 0.4 0.4 0.5 0.4 0.45 0.35 0.55 0.35\n",
+    );
+
+    // Dry run shows the label lines and data.yaml.
+    let (code, stdout, _) = labelint(&["fix", s(dir.path()), "--diff"]);
+    assert_eq!(code, 0, "{stdout}");
+    assert!(
+        stdout.contains("kpt_shape: [3, 3] # two values"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("0.5 0.4 2 0 0 0 0 0 0"), "{stdout}");
+    assert!(
+        stdout.contains("0.5 0.4 2 0.45 0.35 2 0.55 0.35 2"),
+        "{stdout}"
+    );
+
+    // Apply writes the files and keeps comments.
+    let (code, stdout, _) = labelint(&["fix", s(dir.path()), "--write"]);
+    assert_eq!(code, 0, "{stdout}");
+    let yaml = fs::read_to_string(dir.path().join("data.yaml")).unwrap();
+    assert!(yaml.contains("# pose dataset\n"), "{yaml}");
+    assert!(yaml.contains("kpt_shape: [3, 3] # two values\n"), "{yaml}");
+    assert_eq!(
+        fs::read_to_string(dir.path().join("labels/train/a.txt")).unwrap(),
+        "0 0.5 0.5 0.4 0.4 0.5 0.4 2 0 0 0 0 0 0\n"
+    );
+    assert_eq!(
+        fs::read_to_string(dir.path().join("labels/val/b.txt")).unwrap(),
+        "0 0.5 0.5 0.4 0.4 0.5 0.4 2 0.45 0.35 2 0.55 0.35 2\n"
+    );
+
+    // After fix --apply, lint reports nothing.
+    let (code, stdout, _) = labelint(&["lint", s(dir.path())]);
+    assert_eq!(code, 0, "{stdout}");
+    assert!(stdout.contains("No problems found"), "{stdout}");
+}
+
+#[test]
 fn keypoint_at_origin_marked_visible() {
     let dir = TempDir::new("pose-origin3");
     pose_yolo(

@@ -6,7 +6,7 @@ mod folder;
 mod labelstudio;
 mod mot;
 mod voc;
-mod yolo;
+pub(crate) mod yolo;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
