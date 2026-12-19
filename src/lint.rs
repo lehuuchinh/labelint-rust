@@ -82,6 +82,7 @@ pub fn lint(ds: &mut Dataset, opts: &LintOptions) -> Vec<Issue> {
     checking.finish();
     issues.extend(per_item);
     issues.extend(check_mixed_label_files(ds));
+    issues.extend(check_keypoints_never_labelled(ds));
     issues.extend(check_classes(ds));
     issues.extend(check_duplicate_class_names(ds));
     issues.extend(check_classes_in_splits(ds));
@@ -931,6 +932,72 @@ fn check_mixed_label_files(ds: &Dataset) -> Vec<Issue> {
         }
     }
     out
+}
+
+/// A keypoint that no object labels in any split: the model never learns it,
+/// and Ultralytics trains its visibility towards 0. One issue per dataset, as
+/// for `unused-class`. A keypoint labelled in some split only is not reported.
+/// With `kpt_shape: [k, 2]` there is no visibility and Ultralytics counts `0 0`
+/// as labelled, so the only candidates are `0 0` points, which
+/// `keypoint-at-origin` reports; this check then stays silent.
+fn check_keypoints_never_labelled(ds: &Dataset) -> Vec<Issue> {
+    if ds.format == Format::Yolo && ds.kpt_shape.is_some_and(|(_, d)| d == 2) {
+        return Vec::new();
+    }
+    let Some(splits) = crate::stats::compute_keypoints(ds, &ds.splits()) else {
+        return Vec::new();
+    };
+    let objects: usize = splits.iter().map(|s| s.objects).sum();
+    let Some(first) = splits.first() else {
+        return Vec::new();
+    };
+    let never: Vec<usize> = (0..first.points.len())
+        .filter(|&i| splits.iter().all(|s| s.points[i].labelled == 0))
+        .collect();
+    if never.is_empty() {
+        return Vec::new();
+    }
+    let named = ds.kpt_names.len() == first.points.len();
+    let name = |i: usize| match named {
+        true => format!("`{}`", ds.kpt_names[i]),
+        false => i.to_string(),
+    };
+    // A run of consecutive numbers reads as `20 to 23`; anything else as a list.
+    let contiguous = never.len() > 1 && never.windows(2).all(|w| w[1] == w[0] + 1);
+    let numbers = match (contiguous, never.as_slice()) {
+        (true, [first, .., last]) => format!("{first} to {last}"),
+        _ => never
+            .iter()
+            .map(|i| i.to_string())
+            .collect::<Vec<_>>()
+            .join(", "),
+    };
+    let list = match never.split_last() {
+        Some((last, middle)) if !middle.is_empty() => {
+            let head: Vec<String> = middle.iter().map(|&i| name(i)).collect();
+            format!("{} and {}", head.join(", "), name(*last))
+        }
+        _ => name(never[0]),
+    };
+    let message = match (never.len(), named) {
+        (1, true) => format!(
+            "keypoint {list} ({numbers}) is labelled in none of the {} objects, so a model never learns it",
+            crate::report::group_digits(objects)
+        ),
+        (1, false) => format!(
+            "keypoint {numbers} (counting from 0) is labelled in none of the {} objects, so a model never learns it",
+            crate::report::group_digits(objects)
+        ),
+        (_, true) => format!(
+            "keypoints {list} ({numbers}) are labelled in none of the {} objects, so a model never learns them",
+            crate::report::group_digits(objects)
+        ),
+        (_, false) => format!(
+            "keypoints {numbers} (counting from 0) are labelled in none of the {} objects, so a model never learns them",
+            crate::report::group_digits(objects)
+        ),
+    };
+    vec![Issue::new(Rule::KeypointNeverLabelled, message)]
 }
 
 fn check_classes(ds: &Dataset) -> Vec<Issue> {

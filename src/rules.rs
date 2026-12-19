@@ -102,6 +102,9 @@ pub enum Rule {
     /// A COCO `num_keypoints` of 0 for an object with labelled points (or the
     /// other way round), or no `num_keypoints` at all.
     WrongNumKeypoints,
+    /// A keypoint that no object labels (visibility above 0 in none), so the
+    /// model never learns it.
+    KeypointNeverLabelled,
     /// A class is defined but never used.
     UnusedClass,
     /// Two classes share the same name (ignoring case and outer spaces).
@@ -149,7 +152,7 @@ pub enum Rule {
 
 impl Rule {
     /// All rules, in documentation order.
-    pub const ALL: [Rule; 48] = [
+    pub const ALL: [Rule; 49] = [
         Rule::ParseError,
         Rule::MixedLabelRows,
         Rule::MixedLabelFiles,
@@ -178,6 +181,7 @@ impl Rule {
         Rule::AreaMismatch,
         Rule::KeypointAtOrigin,
         Rule::WrongNumKeypoints,
+        Rule::KeypointNeverLabelled,
         Rule::UnusedClass,
         Rule::DuplicateClassName,
         Rule::HiddenClassFolder,
@@ -231,6 +235,7 @@ impl Rule {
             Rule::AreaMismatch => "area-mismatch",
             Rule::KeypointAtOrigin => "keypoint-at-origin",
             Rule::WrongNumKeypoints => "wrong-num-keypoints",
+            Rule::KeypointNeverLabelled => "keypoint-never-labelled",
             Rule::UnusedClass => "unused-class",
             Rule::DuplicateClassName => "duplicate-class-name",
             Rule::HiddenClassFolder => "hidden-class-folder",
@@ -287,6 +292,7 @@ impl Rule {
             | Rule::AreaMismatch
             | Rule::KeypointAtOrigin
             | Rule::WrongNumKeypoints
+            | Rule::KeypointNeverLabelled
             | Rule::NoFlipIdx
             | Rule::UnusedClass
             | Rule::DuplicateClassName
@@ -365,6 +371,9 @@ impl Rule {
             }
             Rule::WrongNumKeypoints => {
                 "COCO `num_keypoints` is 0 for an object with labelled keypoints, or the other way round, or missing."
+            }
+            Rule::KeypointNeverLabelled => {
+                "Keypoint that no object labels (visibility above 0 in none), so the model never learns it."
             }
             Rule::UnusedClass => "Class is defined but has no annotations.",
             Rule::DuplicateClassName => {
@@ -507,6 +516,9 @@ impl Rule {
             }
             Rule::WrongNumKeypoints => {
                 "Set `num_keypoints` to the number of keypoints with visibility above 0. COCO evaluation (pycocotools) leaves out every object whose `num_keypoints` is 0, and MMPose's top-down training skips it, so an object with labelled points but `num_keypoints: 0` is neither trained nor evaluated. pycocotools needs the field on every object: without it, keypoint evaluation stops with a KeyError. An exporter that gets it wrong usually does so for every object."
+            }
+            Rule::KeypointNeverLabelled => {
+                "Label the points, or take them out of `kpt_shape`, `flip_idx`, `kpt_names` and every label line: a model trained on a point that no object labels learns that it is always hidden."
             }
             Rule::UnusedClass => {
                 "Remove the class from the list (YOLO ids after it then shift by one), or label objects of that class."

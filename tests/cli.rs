@@ -1939,10 +1939,16 @@ fn reads_cvat_skeletons_as_keypoints() {
         .collect();
     assert_eq!(
         issues,
-        [(
-            "degenerate-box",
-            "the labelled points of this skeleton span no area (0 x 0), so the box around them, which YOLO and COCO need, is empty"
-        )],
+        [
+            (
+                "degenerate-box",
+                "the labelled points of this skeleton span no area (0 x 0), so the box around them, which YOLO and COCO need, is empty"
+            ),
+            (
+                "keypoint-never-labelled",
+                "keypoint `right_eye` (2) is labelled in none of the 2 objects, so a model never learns it"
+            )
+        ],
         "{report:#}"
     );
 
@@ -2223,7 +2229,7 @@ fn stats_and_rules_commands() {
     let (code, stdout, _) = labelint(&["rules"]);
     assert_eq!(code, 0);
     let line_count = stdout.lines().count();
-    assert_eq!(line_count, 48);
+    assert_eq!(line_count, 49);
     assert!(stdout.contains("split-leakage") && stdout.contains("wrong-class"));
 
     let (code, stdout, _) = labelint(&["rules", "--output", "json"]);
@@ -2591,11 +2597,96 @@ fn good_pose_dataset_passes() {
         &dir,
         3,
         "flip_idx: [0, 2, 1]\n",
-        "0 0.5 0.5 0.4 0.4 0.5 0.4 2 0.45 0.35 2 0 0 0",
+        "0 0.5 0.5 0.4 0.4 0.5 0.4 2 0.45 0.35 2 0.55 0.35 2",
     );
     let (code, stdout, _) = labelint(&["lint", s(dir.path())]);
     assert_eq!(code, 0, "{stdout}");
     assert!(stdout.contains("No problems found"), "{stdout}");
+}
+
+#[test]
+fn keypoint_never_labelled_is_reported_once() {
+    // `right_eye` is `0 0 0` in the only object of each split.
+    let dir = TempDir::new("pose-never");
+    pose_yolo(
+        &dir,
+        3,
+        "flip_idx: [0, 2, 1]\n",
+        "0 0.5 0.5 0.4 0.4 0.5 0.4 2 0.45 0.35 2 0 0 0",
+    );
+    let (code, report) = json_lint(&[s(dir.path())]);
+    assert_eq!(code, 0, "{report:#}");
+    let issue = find(&report, "keypoint-never-labelled");
+    assert_eq!(issue["severity"], "warning");
+    assert_eq!(
+        issue["message"],
+        "keypoint `right_eye` (2) is labelled in none of the 2 objects, so a model never learns it"
+    );
+    assert_eq!(
+        rules_of(&report)
+            .iter()
+            .filter(|r| *r == "keypoint-never-labelled")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn keypoint_labelled_in_one_split_is_not_never_labelled() {
+    // `left_eye` is labelled in train only; `right_eye` in neither split.
+    let dir = TempDir::new("pose-one-split");
+    pose_yolo(
+        &dir,
+        3,
+        "flip_idx: [0, 2, 1]\n",
+        "0 0.5 0.5 0.4 0.4 0.5 0.4 2 0.45 0.35 2 0 0 0",
+    );
+    dir.write("labels/val/a.txt", "0 0.5 0.5 0.4 0.4 0.5 0.4 2 0 0 0 0 0 0\n");
+    let (_, report) = json_lint(&[s(dir.path())]);
+    let issue = find(&report, "keypoint-never-labelled");
+    assert_eq!(
+        issue["message"],
+        "keypoint `right_eye` (2) is labelled in none of the 2 objects, so a model never learns it"
+    );
+}
+
+#[test]
+fn keypoints_never_labelled_range_is_named() {
+    // `left_eye` and `right_eye` are `0 0 0` in both splits: a run reads `1 to 2`.
+    let dir = TempDir::new("pose-range");
+    pose_yolo(
+        &dir,
+        3,
+        "flip_idx: [0, 2, 1]\n",
+        "0 0.5 0.5 0.4 0.4 0.5 0.4 2 0 0 0 0 0 0",
+    );
+    let (_, report) = json_lint(&[s(dir.path())]);
+    let issue = find(&report, "keypoint-never-labelled");
+    assert_eq!(
+        issue["message"],
+        "keypoints `left_eye` and `right_eye` (1 to 2) are labelled in none of the 2 objects, so a model never learns them"
+    );
+}
+
+#[test]
+fn keypoints_never_labelled_without_names_counts_from_zero() {
+    let dir = TempDir::new("pose-unnamed");
+    pose_yolo(
+        &dir,
+        3,
+        "flip_idx: [0, 2, 1]\n",
+        "0 0.5 0.5 0.4 0.4 0.5 0.4 2 0 0 0 0 0 0",
+    );
+    dir.write(
+        "data.yaml",
+        "path: .\ntrain: images/train\nval: images/val\nnames:\n  0: person\nkpt_shape: [3, 3]\nflip_idx: [0, 2, 1]\n",
+    );
+    let (_, report) = json_lint(&[s(dir.path())]);
+    let issue = find(&report, "keypoint-never-labelled");
+    assert_eq!(
+        issue["message"],
+        "keypoints 1 to 2 (counting from 0) are labelled in none of the 2 objects, so a model never learns them"
+    );
 }
 
 #[test]

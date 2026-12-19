@@ -288,7 +288,8 @@ pub fn compute(ds: &Dataset) -> Stats {
     image_sizes.truncate(10);
 
     let videos = compute_videos(ds, &splits);
-    let keypoints = compute_keypoints(ds, &splits);
+    let split_names: Vec<String> = splits.iter().map(|s| s.name.clone()).collect();
+    let keypoints = compute_keypoints(ds, &split_names);
 
     Stats {
         format: ds.format,
@@ -392,7 +393,9 @@ fn compute_videos(ds: &Dataset, splits: &[SplitStats]) -> Option<VideoStats> {
     })
 }
 
-fn compute_keypoints(ds: &Dataset, splits: &[SplitStats]) -> Option<Vec<KeypointSplitStats>> {
+/// Counts, per split, the objects with keypoints and how often each keypoint
+/// is labelled (visibility above 0). `None` when no object has keypoints.
+pub fn compute_keypoints(ds: &Dataset, splits: &[String]) -> Option<Vec<KeypointSplitStats>> {
     let k = ds
         .items
         .iter()
@@ -417,7 +420,7 @@ fn compute_keypoints(ds: &Dataset, splits: &[SplitStats]) -> Option<Vec<Keypoint
     for sp in splits {
         let mut objects = 0usize;
         let mut counts = vec![0usize; k];
-        for item in ds.items.iter().filter(|i| i.split == sp.name) {
+        for item in ds.items.iter().filter(|i| i.split == *sp) {
             for ann in &item.annotations {
                 let Some(g) = ann.geometry.as_deref() else {
                     continue;
@@ -445,7 +448,7 @@ fn compute_keypoints(ds: &Dataset, splits: &[SplitStats]) -> Option<Vec<Keypoint
             })
             .collect();
         out.push(KeypointSplitStats {
-            name: sp.name.clone(),
+            name: sp.clone(),
             objects,
             points,
         });

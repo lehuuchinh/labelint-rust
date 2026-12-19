@@ -17,6 +17,7 @@ a word.
 | `wrong-flip-idx` (error) | `flip_idx` does not pair each keypoint with its mirror twin. Ultralytics refuses a wrong length and stops at an entry that is not a keypoint. When the pairs are wrong, it trains flipped images with the keypoints in the wrong places. With `kpt_names` that say left and right, the message gives the right list. |
 | `no-flip-idx` (warning) | A YOLO pose dataset without `flip_idx`. Ultralytics then turns off left-right flips, with a warning that is easy to miss. |
 | `keypoint-at-origin` (warning) | A keypoint at (0, 0) that counts as labelled. With `kpt_shape: [k, 2]`, `0 0` is how exporters write a missing point, but Ultralytics cannot tell, and trains it as a point in the top-left corner. |
+| `keypoint-never-labelled` (warning) | A keypoint that no object labels, in any split (visibility 0 everywhere). Ultralytics trains its visibility towards 0, so the model learns it is always hidden. One issue per dataset. |
 | `wrong-num-keypoints` (warning) | A COCO `num_keypoints` of 0 for an object with labelled points. pycocotools leaves it out of keypoint evaluation, and MMPose's top-down training skips it. Also a count above 0 with nothing labelled, or no `num_keypoints` at all, which stops pycocotools with a KeyError. |
 | `parse-error` | A YOLO line whose length does not fit `kpt_shape`, which Ultralytics rejects with the whole image. Also a COCO `keypoints` list whose length does not fit the keypoints its category names. |
 
