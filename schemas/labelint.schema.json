@@ -196,6 +196,10 @@
           "description": "Keypoint at (0, 0) counts as labelled, so the model learns a point in the top-left corner.",
           "enum": ["error", "warning", "note", "off"]
         },
+        "wrong-num-keypoints": {
+          "description": "COCO `num_keypoints` is 0 for an object with labelled keypoints, or the other way round, or missing.",
+          "enum": ["error", "warning", "note", "off"]
+        },
         "unused-class": {
           "description": "Class is defined but has no annotations.",
           "enum": ["error", "warning", "note", "off"]
@@ -339,6 +343,7 @@
         "extreme-aspect-ratio",
         "area-mismatch",
         "keypoint-at-origin",
+        "wrong-num-keypoints",
         "unused-class",
         "duplicate-class-name",
         "hidden-class-folder",

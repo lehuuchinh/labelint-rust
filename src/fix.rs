@@ -433,7 +433,20 @@ fn clip_yolo_line(line: &str, shape: Shape, kpt_dims: Option<usize>) -> Option<S
                         None => !(p[0] == 0.0 && p[1] == 0.0),
                     };
                     let inside = (0.0..=1.0).contains(&p[0]) && (0.0..=1.0).contains(&p[1]);
-                    if labelled && !inside {
+                    if !labelled || inside {
+                        continue;
+                    }
+                    if p.len() < 3 {
+                        // With two values per point, nothing marks a point
+                        // as missing: Ultralytics trains `0 0` as a point in
+                        // the top-left corner. The nearest point of the
+                        // border is the best guess.
+                        for (j, v) in p.iter().enumerate() {
+                            if !(0.0..=1.0).contains(v) {
+                                tokens[5 + k * d + j] = num(v.clamp(0.0, 1.0));
+                            }
+                        }
+                    } else {
                         for j in 0..p.len() {
                             tokens[5 + k * d + j] = String::from("0");
                         }
@@ -1618,7 +1631,9 @@ mod tests {
             Shape::Keypoints,
             Some(2),
         );
-        assert_eq!(two.as_deref(), Some("0 0.5 0.5 0.4 0.4 0 0 0.3 0.3"));
+        // Two values per point cannot mark a point as missing, and `0 0`
+        // would be trained as a point in the corner: it goes to the border.
+        assert_eq!(two.as_deref(), Some("0 0.5 0.5 0.4 0.4 1 0.5 0.3 0.3"));
     }
 
     #[test]

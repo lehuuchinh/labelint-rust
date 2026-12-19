@@ -45,6 +45,7 @@ struct CocoAnnotation {
     iscrowd: Option<Value>,
     segmentation: Option<Value>,
     keypoints: Option<Value>,
+    num_keypoints: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -347,6 +348,16 @@ fn load_file(
                 .unwrap_or_default();
         }
     }
+    // How many keypoints each category names, to check the length of
+    // `keypoints` against.
+    let named_points: HashMap<i64, (String, usize)> = coco
+        .categories
+        .iter()
+        .filter_map(|c| {
+            let names = c.keypoints.as_ref()?.as_array()?;
+            (!names.is_empty()).then(|| (c.id, (c.name.clone(), names.len())))
+        })
+        .collect();
     let mut instead = categories.add(&disp, coco.categories, &mut ds.issues);
     if opts.classes_file.is_some() {
         // The class list says what each id is, whatever the file calls it.
@@ -401,6 +412,7 @@ fn load_file(
     }
 
     let mut seen_ann_ids = HashSet::new();
+    let mut without_count = 0usize;
     for ann in coco.annotations {
         let ann_name = match &ann.id {
             Some(id) => format!("annotation {id}"),
@@ -443,6 +455,7 @@ fn load_file(
             );
             continue;
         };
+        let named = named_points.get(&class_id);
         let class_id = instead.get(&class_id).copied().unwrap_or(class_id);
         let Some(bbox) = parse_bbox(ann.bbox.as_ref()) else {
             ds.issues.push(
@@ -463,6 +476,30 @@ fn load_file(
             _ => false,
         };
         let shape = coco_shape(&ann, &bbox, crowd);
+        if let Some(what) = keypoint_count_problem(&ann, named) {
+            ds.issues.push(
+                Issue::new(
+                    Rule::ParseError,
+                    format!("{ann_name} on `{}`: {what}", ds.items[idx].rel_name),
+                )
+                .file(disp.clone())
+                .on(idx)
+                .annotation(ds.items[idx].annotations.len()),
+            );
+        }
+        match num_keypoints_problem(&ann) {
+            Some(Ok(what)) => ds.issues.push(
+                Issue::new(
+                    Rule::WrongNumKeypoints,
+                    format!("{ann_name} on `{}`: {what}", ds.items[idx].rel_name),
+                )
+                .file(disp.clone())
+                .on(idx)
+                .annotation(ds.items[idx].annotations.len()),
+            ),
+            Some(Err(())) => without_count += 1,
+            None => {}
+        }
         if let Some(what) = area_mismatch(&ann, &bbox, crowd) {
             ds.issues.push(
                 Issue::new(
@@ -509,7 +546,80 @@ fn load_file(
             track: None,
         });
     }
+    if without_count > 0 {
+        let (n, have) = match without_count {
+            1 => (String::from("1 annotation with keypoints"), "has"),
+            n => (format!("{n} annotations with keypoints"), "have"),
+        };
+        ds.issues.push(
+            Issue::new(
+                Rule::WrongNumKeypoints,
+                format!(
+                    "{n} {have} no `num_keypoints`; pycocotools' keypoint evaluation stops with a KeyError on the first one"
+                ),
+            )
+            .file(disp.clone()),
+        );
+    }
     Ok(())
+}
+
+/// Says what is wrong with the length of `keypoints`, when its category
+/// names its keypoints and a labelled point is there to compare. Each
+/// keypoint takes three values, x, y and visibility. pycocotools compares
+/// the points of a prediction and its object one by one, and fails when
+/// their numbers differ; an object without a labelled point is compared with
+/// its box instead, so its list is not used.
+fn keypoint_count_problem(ann: &CocoAnnotation, named: Option<&(String, usize)>) -> Option<String> {
+    let (name, k) = named?;
+    let values = ann.keypoints.as_ref()?.as_array()?;
+    if values.len() == 3 * k || values.is_empty() {
+        return None;
+    }
+    let labelled = values
+        .iter()
+        .skip(2)
+        .step_by(3)
+        .any(|v| v.as_f64().is_some_and(|v| v > 0.0));
+    if !labelled && values.len().is_multiple_of(3) {
+        return None;
+    }
+    Some(format!(
+        "`keypoints` has {} values, but category `{name}` names {k} keypoints, which take {} (x, y and visibility for each)",
+        values.len(),
+        3 * k
+    ))
+}
+
+/// Says what is wrong with `num_keypoints`, the number of labelled points
+/// (visibility above 0), when that matters: pycocotools leaves every object
+/// with `num_keypoints: 0` out of keypoint evaluation, and MMPose's top-down
+/// training skips it, so an object whose points are labelled is lost; one
+/// with nothing labelled is evaluated against its box. `Err` when the field
+/// is missing: pycocotools then stops with a KeyError.
+fn num_keypoints_problem(ann: &CocoAnnotation) -> Option<std::result::Result<String, ()>> {
+    let points = keypoint_triples(ann)?;
+    let Some(given) = ann.num_keypoints.as_ref() else {
+        return Some(Err(()));
+    };
+    let given = given.as_f64()?;
+    let labelled = points.iter().filter(|p| p[2] > 0.0).count();
+    let what = match (given == 0.0, labelled) {
+        (true, 0) | (false, 1..) => return None,
+        (true, n) => format!(
+            "`num_keypoints` is 0, but {n} {} labelled, so COCO evaluation leaves the object out, and so does MMPose's top-down training",
+            if n == 1 {
+                "keypoint is"
+            } else {
+                "keypoints are"
+            }
+        ),
+        (false, 0) => format!(
+            "`num_keypoints` is {}, but no keypoint is labelled, so COCO evaluation expects a prediction for the object and scores it against the box",
+            fmt_num(given)
+        ),
+    };
+    Some(Ok(what))
 }
 
 /// What a COCO annotation was drawn as: keypoints when any keypoint is

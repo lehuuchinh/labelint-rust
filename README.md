@@ -164,7 +164,7 @@ In GitLab CI, clear the image's entry point so the job script runs:
 ```yaml
 labelint:
   image:
-    name: ghcr.io/lehuuchinh/labelint:0.15.0
+    name: ghcr.io/lehuuchinh/labelint:0.16.0
     entrypoint: [""]
   script:
     - labelint lint datasets/pets --deep
@@ -250,7 +250,10 @@ The summary says what was changed.
   polygons or pose objects with the same box can still be different objects,
   so one is removed only when it is an exact copy.
 - `box-out-of-bounds`: the box is clipped to the image, together with its
-  polygon and keypoints. An object with nothing left inside is removed.
+  polygon and keypoints. A keypoint outside the image is marked as missing;
+  with two values per keypoint (`kpt_shape: [k, 2]`), which cannot mark one,
+  it is moved to the border instead of to `0 0`, which Ultralytics would train
+  as a point in the corner. An object with nothing left inside is removed.
 
 ```text
 $ labelint fix site-cam
@@ -443,7 +446,6 @@ The format is detected from the path. You can force it with `--format`.
 | `class-out-of-range` | error | Class id is negative or not defined in the class list. |
 | `not-normalized` | error | YOLO coordinate outside `[-0.01, 1.01]`; Ultralytics skips the whole image. |
 | `degenerate-box` | error | Box has zero or negative width or height. |
-| `degenerate-polygon` | warning | Polygon has (almost) zero area, leaving an empty mask. |
 | `missing-image` | error | Annotation refers to an image file that does not exist. |
 | `images-not-found` | error | A split or annotation file points to images that cannot be found. |
 | `corrupt-image` | error | Image file cannot be read or decoded. |
@@ -454,6 +456,7 @@ The format is detected from the path. You can force it with `--format`.
 | `split-leakage` | error | The same image (or, with `--deep`, a near-identical one) is in two splits. |
 | `empty-class-folder` | error | Class folder has no images; torchvision's ImageFolder refuses to load the split. |
 | `box-out-of-bounds` | warning | Box extends beyond the image border. |
+| `degenerate-polygon` | warning | Polygon has (almost) zero area, leaving an empty mask. |
 | `missing-label` | warning | Image has no label file (trainers treat it as background). |
 | `duplicate-box` | warning | Two boxes of the same class cover the same object (IoU ≥ 0.95). |
 | `conflicting-labels` | warning | Two boxes of different classes cover the same object, or copies of an image are in different classes (`--deep`). |
@@ -462,6 +465,7 @@ The format is detected from the path. You can force it with `--format`.
 | `area-mismatch` | warning | COCO `area` of a box differs from its width x height by more than half; COCO evaluation sorts objects into small, medium and large by `area`. |
 | `no-flip-idx` | warning | YOLO pose dataset without `flip_idx` in `data.yaml`: Ultralytics turns off left-right flips, with a warning that is easy to miss. When the keypoint names say left and right, the message gives the list. |
 | `keypoint-at-origin` | warning | Keypoint at (0, 0) that counts as labelled. With two values per keypoint (`kpt_shape: [k, 2]`), Ultralytics cannot tell a missing point, so `0 0` trains as a point in the top-left corner; elsewhere, a point at (0, 0) with a visibility above 0. |
+| `wrong-num-keypoints` | warning | COCO `num_keypoints` of 0 for an object with labelled keypoints (pycocotools leaves it out of keypoint evaluation, MMPose's top-down training skips it), above 0 for one with nothing labelled, or missing (pycocotools stops with a KeyError). |
 | `unused-class` | warning | Class is defined but has no annotations. |
 | `duplicate-class-name` | warning | Two classes share the same name (ignoring case and outer spaces). |
 | `hidden-class-folder` | warning | Hidden folder in a split is a class for torchvision's ImageFolder. |
@@ -540,7 +544,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - uses: lehuuchinh/labelint-rust@v0.15.0
+      - uses: lehuuchinh/labelint-rust@v0.16.0
         with:
           path: datasets/my-data/data.yaml
           args: --deep
@@ -550,7 +554,7 @@ jobs:
 | --- | --- | --- |
 | `path` | `.` | Dataset directory, `data.yaml` or COCO `.json`, relative to the repository root. |
 | `args` | | More flags for `labelint lint`, separated by spaces: `--deep -D --allow missing-label`. |
-| `version` | `latest` | The labelint release to run, such as `0.15.0`. Set it to keep the binary fixed when a new release comes out. |
+| `version` | `latest` | The labelint release to run, such as `0.16.0`. Set it to keep the binary fixed when a new release comes out. |
 | `summary` | `counts` | What to write to the job summary: `counts` is one line with the number of errors, warnings and notes; `full` is the whole Markdown report, with a table per rule. `full` runs labelint a second time, so with `--deep` it takes about twice as long. A report above 1 MiB, or a labelint before 0.11.0, gets the counts. |
 
 The action works on Linux (x86_64 and ARM64), macOS (Apple silicon) and
@@ -602,7 +606,7 @@ To lint the dataset before each commit that changes it, add a hook for
 # .pre-commit-config.yaml
 repos:
   - repo: https://github.com/lehuuchinh/labelint-rust
-    rev: v0.15.0
+    rev: v0.16.0
     hooks:
       - id: labelint
         args: [datasets/my-data/data.yaml]
@@ -795,7 +799,8 @@ any new rule.
   photo across splits (#117), two decimals for the class balance (#118) and
   the Colab notebooks for detection (#119) and classification (#165); then
   fixes to the Pascal VOC writer (#181); then the Python module (#163) and
-  the benchmark for class-folder datasets (#164).
+  the benchmark for class-folder datasets (#164); then keypoint names in the
+  `data.yaml` that `convert` writes (#203).
 - [@suirindo](https://github.com/suirindo): `stats` counts label files without
   images and versions its JSON (#57).
 - [@Aadithya-kl](https://github.com/Aadithya-kl): `--diff` prints the planned

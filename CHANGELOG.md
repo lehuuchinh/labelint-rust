@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-19
+
 ### Added
 
 - `stats` counts the videos and tracks of a tracking dataset, per split, and
@@ -36,7 +38,23 @@ All notable changes to this project are documented here. The format follows
   - `keypoint-at-origin`, a warning: a keypoint at (0, 0) that counts as
     labelled. With `kpt_shape: [k, 2]`, Ultralytics cannot tell a missing
     point, so `0 0` trains as a point in the top-left corner.
+  - `wrong-num-keypoints`, a warning: a COCO `num_keypoints` of 0 for an
+    object with labelled keypoints, which pycocotools leaves out of keypoint
+    evaluation and MMPose's top-down training skips; a count above 0 for an
+    object with nothing labelled; or no `num_keypoints` at all, on which
+    pycocotools stops with a KeyError.
+  - A COCO `keypoints` list whose length does not fit the keypoints its
+    category names is a `parse-error`.
   - `kpt_names` in `data.yaml` are read, and messages name the keypoints.
+    `convert --to yolo` writes them, so the names survive a round trip. By
+    @sumitkhond111-del (#203).
+
+### Fixed
+
+- `fix` cleared a keypoint outside the image to `0 0` in a YOLO pose file
+  with two values per keypoint. Ultralytics trains `0 0` there as a point in
+  the top-left corner, so the keypoint now goes to the nearest point of the
+  border.
 
 ### Changed
 
