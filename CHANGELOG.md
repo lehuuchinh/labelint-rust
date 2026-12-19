@@ -8,6 +8,13 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- CVAT skeletons are read as keypoints, in images and in video tracks, so
+  the pose checks and `stats` cover them and `convert` turns a CVAT pose
+  task into a YOLO pose dataset for Ultralytics (`kpt_shape`, `kpt_names`,
+  and `flip_idx` when the names say left and right) or COCO keypoints with
+  the skeleton's edges. A point marked `outside` is missing and an
+  `occluded` one hidden, as CVAT reads them back; the box is the one around
+  the labelled points. They were counted under `not-checked` before.
 - `degenerate-polygon`, a warning: a polygon whose area is zero, or under a
   thousandth of its box, which leaves segmentation an empty mask to train.
   Read from YOLO, COCO, CVAT and Label Studio polygons. No false alarm on

@@ -575,14 +575,21 @@ fn check_item(ctx: &Ctx<'_>, item: &Item) -> Vec<Issue> {
 
         let b = ann.bbox;
         if !(b.width() > 0.0 && b.height() > 0.0) {
-            out.push(issue(
-                Rule::DegenerateBox,
+            // A CVAT skeleton has no box: it gets the one around its points.
+            let msg = if ctx.ds.format == Format::Cvat && ann.shape == Shape::Keypoints {
+                format!(
+                    "the labelled points of this skeleton span no area ({} x {}), so the box around them, which YOLO and COCO need, is empty",
+                    fmt_num(b.width()),
+                    fmt_num(b.height())
+                )
+            } else {
                 format!(
                     "box has zero or negative size ({} x {})",
                     fmt_num(b.width()),
                     fmt_num(b.height())
-                ),
-            ));
+                )
+            };
+            out.push(issue(Rule::DegenerateBox, msg));
             continue;
         }
         if ann.shape == Shape::Polygon && ann.degenerate_polygon {

@@ -53,6 +53,8 @@ pub(crate) fn load(path: &Path, opts: &LoadOptions) -> Result<Dataset> {
     let mut ds = Dataset::new(Format::Cvat, parent_dir(&file));
     let mut lines = LineCounter::new(&text);
     let mut unchecked = Unchecked::default();
+    let skeletons = skeleton_points(root);
+    let mut skeletons_used: BTreeSet<String> = BTreeSet::new();
     // Class names per annotation, resolved to ids once all names are known.
     let mut names: Vec<Vec<String>> = Vec::new();
     let mut shape = |node: Node<'_, '_>,
@@ -70,7 +72,14 @@ pub(crate) fn load(path: &Path, opts: &LoadOptions) -> Result<Dataset> {
         let problem = if label.is_empty() {
             Some(String::from("has no label"))
         } else {
-            match read_shape(node, opts.geometry) {
+            let drawn = if tag == "skeleton" {
+                skeletons_used.insert(label.to_string());
+                let points = skeletons.get(label).map_or(&[][..], Vec::as_slice);
+                read_skeleton(node, points)
+            } else {
+                read_shape(node, opts.geometry)
+            };
+            match drawn {
                 None => return,
                 Some(Ok((shape, bbox, geometry, degenerate_polygon))) => {
                     names.push(label.to_string());
@@ -165,6 +174,7 @@ pub(crate) fn load(path: &Path, opts: &LoadOptions) -> Result<Dataset> {
         )));
     }
 
+    set_keypoint_names(&mut ds, root, &skeletons, &skeletons_used);
     find_images(&mut ds, &file, opts);
     set_classes(&mut ds, root, &names, &unchecked, opts)?;
     ds.issues.extend(unchecked.issue(&file));
@@ -176,7 +186,6 @@ fn unchecked_shape(tag: &str) -> Option<&'static str> {
     Some(match tag {
         "polyline" => "polylines",
         "points" => "points",
-        "skeleton" => "skeletons",
         "cuboid" => "cuboids",
         "tag" => "image tags",
         _ => return None,
@@ -254,6 +263,170 @@ fn read_shape(
         .ok_or("the numbers left, top, width and height"),
         _ => return None,
     })
+}
+
+/// Reads a `<skeleton>`: one `<points>` per keypoint, put in the order of
+/// `names`, the skeleton's sub-labels. As CVAT reads its files back, a point
+/// that is `outside` is missing (visibility 0, written as `0, 0, 0` like
+/// COCO), an `occluded` one is hidden (1), and any other is visible (2). A
+/// skeleton has no box of its own, so it gets the one around its labelled
+/// points. `None` when no point is labelled: in a video, that is a skeleton
+/// that has left the picture.
+fn read_skeleton(
+    node: Node<'_, '_>,
+    names: &[String],
+) -> Option<std::result::Result<Drawn, &'static str>> {
+    let mut points = vec![[0.0f64; 3]; names.len()];
+    for p in node.children().filter(|n| n.has_tag_name("points")) {
+        let Some(i) = p
+            .attribute("label")
+            .and_then(|l| names.iter().position(|n| n == l))
+        else {
+            continue;
+        };
+        let xy = (|| {
+            let (x, y) = p.attribute("points")?.split(';').next()?.split_once(',')?;
+            let (x, y): (f64, f64) = (x.trim().parse().ok()?, y.trim().parse().ok()?);
+            (x.is_finite() && y.is_finite()).then_some((x, y))
+        })();
+        let Some((x, y)) = xy else {
+            return Some(Err("`points=\"x,y\"` on each of its <points>"));
+        };
+        let flag = |name: &str| p.attribute(name) == Some("1");
+        points[i] = if flag("outside") {
+            [0.0; 3]
+        } else if flag("occluded") {
+            [x, y, 1.0]
+        } else {
+            [x, y, 2.0]
+        };
+    }
+    let mut labelled = points.iter().filter(|p| p[2] > 0.0);
+    let first = labelled.next()?;
+    let mut bbox = BBox {
+        x0: first[0],
+        y0: first[1],
+        x1: first[0],
+        y1: first[1],
+    };
+    for p in labelled {
+        bbox.x0 = bbox.x0.min(p[0]);
+        bbox.y0 = bbox.y0.min(p[1]);
+        bbox.x1 = bbox.x1.max(p[0]);
+        bbox.y1 = bbox.y1.max(p[1]);
+    }
+    let geometry = Geometry {
+        polygons: Vec::new(),
+        keypoints: points,
+    };
+    Some(Ok((Shape::Keypoints, bbox, Some(geometry), false)))
+}
+
+/// The keypoint names of each skeleton label: its sub-labels in `<meta>`
+/// (labels whose `<parent>` it is), in their order, then any other label
+/// that its `<points>` use, in the order they come.
+fn skeleton_points(root: Node<'_, '_>) -> BTreeMap<String, Vec<String>> {
+    let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut add = |skeleton: &str, point: &str| {
+        let list = out.entry(skeleton.to_string()).or_default();
+        if !list.iter().any(|n| n == point) {
+            list.push(point.to_string());
+        }
+    };
+    let labels = root
+        .children()
+        .find(|n| n.has_tag_name("meta"))
+        .into_iter()
+        .flat_map(|meta| meta.descendants())
+        .filter(|n| n.has_tag_name("label"));
+    for label in labels {
+        if let (Some(name), Some(parent)) = (child_text(label, "name"), child_text(label, "parent"))
+        {
+            add(parent, name);
+        }
+    }
+    for skeleton in root.descendants().filter(|n| n.has_tag_name("skeleton")) {
+        // In a video, the label is on the <track>.
+        let Some(label) = skeleton
+            .attribute("label")
+            .or_else(|| skeleton.parent().and_then(|t| t.attribute("label")))
+        else {
+            continue;
+        };
+        for p in skeleton.children().filter(|n| n.has_tag_name("points")) {
+            if let Some(point) = p.attribute("label") {
+                add(label, point);
+            }
+        }
+    }
+    out
+}
+
+/// Names the keypoints, and keeps the skeleton's edges for COCO, when every
+/// skeleton in the file has the same keypoints; YOLO pose has one list for
+/// all classes.
+fn set_keypoint_names(
+    ds: &mut Dataset,
+    root: Node<'_, '_>,
+    skeletons: &BTreeMap<String, Vec<String>>,
+    used: &BTreeSet<String>,
+) {
+    let lists: BTreeSet<&Vec<String>> = used.iter().filter_map(|l| skeletons.get(l)).collect();
+    let (Some(&names), 1, Some(label)) = (lists.first(), lists.len(), used.first()) else {
+        return;
+    };
+    ds.kpt_names = names.clone();
+    let svg = root
+        .children()
+        .find(|n| n.has_tag_name("meta"))
+        .into_iter()
+        .flat_map(|meta| meta.descendants())
+        .filter(|n| n.has_tag_name("label") && child_text(*n, "name") == Some(label.as_str()))
+        .find_map(|n| child_text(n, "svg"));
+    if let Some(svg) = svg {
+        ds.kpt_skeleton = skeleton_edges(svg, names);
+    }
+}
+
+/// The edges of a skeleton's drawing, as 1-based keypoint numbers like COCO's
+/// `skeleton`. CVAT draws each keypoint as a `<circle>` with `data-node-id`
+/// and `data-label-name`, and each edge as a `<line>` with `data-node-from`
+/// and `data-node-to`. Empty when a node cannot be matched to a keypoint.
+fn skeleton_edges(svg: &str, names: &[String]) -> Vec<[i64; 2]> {
+    let tags = |name: &'static str| {
+        svg.split('<')
+            .filter(move |t| t.starts_with(name))
+            .map(|t| t.split('>').next().unwrap_or(t))
+    };
+    let attr = |tag: &str, name: &str| -> Option<String> {
+        let start = tag.find(&format!(" {name}=\""))? + name.len() + 3;
+        let end = tag[start..].find('"')? + start;
+        Some(tag[start..end].to_string())
+    };
+    let mut number: HashMap<String, i64> = HashMap::new();
+    for circle in tags("circle") {
+        let (Some(node), Some(label)) = (
+            attr(circle, "data-node-id"),
+            attr(circle, "data-label-name"),
+        ) else {
+            continue;
+        };
+        if let Some(i) = names.iter().position(|n| *n == label) {
+            number.insert(node, i as i64 + 1);
+        }
+    }
+    let mut edges = Vec::new();
+    for line in tags("line") {
+        let ends = (attr(line, "data-node-from"), attr(line, "data-node-to"));
+        let (Some(a), Some(b)) = ends else {
+            continue;
+        };
+        match (number.get(&a), number.get(&b)) {
+            (Some(&a), Some(&b)) => edges.push([a, b]),
+            _ => return Vec::new(),
+        }
+    }
+    edges
 }
 
 fn new_item(file: &Path, subset: Option<&str>, name: &str) -> Item {

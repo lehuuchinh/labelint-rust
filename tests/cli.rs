@@ -1815,9 +1815,10 @@ fn checks_and_converts_a_cvat_file() {
     let all = messages(&report).join("\n");
     assert!(all.contains("parse-error: <box> has no label"), "{all}");
     assert!(all.contains("not checked: polylines (1)"), "{all}");
-    // `lane` is used by a line, and the skeleton's labels are not for boxes.
+    // `lane` is used by a line, and the skeleton `body` is a class; its
+    // keypoint `1` is not.
     assert!(
-        all.contains("1 of 3 classes have no annotations: bus"),
+        all.contains("2 of 4 classes have no annotations: bus (2), body (3)"),
         "{all}"
     );
 
@@ -1846,6 +1847,149 @@ fn checks_and_converts_a_cvat_file() {
         rows[1].starts_with("0 0.200000 0.058579 0.341421 0.200000 "),
         "{}",
         rows[1]
+    );
+}
+
+#[test]
+fn reads_cvat_skeletons_as_keypoints() {
+    let dir = TempDir::new("cvat-skeleton");
+    dir.png("images/a.png", 100, 80, 1);
+    dir.png("images/b.png", 100, 80, 2);
+    // CVAT writes a skeleton's drawing as escaped markup in <svg>.
+    let svg = r#"&lt;line data-type="edge" data-node-from="1" data-node-to="2"&gt;&lt;/line&gt;&lt;line data-type="edge" data-node-from="1" data-node-to="3"&gt;&lt;/line&gt;&lt;circle r="1.5" data-type="element node" data-element-id="1" data-node-id="1" data-label-name="nose"&gt;&lt;/circle&gt;&lt;circle data-node-id="2" data-label-name="left_eye"&gt;&lt;/circle&gt;&lt;circle data-node-id="3" data-label-name="right_eye"&gt;&lt;/circle&gt;"#;
+    let xml = format!(
+        r#"<?xml version="1.0" encoding="utf-8"?>
+<annotations>
+  <version>1.1</version>
+  <meta><task><labels>
+    <label><name>person</name><type>skeleton</type><attributes/><svg>{svg}</svg></label>
+    <label><name>nose</name><type>points</type><attributes/><parent>person</parent></label>
+    <label><name>left_eye</name><type>points</type><attributes/><parent>person</parent></label>
+    <label><name>right_eye</name><type>points</type><attributes/><parent>person</parent></label>
+  </labels></task></meta>
+  <image id="0" name="a.png" width="100" height="80">
+    <skeleton label="person" source="manual" z_order="0">
+      <points label="right_eye" source="manual" outside="1" occluded="0" points="60.00,20.00"/>
+      <points label="nose" source="manual" outside="0" occluded="0" points="50.00,30.00"/>
+      <points label="left_eye" source="manual" outside="0" occluded="1" points="40.00,20.00"/>
+    </skeleton>
+  </image>
+  <image id="1" name="b.png" width="100" height="80">
+    <skeleton label="person" source="manual" z_order="0">
+      <points label="nose" source="manual" outside="0" occluded="0" points="10.00,10.00"/>
+      <points label="left_eye" source="manual" outside="1" occluded="0" points="5.00,5.00"/>
+      <points label="right_eye" source="manual" outside="1" occluded="0" points="15.00,5.00"/>
+    </skeleton>
+    <skeleton label="person" source="manual" z_order="0">
+      <points label="nose" source="manual" outside="1" occluded="0" points="70.00,70.00"/>
+      <points label="left_eye" source="manual" outside="1" occluded="0" points="65.00,65.00"/>
+      <points label="right_eye" source="manual" outside="1" occluded="0" points="75.00,65.00"/>
+    </skeleton>
+  </image>
+</annotations>
+"#
+    );
+    dir.write("annotations.xml", &xml);
+    let (_, report) = json_lint(&[s(dir.path())]);
+    assert_eq!(report["summary"]["annotations"], 2, "{report:#}");
+    // The skeleton with every point outside is left out; the one with a
+    // single point has no box.
+    let issues: Vec<(&str, &str)> = report["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| (i["rule"].as_str().unwrap(), i["message"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        issues,
+        [(
+            "degenerate-box",
+            "the labelled points of this skeleton span no area (0 x 0), so the box around them, which YOLO and COCO need, is empty"
+        )],
+        "{report:#}"
+    );
+
+    let (code, stdout, _) = labelint(&["stats", s(dir.path()), "--output", "json"]);
+    assert_eq!(code, 0, "{stdout}");
+    let v: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(
+        v["keypoints"][0]["points"],
+        serde_json::json!([
+            {"name": "nose", "labelled": 2},
+            {"name": "left_eye", "labelled": 1},
+            {"name": "right_eye", "labelled": 0},
+        ])
+    );
+
+    // To YOLO pose for Ultralytics: three values per keypoint, the names,
+    // and the flip_idx they give.
+    let yolo = dir.path().join("yolo");
+    let (code, _, stderr) =
+        labelint(&["convert", s(dir.path()), "--to", "yolo", "--out", s(&yolo)]);
+    assert_eq!(code, 0, "{stderr}");
+    let yaml = fs::read_to_string(yolo.join("data.yaml")).unwrap();
+    assert!(
+        yaml.contains("kpt_shape: [3, 3]\nflip_idx: [0, 2, 1]\n"),
+        "{yaml}"
+    );
+    assert!(yaml.contains("    - \"left_eye\"\n"), "{yaml}");
+    // Without subsets, the split is `all`.
+    let line = fs::read_to_string(yolo.join("labels/all/a.txt")).unwrap();
+    assert_eq!(
+        line.trim(),
+        "0 0.450000 0.312500 0.100000 0.125000 0.500000 0.375000 2 0.400000 0.250000 1 0.000000 0.000000 0"
+    );
+
+    // To COCO keypoints, with the skeleton's edges.
+    let coco = dir.path().join("coco");
+    let (code, _, stderr) =
+        labelint(&["convert", s(dir.path()), "--to", "coco", "--out", s(&coco)]);
+    assert_eq!(code, 0, "{stderr}");
+    let file = coco.join("annotations/instances_all.json");
+    let v: Value = serde_json::from_str(&fs::read_to_string(file).unwrap()).unwrap();
+    assert_eq!(
+        v["categories"][0]["keypoints"],
+        serde_json::json!(["nose", "left_eye", "right_eye"])
+    );
+    assert_eq!(
+        v["categories"][0]["skeleton"],
+        serde_json::json!([[1, 2], [1, 3]])
+    );
+    assert_eq!(
+        v["annotations"][0]["keypoints"],
+        serde_json::json!([50.0, 30.0, 2.0, 40.0, 20.0, 1.0, 0.0, 0.0, 0.0])
+    );
+    assert_eq!(v["annotations"][0]["num_keypoints"], 2);
+}
+
+#[test]
+fn reads_cvat_skeleton_tracks() {
+    let dir = TempDir::new("cvat-skeleton-video");
+    // In a video, the label is on the <track>, and a skeleton whose points
+    // are all outside has left the picture.
+    let frame = |f: u32, outside: u32| {
+        format!(
+            r#"<skeleton frame="{f}" keyframe="1" z_order="0"><points label="head" keyframe="1" outside="{outside}" occluded="0" points="10.00,10.00"/><points label="tail" keyframe="1" outside="{outside}" occluded="0" points="30.00,20.00"/></skeleton>"#
+        )
+    };
+    let xml = format!(
+        r#"<annotations><meta><task><id>5</id><original_size><width>64</width><height>48</height></original_size></task></meta><track id="0" label="fish" source="manual">{}{}</track></annotations>"#,
+        frame(0, 0),
+        frame(1, 1)
+    );
+    dir.write("annotations.xml", &xml);
+    let (code, stdout, _) = labelint(&[
+        "stats",
+        s(&dir.path().join("annotations.xml")),
+        "--output",
+        "json",
+    ]);
+    assert_eq!(code, 0, "{stdout}");
+    let v: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(v["annotations"], 1, "{v:#}");
+    assert_eq!(
+        v["keypoints"][0]["points"],
+        serde_json::json!([{"name": "head", "labelled": 1}, {"name": "tail", "labelled": 1}])
     );
 }
 
