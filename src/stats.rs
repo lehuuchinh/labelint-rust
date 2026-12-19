@@ -395,7 +395,10 @@ fn compute_videos(ds: &Dataset, splits: &[SplitStats]) -> Option<VideoStats> {
 
 /// Counts, per split, the objects with keypoints and how often each keypoint
 /// is labelled (visibility above 0). `None` when no object has keypoints.
-pub fn compute_keypoints(ds: &Dataset, splits: &[String]) -> Option<Vec<KeypointSplitStats>> {
+pub(crate) fn compute_keypoints(
+    ds: &Dataset,
+    splits: &[String],
+) -> Option<Vec<KeypointSplitStats>> {
     let k = ds
         .items
         .iter()

@@ -32,6 +32,11 @@ All notable changes to this project are documented here. The format follows
   split, also under `keypoints` in `--output json`. On Ultralytics'
   dog-pose, it shows that four of the 24 keypoints are labelled in none of
   the 8,476 dogs. By @sumitkhond111-del (#204).
+- `keypoint-never-labelled`, a warning: a keypoint of a pose dataset that no
+  object labels in any split, so a model never learns it. It names the
+  keypoints, or counts them from 0 when `kpt_names` is absent. Datasets with
+  `kpt_shape: [k, 2]` are not checked, since Ultralytics counts `0 0` as
+  labelled there. By @jay23606 (#222).
 
 ### Fixed
 

@@ -2641,7 +2641,10 @@ fn keypoint_labelled_in_one_split_is_not_never_labelled() {
         "flip_idx: [0, 2, 1]\n",
         "0 0.5 0.5 0.4 0.4 0.5 0.4 2 0.45 0.35 2 0 0 0",
     );
-    dir.write("labels/val/a.txt", "0 0.5 0.5 0.4 0.4 0.5 0.4 2 0 0 0 0 0 0\n");
+    dir.write(
+        "labels/val/a.txt",
+        "0 0.5 0.5 0.4 0.4 0.5 0.4 2 0 0 0 0 0 0\n",
+    );
     let (_, report) = json_lint(&[s(dir.path())]);
     let issue = find(&report, "keypoint-never-labelled");
     assert_eq!(
