@@ -210,6 +210,10 @@
           "description": "COCO `num_keypoints` is 0 for an object with labelled keypoints, or the other way round, or missing.",
           "enum": ["error", "warning", "note", "off"]
         },
+        "keypoint-never-labelled": {
+          "description": "Keypoint that no object labels (visibility above 0 in none), so the model never learns it.",
+          "enum": ["error", "warning", "note", "off"]
+        },
         "unused-class": {
           "description": "Class is defined but has no annotations.",
           "enum": ["error", "warning", "note", "off"]
@@ -355,6 +359,7 @@
         "area-mismatch",
         "keypoint-at-origin",
         "wrong-num-keypoints",
+        "keypoint-never-labelled",
         "unused-class",
         "duplicate-class-name",
         "hidden-class-folder",
