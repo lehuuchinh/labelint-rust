@@ -852,6 +852,8 @@ any new rule.
   and how long the tracks are (#189).
 - [@Moaz-Khur](https://github.com/Moaz-Khur): `class-folders-differ` says which
   class ids an extra class folder shifts (#194).
+- [@shiwng](https://github.com/shiwng): `convert --to coco` writes keypoint
+  visibility as integers, as COCO does (#218).
 
 ## License
 

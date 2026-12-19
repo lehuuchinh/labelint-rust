@@ -25,6 +25,12 @@ All notable changes to this project are documented here. The format follows
   dog-pose, it shows that four of the 24 keypoints are labelled in none of
   the 8,476 dogs. By @sumitkhond111-del (#204).
 
+### Fixed
+
+- `convert --to coco` wrote keypoint visibility as `2.0`; it now writes the
+  integers `0`, `1` and `2` of COCO's own files. Coordinates keep their two
+  decimals. By @shiwng (#218).
+
 ## [0.16.0] - 2026-12-19
 
 ### Added
@@ -70,8 +76,6 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
-- COCO conversion writes keypoint visibility flags as integers without rounding
-  the coordinates to integers.
 - `fix` cleared a keypoint outside the image to `0 0` in a YOLO pose file
   with two values per keypoint. Ultralytics trains `0 0` there as a point in
   the top-left corner, so the keypoint now goes to the nearest point of the
