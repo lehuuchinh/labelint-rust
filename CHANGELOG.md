@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `track-gap`, a warning: a track that vanishes for 1 to 3 existing frames and
+  comes back, which is usually a missed box (CVAT `outside="1"` frames are
+  respected).
+
 ## [0.17.0] - 2026-12-20
 
 ### Added

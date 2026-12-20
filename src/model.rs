@@ -4,7 +4,7 @@
 //! Detection datasets have objects ([`Item::annotations`]); classification
 //! datasets have classes for the whole image ([`Item::labels`]).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
@@ -322,6 +322,9 @@ pub struct Dataset {
     pub kpt_skeleton: Vec<[i64; 2]>,
     /// All images.
     pub items: Vec<Item>,
+    /// Frames where CVAT marked a track `outside="1"` (`(sequence, track_id, frame)`),
+    /// so a gap there is intentional.
+    pub track_outside: HashSet<(String, i64, u64)>,
     /// Problems found while loading.
     pub issues: Vec<Issue>,
 }
@@ -338,6 +341,7 @@ impl Dataset {
             kpt_names: Vec::new(),
             kpt_skeleton: Vec::new(),
             items: Vec::new(),
+            track_outside: HashSet::new(),
             issues: Vec::new(),
         }
     }
