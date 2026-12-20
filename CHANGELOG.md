@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-20
+
 ### Added
 
 - `--output sarif` writes SARIF 2.1.0 for GitHub code scanning. Uploaded with
