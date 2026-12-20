@@ -810,8 +810,9 @@ any new rule.
   the Colab notebooks for detection (#119) and classification (#165); then
   fixes to the Pascal VOC writer (#181); then the Python module (#163) and
   the benchmark for class-folder datasets (#164); then keypoint names in the
-  `data.yaml` that `convert` writes (#203), keypoint counts in `stats` (#204)
-  and `degenerate-polygon` (#207).
+  `data.yaml` that `convert` writes (#203), keypoint counts in `stats` (#204),
+  `degenerate-polygon` (#207) and the count of vanishing boxes in `stats`
+  (#226).
 - [@suirindo](https://github.com/suirindo): `stats` counts label files without
   images and versions its JSON (#57).
 - [@Aadithya-kl](https://github.com/Aadithya-kl): `--diff` prints the planned
