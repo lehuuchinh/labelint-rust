@@ -623,6 +623,8 @@ struct CocoAnnotationOut {
     keypoints: Option<Vec<Value>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     num_keypoints: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    track_id: Option<i64>,
 }
 
 #[derive(Serialize)]
@@ -766,6 +768,7 @@ fn to_coco(ds: &Dataset, opts: &ConvertOptions) -> Result<ConvertReport> {
                     segmentation,
                     keypoints,
                     num_keypoints,
+                    track_id: ann.track,
                 });
                 report.annotations += 1;
             }

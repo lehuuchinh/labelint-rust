@@ -4747,3 +4747,39 @@ fn embed_says_what_it_needs() {
         "{err}"
     );
 }
+
+#[test]
+fn convert_to_coco_keeps_track_ids() {
+    let dir = TempDir::new("mot_to_coco");
+    for f in 1..=2u32 {
+        dir.png(&format!("mot/v1/img1/{f:06}.jpg"), 100, 100, f);
+    }
+    dir.write(
+        "mot/v1/seqinfo.ini",
+        "[Sequence]\nname=v1\nimDir=img1\nframeRate=30\nseqLength=2\nimWidth=100\nimHeight=100\nimExt=.jpg\n",
+    );
+    dir.write("mot/v1/gt/labels.txt", "pedestrian\n");
+    dir.write(
+        "mot/v1/gt/gt.txt",
+        "1,42,10,10,20,40,1,1,1\n2,42,12,10,20,40,1,1,1\n",
+    );
+
+    let out = TempDir::new("coco_out");
+    let (code, _, stderr) = labelint(&[
+        "convert",
+        s(&dir.path().join("mot")),
+        "--to",
+        "coco",
+        "--out",
+        s(out.path()),
+    ]);
+    assert_eq!(code, 0, "{stderr}");
+
+    let coco_json =
+        std::fs::read_to_string(out.path().join("annotations/instances_all.json")).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&coco_json).unwrap();
+    let anns = v["annotations"].as_array().unwrap();
+    assert_eq!(anns.len(), 2);
+    assert_eq!(anns[0]["track_id"], 42);
+    assert_eq!(anns[1]["track_id"], 42);
+}
