@@ -256,6 +256,10 @@ struct StatsArgs {
     /// Report style
     #[arg(long, short, value_enum, default_value = "text")]
     output: StatsOutput,
+    /// Size Ultralytics trains at: count YOLO boxes that shrink to 2 px or
+    /// less at it; 0 turns this off
+    #[arg(long, value_name = "PX", default_value_t = 640)]
+    imgsz: u32,
     /// Write the report to FILE instead of standard output
     #[arg(long, value_name = "FILE")]
     output_file: Option<PathBuf>,
@@ -741,7 +745,7 @@ fn shown(path: &Path) -> String {
 fn stats(args: StatsArgs, p: &Palette) -> Result<ExitCode> {
     let mut ds = args.dataset.load()?;
     labelint::lint::probe_sizes(&mut ds, std::io::stderr().is_terminal());
-    let s = labelint::stats::compute(&ds);
+    let s = labelint::stats::compute(&ds, args.imgsz);
     let mut out = open_output(args.output_file.as_deref())?;
     if args.output == StatsOutput::Json {
         #[derive(serde::Serialize)]
@@ -854,6 +858,15 @@ fn stats(args: StatsArgs, p: &Palette) -> Result<ExitCode> {
         write!(out, ", unknown {}", group_digits(z.unknown))?;
     }
     writeln!(out)?;
+    if z.vanishing > 0 {
+        let noun = if z.vanishing == 1 { "box" } else { "boxes" };
+        writeln!(
+            out,
+            "At imgsz {}: {} {noun} of 2 px or less, which Ultralytics drops (vanishing-box)",
+            args.imgsz,
+            group_digits(z.vanishing),
+        )?;
+    }
     if !s.image_sizes.is_empty() {
         let sizes: Vec<String> = s
             .image_sizes

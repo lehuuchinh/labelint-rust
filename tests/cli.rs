@@ -1145,6 +1145,30 @@ fn vanishing_boxes_follow_imgsz() {
     dir.write("labelint.toml", "[lint]\nimgsz = 1280\n");
     let (_, report) = json_lint(&[s(dir.path())]);
     assert!(rules_of(&report).is_empty(), "{report:#}");
+
+    let (code, stdout, _) = labelint(&["stats", s(dir.path())]);
+    assert_eq!(code, 0);
+    assert!(
+        stdout.contains(
+            "At imgsz 640: 1 box of 2 px or less, which Ultralytics drops (vanishing-box)"
+        ),
+        "{stdout}"
+    );
+    let (code, stdout, _) = labelint(&["stats", s(dir.path()), "--output", "json"]);
+    assert_eq!(code, 0);
+    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(report["box_sizes"]["vanishing"], 1);
+
+    for imgsz in ["1280", "0"] {
+        let (code, stdout, _) = labelint(&["stats", s(dir.path()), "--imgsz", imgsz]);
+        assert_eq!(code, 0);
+        assert!(!stdout.contains("vanishing-box"), "{imgsz}: {stdout}");
+        let (code, stdout, _) =
+            labelint(&["stats", s(dir.path()), "--imgsz", imgsz, "--output", "json"]);
+        assert_eq!(code, 0);
+        let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+        assert_eq!(report["box_sizes"]["vanishing"], 0);
+    }
 }
 
 #[test]
