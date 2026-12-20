@@ -9,7 +9,8 @@ All notable changes to this project are documented here. The format follows
 ### Added
 
 - `labelint fix` sets a COCO `num_keypoints` that is wrong for its object
-  (`wrong-num-keypoints`) to the number of labelled keypoints. By @jay23606 (#224).
+  (`wrong-num-keypoints`) to the number of labelled keypoints. By @jay23606
+  (#224).
 - `vanishing-box`, a warning: a YOLO box that shrinks to 2 px or less when
   Ultralytics resizes the image to the size it trains at (`--imgsz`, 640 by
   default, 0 to turn it off). Its augmentation then scales the image by 0.5
