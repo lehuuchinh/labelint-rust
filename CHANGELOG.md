@@ -8,6 +8,12 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- `--output sarif` writes SARIF 2.1.0 for GitHub code scanning. Uploaded with
+  `github/codeql-action/upload-sarif`, every finding becomes an alert in the
+  repository's Security tab at its label file and line, with the image as a
+  related location, and alerts that a later run no longer finds are closed.
+  Paths are relative to the current directory (`%SRCROOT%`); a report keeps at
+  most 25,000 results, the most GitHub takes in one run (#82).
 - `stats` counts YOLO boxes that shrink to 2 px or less at `--imgsz` (640 by
   default, 0 to turn it off), under `box_sizes.vanishing` in `--output json`
   and as an `At imgsz ...` line after `Box sizes`. By @sumitkhond111-del

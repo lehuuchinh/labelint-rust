@@ -42,6 +42,7 @@ pub mod predict;
 mod progress;
 pub mod report;
 pub mod rules;
+pub mod sarif;
 pub mod split;
 pub mod stats;
 pub mod suspect;
