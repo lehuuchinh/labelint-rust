@@ -3546,9 +3546,38 @@ fn fix_sets_num_keypoints_to_the_labelled_count() {
     let (code, stdout, stderr) = labelint(&["fix", s(dir.path()), "--write"]);
     assert_eq!(code, 0, "{stdout}{stderr}");
     assert!(stdout.contains("Fixed 1 object in 1 file"), "{stdout}");
+    assert!(stdout.contains("  + num_keypoints 3\n"), "{stdout}");
+    assert!(!stdout.contains("  - [10, 10, 20, 20]"), "{stdout}");
     let text = fs::read_to_string(dir.path().join("annotations/instances_val.json")).unwrap();
     let doc: Value = serde_json::from_str(&text).unwrap();
     assert_eq!(doc["annotations"][0]["num_keypoints"], serde_json::json!(3));
+    let (code, report) = json_lint(&[s(dir.path())]);
+    assert_eq!(code, 0, "{report:#}");
+    assert!(rules_of(&report).is_empty(), "{report:#}");
+}
+
+#[test]
+fn fix_sets_num_keypoints_to_zero_when_nothing_is_labelled() {
+    let dir = TempDir::new("fix-num-keypoints-zero");
+    dir.png("images/val/a.png", 64, 48, 1);
+    let json = r#"{
+  "images": [{"id": 1, "file_name": "a.png", "width": 64, "height": 48}],
+  "annotations": [
+    {"id": 1, "image_id": 1, "category_id": 1, "bbox": [10, 10, 20, 20], "area": 400, "iscrowd": 0,
+     "keypoints": [0, 0, 0, 0, 0, 0, 0, 0, 0], "num_keypoints": 2}
+  ],
+  "categories": [{"id": 1, "name": "person"}]
+}
+"#;
+    dir.write("annotations/instances_val.json", json);
+    let (_, report) = json_lint(&[s(dir.path())]);
+    assert_eq!(rules_of(&report), ["wrong-num-keypoints"], "{report:#}");
+    let (code, stdout, stderr) = labelint(&["fix", s(dir.path()), "--write"]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(stdout.contains("  + num_keypoints 0\n"), "{stdout}");
+    let text = fs::read_to_string(dir.path().join("annotations/instances_val.json")).unwrap();
+    let doc: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(doc["annotations"][0]["num_keypoints"], serde_json::json!(0));
     let (code, report) = json_lint(&[s(dir.path())]);
     assert_eq!(code, 0, "{report:#}");
     assert!(rules_of(&report).is_empty(), "{report:#}");

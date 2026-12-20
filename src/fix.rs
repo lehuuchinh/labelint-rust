@@ -535,7 +535,12 @@ fn coco_change(
     let b = ann.bbox;
     let xywh = |b: &BBox| list(&[b.x0, b.y0, b.width(), b.height()]);
     if action_of(issue.rule) == Action::Set {
+        let labelled = ann
+            .geometry
+            .as_ref()
+            .map_or(0, |g| g.keypoints.iter().filter(|k| k[2] > 0.0).count());
         let mut change = new_change(issue, item, Action::Set, xywh(&b), Edit::CocoKeypointCount);
+        change.after = Some(format!("num_keypoints {labelled}"));
         change.annotation_id = Some(id);
         change.source = Some(id);
         return Ok(Some(change));
@@ -1239,7 +1244,10 @@ pub fn write_text(
                 None => writeln!(w, "  {arrow}-->{arrow:#} {}", f.file)?,
             }
             let (minus, plus) = (p.error, p.ok);
-            writeln!(w, "  {minus}-{minus:#} {}", c.before)?;
+            // A set changes only the count, so it shows no removed line.
+            if c.action != Action::Set {
+                writeln!(w, "  {minus}-{minus:#} {}", c.before)?;
+            }
             if let Some(after) = &c.after {
                 writeln!(w, "  {plus}+{plus:#} {after}")?;
             }
