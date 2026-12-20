@@ -604,6 +604,34 @@ the repository, not from forks:
           gh pr comment ${{ github.event.pull_request.number }} --body-file labelint.md
 ```
 
+`--output sarif` writes [SARIF 2.1.0](https://docs.oasis-open.org/sarif/sarif/v2.1.0/sarif-v2.1.0.html),
+the format GitHub code scanning reads. Uploaded with
+`github/codeql-action/upload-sarif`, every finding becomes an alert in the
+repository's Security tab, not only the first 10 of a step, and an alert that a
+later run no longer finds is closed. Each alert points at the label file and
+line, with the image as a related location; an issue about the whole dataset
+points at the dataset path. Code scanning is free on public repositories.
+Run labelint from the repository root, so that the paths in the report match
+the repository's files:
+
+```yaml
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      # ... the steps above, then:
+      - if: always()
+        run: labelint lint datasets/my-data/data.yaml --deep -o sarif --output-file labelint.sarif || [ $? = 1 ]
+      - if: always()
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: labelint.sarif
+          category: labelint
+```
+
+GitHub takes at most 25,000 results in one run, so a larger report keeps the
+first 25,000, errors first, and says so on standard error.
+
 On other CI systems, download a binary as shown in [Install](#install) and run
 `labelint lint`. It exits with status 1 when it finds errors.
 

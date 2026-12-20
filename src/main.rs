@@ -161,6 +161,8 @@ enum Output {
     Markdown,
     /// A self-contained HTML page with thumbnails, for review in a browser
     Html,
+    /// SARIF 2.1.0, for GitHub code scanning
+    Sarif,
 }
 
 #[derive(Args)]
@@ -650,6 +652,17 @@ fn lint(args: &LintArgs, p: &Palette) -> Result<ExitCode> {
         Output::Json => report::write_json(&mut out, &ds, &issues, &summary)?,
         Output::Github => report::write_github(&mut out, &issues, &summary)?,
         Output::Markdown => report::write_markdown(&mut out, &issues, &summary, max_per_rule)?,
+        Output::Sarif => {
+            let left_out = labelint::sarif::write_sarif(&mut out, &ds, &issues)?;
+            if left_out > 0 {
+                eprintln!(
+                    "warning: the SARIF report holds the first {} of {} issues, errors first; GitHub code scanning takes at most {} results per run",
+                    group_digits(issues.len() - left_out),
+                    group_digits(issues.len()),
+                    group_digits(labelint::sarif::MAX_RESULTS),
+                );
+            }
+        }
         Output::Html => {
             let html = labelint::html::HtmlOptions { max_per_rule, deep };
             labelint::html::write_html(&mut out, &ds, &issues, &summary, html)?;
