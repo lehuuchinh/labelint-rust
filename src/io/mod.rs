@@ -1,6 +1,7 @@
 //! Loading datasets from disk.
 
 mod coco;
+mod csv;
 mod cvat;
 mod folder;
 mod labelstudio;
@@ -55,6 +56,7 @@ pub fn load(path: &Path, opts: &LoadOptions) -> Result<Dataset> {
         Format::Coco => coco::load(path, opts),
         Format::Voc => voc::load(path, opts),
         Format::ImageFolder => folder::load(path, opts),
+        Format::Csv => csv::load(path, opts),
         Format::Cvat => cvat::load(path, opts),
         Format::LabelStudio => labelstudio::load(path, opts),
         Format::Mot => mot::load(path, opts),
@@ -77,6 +79,7 @@ fn detect_format_inner(path: &Path, probe_subfolders: bool) -> Result<Format> {
             Some("json") => Ok(Format::Coco),
             Some("xml") if cvat::is_cvat(path) => Ok(Format::Cvat),
             Some("txt") if mot::is_gt_file(path) => Ok(Format::Mot),
+            Some("csv") => Ok(Format::Csv),
             _ => Err(Error::Invalid(format!(
                 "cannot tell the format of `{}`; pass a dataset directory, a data.yaml, a COCO or Label Studio .json, a CVAT .xml or a MOT gt/gt.txt",
                 path.display()
@@ -135,7 +138,7 @@ fn detect_format_inner(path: &Path, probe_subfolders: bool) -> Result<Format> {
         return Ok(Format::Yolo);
     }
     let mut message = format!(
-        "cannot detect the dataset format of `{}`; use --format yolo|coco|voc|imagefolder|cvat|labelstudio|mot",
+        "cannot detect the dataset format of `{}`; use --format yolo|coco|voc|imagefolder|csv|cvat|labelstudio|mot",
         path.display()
     );
     if probe_subfolders {

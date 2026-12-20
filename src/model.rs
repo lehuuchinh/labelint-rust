@@ -26,6 +26,8 @@ pub enum Format {
     /// Ultralytics' classify task.
     #[serde(rename = "imagefolder")]
     ImageFolder,
+    /// Classification labels in a CSV file next to an image folder (Kaggle layout).
+    Csv,
     /// CVAT's own `annotations.xml` ("CVAT for images" or "for video" 1.1).
     Cvat,
     /// A JSON or JSON-MIN export of Label Studio.
@@ -43,6 +45,7 @@ impl Format {
             Format::Coco => "coco",
             Format::Voc => "voc",
             Format::ImageFolder => "imagefolder",
+            Format::Csv => "csv",
             Format::Cvat => "cvat",
             Format::LabelStudio => "labelstudio",
             Format::Mot => "mot",
@@ -52,7 +55,7 @@ impl Format {
     /// Whether the format labels whole images (classification) rather than
     /// objects in them.
     pub fn is_classification(self) -> bool {
-        matches!(self, Format::ImageFolder)
+        matches!(self, Format::ImageFolder | Format::Csv)
     }
 }
 

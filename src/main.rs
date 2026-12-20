@@ -128,6 +128,8 @@ enum FormatArg {
     /// One folder per class (classification)
     #[value(name = "imagefolder")]
     ImageFolder,
+    /// Classification labels in a CSV file next to an image folder
+    Csv,
     /// CVAT for images or video 1.1 (annotations.xml)
     Cvat,
     /// Label Studio JSON or JSON-MIN export
@@ -144,6 +146,7 @@ impl From<FormatArg> for Format {
             FormatArg::Coco => Format::Coco,
             FormatArg::Voc => Format::Voc,
             FormatArg::ImageFolder => Format::ImageFolder,
+            FormatArg::Csv => Format::Csv,
             FormatArg::Cvat => Format::Cvat,
             FormatArg::LabelStudio => Format::LabelStudio,
             FormatArg::Mot => Format::Mot,

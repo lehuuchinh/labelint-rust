@@ -4747,3 +4747,37 @@ fn embed_says_what_it_needs() {
         "{err}"
     );
 }
+
+#[test]
+fn lint_csv_classification_dataset() {
+    let dir = TempDir::new("csv_cls");
+    dir.png("train/0001.png", 32, 32, 1);
+    dir.png("train/0002.png", 32, 32, 2);
+    dir.png("train/extra.png", 32, 32, 3);
+    dir.write(
+        "train.csv",
+        "image,label\n0001.png,cat\n0002.png,dog cat\n0001.png,cat\nghost.png,dog\n",
+    );
+
+    let csv_path = dir.path().join("train.csv");
+    let (code, stdout, stderr) = labelint(&["lint", s(&csv_path), "-o", "json"]);
+    assert_eq!(code, 1, "{stderr}");
+    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(report["summary"]["format"], "csv");
+    assert_eq!(report["summary"]["classes"], 2);
+    let issues = report["issues"].as_array().unwrap();
+    assert!(
+        issues
+            .iter()
+            .any(|i| i["rule"] == "missing-image" && i["line"] == 5),
+        "expected missing-image on line 5 in {issues:?}"
+    );
+    assert!(
+        issues.iter().any(|i| i["rule"] == "missing-label"),
+        "expected missing-label in {issues:?}"
+    );
+    assert!(
+        issues.iter().any(|i| i["rule"] == "duplicate-image"),
+        "expected duplicate-image in {issues:?}"
+    );
+}
