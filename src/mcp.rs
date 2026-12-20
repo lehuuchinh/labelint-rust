@@ -50,6 +50,7 @@ enum FormatParam {
     Voc,
     Cvat,
     LabelStudio,
+    LabelMe,
     Mot,
 }
 
@@ -61,6 +62,7 @@ impl FormatParam {
             FormatParam::Voc => "voc",
             FormatParam::Cvat => "cvat",
             FormatParam::LabelStudio => "labelstudio",
+            FormatParam::LabelMe => "labelme",
             FormatParam::Mot => "mot",
         }
     }

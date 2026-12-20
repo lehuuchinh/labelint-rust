@@ -4747,3 +4747,61 @@ fn embed_says_what_it_needs() {
         "{err}"
     );
 }
+
+#[test]
+fn lint_labelme_dataset() {
+    let dir = TempDir::new("labelme");
+    dir.png("a.png", 100, 100, 1);
+    dir.write(
+        "a.json",
+        r#"{
+            "version": "5.0.1",
+            "shapes": [
+                {
+                    "label": "cat",
+                    "points": [[10, 20], [50, 60]],
+                    "shape_type": "rectangle"
+                },
+                {
+                    "label": "dog",
+                    "points": [[10, 10], [40, 10], [40, 50]],
+                    "shape_type": "polygon"
+                },
+                {
+                    "label": "cat",
+                    "points": [[120, 20], [160, 60]],
+                    "shape_type": "rectangle"
+                }
+            ],
+            "imagePath": "a.png",
+            "imageWidth": 100,
+            "imageHeight": 100
+        }"#,
+    );
+
+    let (code, stdout, stderr) = labelint(&["lint", s(dir.path()), "-o", "json"]);
+    assert_eq!(code, 0, "{stderr}");
+    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(report["summary"]["format"], "labelme");
+    assert_eq!(report["summary"]["images"], 1);
+    assert_eq!(report["summary"]["annotations"], 3);
+    assert_eq!(report["summary"]["classes"], 2);
+    let issues = report["issues"].as_array().unwrap();
+    assert!(
+        issues.iter().any(|i| i["rule"] == "box-out-of-bounds"),
+        "expected box-out-of-bounds in {issues:?}"
+    );
+
+    let out_dir = TempDir::new("labelme_yolo");
+    let (code, _, stderr) = labelint(&[
+        "convert",
+        s(dir.path()),
+        "--to",
+        "yolo",
+        "--out",
+        s(out_dir.path()),
+    ]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(out_dir.path().join("data.yaml").is_file());
+    assert!(out_dir.path().join("labels/all/a.txt").is_file());
+}

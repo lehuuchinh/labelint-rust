@@ -3,6 +3,7 @@
 mod coco;
 mod cvat;
 mod folder;
+mod labelme;
 mod labelstudio;
 mod mot;
 mod voc;
@@ -57,6 +58,7 @@ pub fn load(path: &Path, opts: &LoadOptions) -> Result<Dataset> {
         Format::ImageFolder => folder::load(path, opts),
         Format::Cvat => cvat::load(path, opts),
         Format::LabelStudio => labelstudio::load(path, opts),
+        Format::LabelMe => labelme::load(path, opts),
         Format::Mot => mot::load(path, opts),
     }
 }
@@ -74,6 +76,7 @@ fn detect_format_inner(path: &Path, probe_subfolders: bool) -> Result<Format> {
         return match extension(path).as_deref() {
             Some("yaml" | "yml") => Ok(Format::Yolo),
             Some("json") if labelstudio::is_label_studio(path) => Ok(Format::LabelStudio),
+            Some("json") if labelme::is_labelme(path) => Ok(Format::LabelMe),
             Some("json") => Ok(Format::Coco),
             Some("xml") if cvat::is_cvat(path) => Ok(Format::Cvat),
             Some("txt") if mot::is_gt_file(path) => Ok(Format::Mot),
@@ -91,7 +94,11 @@ fn detect_format_inner(path: &Path, probe_subfolders: bool) -> Result<Format> {
     for name in ["annotations", "Annotations"] {
         let dir = path.join(name);
         if has_extension(&dir, "json") {
-            return Ok(Format::Coco);
+            return Ok(if labelme::has_labelme_json(&dir) {
+                Format::LabelMe
+            } else {
+                Format::Coco
+            });
         }
         if has_extension(&dir, "xml") {
             return Ok(Format::Voc);
@@ -109,6 +116,9 @@ fn detect_format_inner(path: &Path, probe_subfolders: bool) -> Result<Format> {
     }
     if any("json", labelstudio::is_label_studio) {
         return Ok(Format::LabelStudio);
+    }
+    if any("json", labelme::is_labelme) {
+        return Ok(Format::LabelMe);
     }
     if has_extension(path, "json") || coco::find_nested_json(path).is_some() {
         return Ok(Format::Coco);
@@ -135,7 +145,7 @@ fn detect_format_inner(path: &Path, probe_subfolders: bool) -> Result<Format> {
         return Ok(Format::Yolo);
     }
     let mut message = format!(
-        "cannot detect the dataset format of `{}`; use --format yolo|coco|voc|imagefolder|cvat|labelstudio|mot",
+        "cannot detect the dataset format of `{}`; use --format yolo|coco|voc|imagefolder|cvat|labelstudio|labelme|mot",
         path.display()
     );
     if probe_subfolders {
