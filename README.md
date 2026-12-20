@@ -243,7 +243,7 @@ The summary says what was changed.
 
 ### Fix what has one right answer
 
-`labelint fix` shows the changes for three rules, and `--write` makes them:
+`labelint fix` shows the changes for four rules, and `--write` makes them:
 
 - `degenerate-box`: a box without area is removed.
 - `duplicate-box`: the second copy is removed and the first one kept. Two
@@ -254,6 +254,9 @@ The summary says what was changed.
   with two values per keypoint (`kpt_shape: [k, 2]`), which cannot mark one,
   it is moved to the border instead of to `0 0`, which Ultralytics would train
   as a point in the corner. An object with nothing left inside is removed.
+- `wrong-num-keypoints`: a COCO `num_keypoints` that does not match the keypoints
+  is set to the number of keypoints with visibility above 0. A file with an
+  annotation that has no `num_keypoints` is left alone.
 
 ```text
 $ labelint fix site-cam
