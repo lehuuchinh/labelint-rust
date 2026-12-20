@@ -23,8 +23,8 @@ a word.
 
 `labelint fix` clips keypoints together with their box. A keypoint outside the
 image is marked as missing. With two values per keypoint, which cannot mark
-one, it is moved to the border. `labelint fix` sets a wrong `num_keypoints` to
-the labelled count.
+one, it is moved to the border. `fix` also sets a wrong COCO `num_keypoints`
+to the number of labelled keypoints.
 
 ## What stats shows
 

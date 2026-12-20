@@ -843,8 +843,9 @@ any new rule.
   the file list (#145), the container image (#147), the full report in the job
   summary (#144) and the FiftyOne example (#149).
 - [@jay23606](https://github.com/jay23606): `show --other` draws a duplicate or
-  leaked pair side by side (#142), and `keypoint-never-labelled`, keypoints
-  that no object labels (#222).
+  leaked pair side by side (#142), `keypoint-never-labelled`, keypoints that
+  no object labels (#222), and `fix` setting a wrong COCO `num_keypoints`
+  (#224).
 - [@IBCDuc](https://github.com/IBCDuc): the JSON Schema that lets editors complete
   and check `labelint.toml` (#160).
 - [@kanalia7355](https://github.com/kanalia7355): `labelint completions`, Tab
