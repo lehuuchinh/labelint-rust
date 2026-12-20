@@ -35,10 +35,11 @@ use crate::report::{Palette, plural};
 use crate::rules::{Issue, Rule};
 
 /// The rules [`plan`] can fix.
-pub const FIXABLE: [Rule; 3] = [
+pub const FIXABLE: [Rule; 4] = [
     Rule::DegenerateBox,
     Rule::DuplicateBox,
     Rule::BoxOutOfBounds,
+    Rule::WrongNumKeypoints,
 ];
 
 /// Version of the JSON written by [`write_json`].
@@ -52,6 +53,8 @@ pub enum Action {
     Remove,
     /// The object is clipped to the image.
     Clip,
+    /// The object's `num_keypoints` is set to its labelled keypoint count.
+    Set,
 }
 
 /// One change to one object.
@@ -97,6 +100,8 @@ enum Edit {
     Line(String),
     /// Clip a COCO annotation (box, polygons, keypoints) to an image this size.
     CocoClip { width: f64, height: f64 },
+    /// Set a COCO `num_keypoints` to the number of labelled keypoints.
+    CocoKeypointCount,
     /// Write these VOC corners.
     VocBox([f64; 4]),
 }
@@ -189,7 +194,7 @@ pub fn plan(ds: &Dataset, issues: &[Issue], rules: &[Rule]) -> Plan {
             continue;
         };
         let slot = wanted.entry((item, ann)).or_insert(issue);
-        if action_of(slot.rule) == Action::Clip && action_of(issue.rule) == Action::Remove {
+        if weight(issue.rule) > weight(slot.rule) {
             *slot = issue;
         }
     }
@@ -308,7 +313,19 @@ fn has_copy(item: &Item, k: usize) -> bool {
 fn action_of(rule: Rule) -> Action {
     match rule {
         Rule::BoxOutOfBounds => Action::Clip,
+        Rule::WrongNumKeypoints => Action::Set,
         _ => Action::Remove,
+    }
+}
+
+/// Which action wins when one object has two issues: removing beats
+/// clipping, and clipping beats setting `num_keypoints`, since a clip
+/// recounts it.
+fn weight(rule: Rule) -> u8 {
+    match action_of(rule) {
+        Action::Remove => 2,
+        Action::Clip => 1,
+        Action::Set => 0,
     }
 }
 
@@ -350,6 +367,9 @@ fn yolo_change(
     issue: &Issue,
     lines: Option<&[String]>,
 ) -> std::result::Result<Option<Change>, String> {
+    if action_of(issue.rule) == Action::Set {
+        return Err(String::from("only COCO annotations have `num_keypoints`"));
+    }
     let lines = lines.ok_or("the label file cannot be read")?;
     let line_no = ann.line.ok_or("the object has no line number")?;
     let text = lines
@@ -512,9 +532,20 @@ fn coco_change(
     let id = ann
         .source_id
         .ok_or("the annotation has no numeric `id`, so it cannot be found again")?;
-    check_size(item, issue)?;
     let b = ann.bbox;
     let xywh = |b: &BBox| list(&[b.x0, b.y0, b.width(), b.height()]);
+    if action_of(issue.rule) == Action::Set {
+        let labelled = ann
+            .geometry
+            .as_ref()
+            .map_or(0, |g| g.keypoints.iter().filter(|k| k[2] > 0.0).count());
+        let mut change = new_change(issue, item, Action::Set, xywh(&b), Edit::CocoKeypointCount);
+        change.after = Some(format!("num_keypoints {labelled}"));
+        change.annotation_id = Some(id);
+        change.source = Some(id);
+        return Ok(Some(change));
+    }
+    check_size(item, issue)?;
     let (w, h) = bounds(item, ann);
     let clipped = clip_box(&b, w, h).filter(|_| {
         // A polygon with nothing left inside the image is removed too.
@@ -553,6 +584,9 @@ fn voc_change(
     ann: &Annotation,
     issue: &Issue,
 ) -> std::result::Result<Option<Change>, String> {
+    if action_of(issue.rule) == Action::Set {
+        return Err(String::from("only COCO annotations have `num_keypoints`"));
+    }
     let index = ann.source_id.ok_or("the object has no index")?;
     check_size(item, issue)?;
     let b = ann.bbox;
@@ -654,6 +688,21 @@ pub fn write_diff(w: &mut dyn Write, plan: &Plan, p: &Palette) -> Result<Vec<Ski
     Ok(all_skipped)
 }
 
+/// The counts of `plan` by action, such as `1 clipped, 2 removed`. Objects
+/// whose `num_keypoints` is set are counted only when there are some.
+fn action_counts(plan: &Plan) -> String {
+    let mut out = format!(
+        "{} clipped, {} removed",
+        plan.count(Action::Clip),
+        plan.count(Action::Remove)
+    );
+    let set = plan.count(Action::Set);
+    if set > 0 {
+        out.push_str(&format!(", {set} set"));
+    }
+    out
+}
+
 /// A concise one-line summary of `plan` for `stderr` when `--diff` runs.
 pub fn diff_summary(plan: &Plan, extra_skipped: usize) -> String {
     let skipped = plan.skipped.len() + extra_skipped;
@@ -662,11 +711,10 @@ pub fn diff_summary(plan: &Plan, extra_skipped: usize) -> String {
         String::from("Nothing to fix")
     } else {
         format!(
-            "Would fix {} in {} ({} clipped, {} removed)",
+            "Would fix {} in {} ({})",
             plural(plan.changes().count(), "object", "objects"),
             plural(plan.files.len(), "file", "files"),
-            plan.count(Action::Clip),
-            plan.count(Action::Remove),
+            action_counts(plan),
         )
     };
     if skipped > 0 {
@@ -770,6 +818,7 @@ fn rewrite_coco(text: &str, f: &FileFix, skipped: &mut Vec<Skipped>) -> Result<(
         changed += 1;
         match c.edit {
             Edit::CocoClip { width, height } => clip_coco(&mut anns[i], width, height),
+            Edit::CocoKeypointCount => count_keypoints(&mut anns[i]),
             _ => remove[i] = true,
         }
     }
@@ -863,6 +912,23 @@ fn clip_coco(a: &mut Value, w: f64, h: f64) {
     {
         let int = slot.is_i64() || slot.is_u64();
         *slot = json_num(round6(area), int);
+    }
+}
+
+/// Sets `num_keypoints` to the number of keypoints with visibility above 0,
+/// when the annotation has the field. A missing field is left alone.
+fn count_keypoints(a: &mut Value) {
+    let labelled = a.get("keypoints").and_then(Value::as_array).map(|points| {
+        points
+            .chunks(3)
+            .filter(|p| p.get(2).and_then(Value::as_f64).is_some_and(|v| v > 0.0))
+            .count()
+    });
+    if let Some(n) = labelled
+        && let Some(obj) = a.as_object_mut()
+        && obj.contains_key("num_keypoints")
+    {
+        obj.insert(String::from("num_keypoints"), Value::from(n));
     }
 }
 
@@ -1170,6 +1236,7 @@ pub fn write_text(
             let (s, verb) = match c.action {
                 Action::Remove => (p.error, "remove"),
                 Action::Clip => (p.warning, "clip"),
+                Action::Set => (p.warning, "set"),
             };
             writeln!(w, "{s}{verb}[{}]{s:#}{bold}: {}{bold:#}", c.rule, c.message)?;
             match c.line {
@@ -1177,7 +1244,10 @@ pub fn write_text(
                 None => writeln!(w, "  {arrow}-->{arrow:#} {}", f.file)?,
             }
             let (minus, plus) = (p.error, p.ok);
-            writeln!(w, "  {minus}-{minus:#} {}", c.before)?;
+            // A set changes only the count, so it shows no removed line.
+            if c.action != Action::Set {
+                writeln!(w, "  {minus}-{minus:#} {}", c.before)?;
+            }
             if let Some(after) = &c.after {
                 writeln!(w, "  {plus}+{plus:#} {after}")?;
             }
@@ -1233,11 +1303,10 @@ pub fn write_text(
         return manual_note(w);
     }
     let counts = format!(
-        "{} in {}: {} clipped, {} removed",
+        "{} in {}: {}",
         plural(plan.changes().count(), "object", "objects"),
         plural(plan.files.len(), "file", "files"),
-        plan.count(Action::Clip),
-        plan.count(Action::Remove),
+        action_counts(plan),
     );
     match applied {
         Some(a) => {
@@ -1286,6 +1355,7 @@ struct JsonSummary {
     changes: usize,
     removed: usize,
     clipped: usize,
+    set: usize,
     skipped: usize,
     manual: usize,
 }
@@ -1306,6 +1376,7 @@ pub fn write_json(w: &mut dyn Write, plan: &Plan, applied: Option<&Applied>) -> 
             changes: plan.changes().count(),
             removed: plan.count(Action::Remove),
             clipped: plan.count(Action::Clip),
+            set: plan.count(Action::Set),
             skipped: skipped.len(),
             manual: plan.manual.values().sum(),
         },

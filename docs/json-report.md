@@ -122,6 +122,7 @@ one object with a `schema` version, currently 1, whose fields are only added.
     "changes": 2,
     "removed": 1,
     "clipped": 1,
+    "set": 0,
     "skipped": 0,
     "manual": 3
   },
@@ -168,9 +169,9 @@ one object with a `schema` version, currently 1, whose fields are only added.
 | Field | Type | Meaning |
 |---|---|---|
 | `written` | boolean | Whether the changes were written (`--write`). |
-| `summary` | object | `files` and `changes` planned, how many objects are `removed` and `clipped`, how many issues were `skipped`, and how many are `manual`. |
+| `summary` | object | `files` and `changes` planned, how many objects are `removed`, `clipped` and `set`, how many issues were `skipped`, and how many are `manual`. |
 | `files[].file` | string | A label file to change. |
-| `files[].changes[]` | object | One object each: the `rule` and `message` of its issue, the `action` (`remove` or `clip`), its `image` and `annotation` (as in the lint report), its `line` (YOLO, VOC) or `annotation_id` (COCO), and the object `before` and `after` the change. For YOLO that is the label line; for COCO the box as `[x, y, width, height]`, and for VOC as `[xmin, ymin, xmax, ymax]`. `after` is left out for a removal. |
+| `files[].changes[]` | object | One object each: the `rule` and `message` of its issue, the `action` (`remove`, `clip` or `set`), its `image` and `annotation` (as in the lint report), its `line` (YOLO, VOC) or `annotation_id` (COCO), and the object `before` and `after` the change. For YOLO that is the label line; for COCO the box as `[x, y, width, height]`, and for VOC as `[xmin, ymin, xmax, ymax]`. `after` is left out for a removal. For a `set` (COCO `num_keypoints`), `before` is the box, which does not change, and `after` is `num_keypoints N`, where N is the labelled keypoint count the file gets. |
 | `skipped[]` | object | An issue of a fixable rule that was left alone: its `rule`, `file`, `line` when known, and the `reason`. |
 | `manual` | object | The issues of the other rules, counted by rule. They need someone to decide; `labelint lint` lists them. |
 
