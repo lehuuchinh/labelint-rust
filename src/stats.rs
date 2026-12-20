@@ -119,6 +119,8 @@ pub struct BoxSizes {
     pub large: usize,
     /// Boxes whose image size is unknown.
     pub unknown: usize,
+    /// YOLO boxes that shrink to 2 px or less at `--imgsz`.
+    pub vanishing: usize,
 }
 
 /// How many images have a given size.
@@ -190,7 +192,10 @@ pub struct KeypointCount {
 }
 
 /// Computes statistics. Call [`crate::lint::probe_sizes`] first to know YOLO image sizes.
-pub fn compute(ds: &Dataset) -> Stats {
+///
+/// `imgsz` is the training size used to count YOLO boxes that vanish (2 px or
+/// less on their shorter side); `0` turns this off.
+pub fn compute(ds: &Dataset, imgsz: u32) -> Stats {
     let mut classes: BTreeMap<i64, ClassStats> = ds
         .classes
         .iter()
@@ -260,10 +265,24 @@ pub fn compute(ds: &Dataset) -> Stats {
                 continue;
             };
             entry.annotations += 1;
-            match ann.pixel_bbox(item.size()) {
-                Some(b) if b.area() < 32.0 * 32.0 => sizes.small += 1,
-                Some(b) if b.area() < 96.0 * 96.0 => sizes.medium += 1,
-                Some(_) => sizes.large += 1,
+            let size = item.size();
+            match ann.pixel_bbox(size) {
+                Some(b) => {
+                    if b.area() < 32.0 * 32.0 {
+                        sizes.small += 1;
+                    } else if b.area() < 96.0 * 96.0 {
+                        sizes.medium += 1;
+                    } else {
+                        sizes.large += 1;
+                    }
+                    if ds.format == Format::Yolo
+                        && imgsz > 0
+                        && let Some(size) = size
+                        && crate::lint::vanishes_at_imgsz(b, size, imgsz)
+                    {
+                        sizes.vanishing += 1;
+                    }
+                }
                 None => sizes.unknown += 1,
             }
         }
@@ -548,7 +567,7 @@ mod tests {
                 ..Item::default()
             },
         ];
-        let s = compute(&ds);
+        let s = compute(&ds, 640);
         assert_eq!(s.annotations, 3);
         assert_eq!(s.background_images, 1);
         assert_eq!(
@@ -583,7 +602,7 @@ mod tests {
             annotations: vec![a(3, 10.0)],
             ..Item::default()
         });
-        let s = compute(&ds);
+        let s = compute(&ds, 640);
         let b = s.class_balance.expect("class_balance");
         assert_eq!(b.largest.name, "c");
         assert_eq!(b.largest.images, 2);
@@ -643,7 +662,7 @@ mod tests {
             });
         }
 
-        let s = compute(&ds);
+        let s = compute(&ds, 640);
         let v = s.videos.expect("video stats");
         assert_eq!(v.videos, 2);
         assert_eq!(v.tracks, 3);
@@ -668,5 +687,45 @@ mod tests {
         assert_eq!(tl.min, 2);
         assert_eq!(tl.median, 4.0);
         assert_eq!(tl.max, 6);
+    }
+
+    #[test]
+    fn counts_vanishing_boxes_for_yolo_only() {
+        let yolo_box = |w: f64, h: f64| Annotation {
+            class_id: 0,
+            bbox: BBox::from_xywh(0.5 - w / 2.0, 0.5 - h / 2.0, w, h),
+            space: Space::Normalized,
+            crowd: false,
+            shape: crate::model::Shape::Box,
+            geometry: None,
+            degenerate_polygon: false,
+            line: None,
+            source_id: None,
+            track: None,
+        };
+        let mut ds = Dataset::new(Format::Yolo, ".");
+        ds.items = vec![
+            Item {
+                image_exists: true,
+                declared_size: Some((2000, 100)),
+                // 4 x 50 px -> 1.28 x 16 px at imgsz 640 (vanishes), 40 x 50 px -> 12.8 x 16 px (kept).
+                annotations: vec![yolo_box(0.002, 0.5), yolo_box(0.02, 0.5)],
+                ..Item::default()
+            },
+            Item {
+                image_exists: true,
+                // Unknown image size: never counted as vanishing.
+                annotations: vec![yolo_box(0.001, 0.5)],
+                ..Item::default()
+            },
+        ];
+
+        assert_eq!(compute(&ds, 640).box_sizes.vanishing, 1);
+        assert_eq!(compute(&ds, 1280).box_sizes.vanishing, 0);
+        assert_eq!(compute(&ds, 0).box_sizes.vanishing, 0);
+
+        // Non-YOLO datasets do not count vanishing boxes.
+        ds.format = Format::Coco;
+        assert_eq!(compute(&ds, 640).box_sizes.vanishing, 0);
     }
 }
