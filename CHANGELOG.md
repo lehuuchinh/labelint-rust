@@ -13,6 +13,41 @@ All notable changes to this project are documented here. The format follows
   `outside="1"` frame is not reported, nor are frames that nobody labelled. In
   MOT17 and MOT20 it finds all 240 planted gaps and reports nothing on the
   ground truth as it is. By @sumitkhond111-del (#232).
+- LabelMe datasets (`--format labelme`), as LabelMe and X-AnyLabeling write
+  them: rectangles, polygons, circles, rotated boxes, and masks by their box.
+  The files may lie next to the images or in a folder of their own, and
+  folders named `train`, `val` or `test` are the splits. Lines and points are
+  counted under `not-checked`. By @sumitkhond111-del (#231).
+- Classification labels in a CSV file (`--format csv`), the layout of many
+  Kaggle competitions: `train.csv` with a column of images and one of classes,
+  next to the images. A missing image, a row without a class, a class that is
+  not in `--classes` and an image listed twice are reported on their lines,
+  and `split --out` copies the images into class folders. By
+  @sumitkhond111-del (#234).
+- `convert --to coco` writes the tracks of MOT and CVAT videos as `track_id`,
+  and the COCO reader reads them. Every video counts its tracks from the start
+  again, so those of several videos are numbered anew. By @sumitkhond111-del
+  (#233).
+- An introduction in Hindi. By @sumitkhond111-del (#238).
+
+### Changed
+
+- `lint --deep` and `split` find moved copies about a fifth faster on CIFAR,
+  with the same results. By @sumitkhond111-del (#235).
+- Images smaller than 32 px, such as Fashion-MNIST's, must also match as a
+  whole to be copies. That leaves 814 `duplicate-image` reports there instead
+  of 1,895; the 24 closest pairs among those that are gone all show two
+  different products. By @sumitkhond111-del (#236).
+
+### Fixed
+
+- `convert --to yolo` lost every label when the names of the images held a
+  folder `images`, as in the COCO exports of Label Studio: Ultralytics looked
+  for them elsewhere and trained on images without objects. Two images that
+  would share a label file, such as `a.jpg` and `a.png`, no longer do (#239).
+- `convert --to yolo` keeps the `flip_idx` of the source `data.yaml`; before, a
+  pose dataset whose keypoint names do not say left and right lost it. By
+  @sumitkhond111-del (#227).
 
 ## [0.17.0] - 2026-12-20
 

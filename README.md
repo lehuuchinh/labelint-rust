@@ -3,12 +3,12 @@
 English | [Tiếng Việt](https://github.com/lehuuchinh/labelint-rust/blob/main/docs/i18n/README.vi.md) | [हिन्दी](https://github.com/lehuuchinh/labelint-rust/blob/main/docs/i18n/README.hi.md) | [add your language](https://github.com/lehuuchinh/labelint-rust/issues/138)
 
 **A fast linter for computer-vision datasets.** labelint checks YOLO, COCO and
-Pascal VOC detection datasets, the exports of CVAT and Label Studio, tracking
-videos in the MOT format, and image classification datasets in class folders,
-for the problems that silently hurt training: labels your trainer throws away,
-boxes outside the image, duplicate and conflicting boxes, missing files, track
-ids that jump to another object, and the same picture in both the training and
-the validation split.
+Pascal VOC detection datasets, the files of CVAT, Label Studio and LabelMe,
+tracking videos in the MOT format, and image classification datasets in class
+folders or with a CSV file, for the problems that silently hurt training:
+labels your trainer throws away, boxes outside the image, duplicate and
+conflicting boxes, missing files, track ids that jump to another object, and
+the same picture in both the training and the validation split.
 
 **Contributors wanted:** [this list](https://github.com/lehuuchinh/labelint-rust/issues/173) shows what is free, for Python,
 TypeScript, YAML and Rust, and some of it needs no code.
@@ -239,7 +239,8 @@ and, with `--copy-images`, `JPEGImages/`. A VOC object is an upright box, so
 polygons and oriented boxes become their bounding boxes and keypoints are left
 out. VOC keeps all images in one folder, so an image whose name is already
 taken (`a.jpg` in both train and val) gets its split in front (`val_a.jpg`).
-The summary says what was changed.
+`--to coco` writes the tracks of videos as `track_id`, numbered anew when there
+are several videos. The summary says what was changed.
 
 ### Fix what has one right answer
 
@@ -433,8 +434,10 @@ The format is detected from the path. You can force it with `--format`.
 | **Pascal VOC** | `Annotations/*.xml` + `JPEGImages/`, splits from `ImageSets/Main/{train,val,test}.txt`, classes from the XML files or from `--classes`. |
 | **CVAT** | `annotations.xml` of "CVAT for images 1.1" or "CVAT for video 1.1", or the unzipped export. Boxes, polygons, ellipses and masks are checked, and a turned box as an oriented box. A skeleton is read as keypoints in the order of its sub-labels (`outside` is missing, `occluded` is hidden), with the box around its labelled points, so `convert --to yolo` gives Ultralytics a pose dataset with `kpt_names` and `flip_idx`. Subsets are the splits. `not-checked` counts what is left out: lines, points, cuboids and image tags. |
 | **Label Studio** | The JSON or JSON-MIN export of an image project. It has only the addresses of the images, so give their directory with `--images`; the eight digits that Label Studio puts before the name of an upload may be missing. Boxes (also turned), polygons and ellipses are checked, and `not-checked` counts brush masks, keypoints and the rest. Of several annotations of a task, the oldest is checked, the one that Label Studio's YOLO export keeps. Classes are the labels in use, sorted by name, or the ones from `--classes`. |
+| **LabelMe** (also X-AnyLabeling) | One `.json` file per image, next to the images or in a folder of their own. Rectangles, polygons, circles, rotated boxes, and masks by their box, are checked; `not-checked` counts lines, points and regions labelled `__ignore__`. The image is found by `imagePath`, or by its name when that path is from another computer. Folders named `train`, `val` or `test` are the splits. Classes are the labels in use, sorted by name, or the ones from `labels.txt`, `classes.txt` or `--classes`. |
 | **MOT** (tracking: MOT15 to MOT20, DanceTrack, SportsMOT, CVAT's "MOT 1.1" export) | One folder per video with `gt/gt.txt` and its frames in `img1/`, given as the video folder, a folder of videos, or a folder of splits of videos (`MOT17/` reads `train/` and leaves out the test videos, which have no `gt.txt`). `seqinfo.ini` gives the image size, the number of frames and where they are, and `gt/labels.txt` the classes; without it, the classes are MOT's own (1 `pedestrian` to 13 `crowd`). A box that evaluation ignores (flag 0), such as a pole or a crowd, counts as a crowd region. Every check works on the frames, and the track rules check the objects through each video, as they do for CVAT for video. MOT17 draws the whole of a person who is partly out of the picture, so `box-out-of-bounds` reports only boxes that miss the picture altogether, and a sliver at the border is someone walking out, not a `tiny-box`. `split` keeps each video in one split. `fix` leaves the files alone. |
 | **[Class folders](docs/classification.md)** (classification: torchvision `ImageFolder`, Ultralytics classify) | `<split>/<class>/<image>` with splits `train`, `val`, `valid`, `validation` and `test`, or `<class>/<image>` without splits. Each class folder is read with its subfolders, and class ids follow the sorted folder names. An image outside a class folder is reported as `missing-label`. `stats` counts the images of each class in each split, and `split --out NEW_DIR` copies the images into new splits. `convert` and `fix` work on detection datasets only. |
+| **[CSV](docs/classification.md#labels-in-a-csv-file)** (classification: the layout of many Kaggle competitions) | `train.csv` with a column of images (`image`, `filename`, `id`, ...) and one of classes (`label`, `class`, ..., or `labels` for several, separated by spaces), and the images in `train/`, `train_images/`, `images/` or the folder given with `--images`. `val.csv` and `test.csv` next to it, or a `split` column, give the splits. |
 
 Pose datasets (YOLO pose, COCO keypoints, CVAT skeletons) have their own
 guide: [docs/pose.md](docs/pose.md) lists the checks, what they found in
@@ -492,7 +495,7 @@ dataset.
 | `misplaced-box` | warning | A model's box for the same class only partly overlaps the label (`--predictions`). |
 | `empty-label` | note | Label file is empty (background image). |
 | `no-class-names` | note | Class names not found, so class ids cannot be validated. |
-| `not-checked` | note | CVAT or Label Studio annotations that labelint does not check, such as lines and keypoints. |
+| `not-checked` | note | CVAT, Label Studio or LabelMe annotations that labelint does not check, such as lines and points. |
 | `suspect-class` | warning | An object or image looks like those of another class (`--embed`). |
 | `unusable-prediction` | note | Predictions that cannot be read or match no image (`--predictions`). |
 
@@ -731,10 +734,10 @@ On the ground truth of MOT17 and MOT20, with 40 mistakes of each kind planted
 in pedestrian tracks three times over, the track rules find 114 and 120 of 120
 id swaps (all swaps between people at least one box size apart), 118 and 120
 boxes moved out of place, and all boxes of the wrong size, ids given twice in a
-frame and tracks that change class. They raise no false alarm, and on the
-ground truth as it is they report nothing. Of what the other rules report
-there, two tracks on one person (2 frames in MOT17, 20 in MOT20) and three
-boxes outside the picture are mistakes in the ground truth
+frame, tracks that change class and gaps of 1 to 3 boxes. They raise no false
+alarm, and on the ground truth as it is they report nothing. Of what the other
+rules report there, two tracks on one person (2 frames in MOT17, 20 in MOT20)
+and three boxes outside the picture are mistakes in the ground truth
 ([bench/README.md](bench/README.md#mistakes-in-tracks)).
 
 On carparts-seg, whose val and test images are cropped, turned and recoloured
@@ -797,8 +800,8 @@ fn main() -> Result<(), labelint::Error> {
 
 ## Roadmap
 
-- More classification datasets: CSV files and Hugging Face parquet, next to
-  the class folders read today.
+- More classification datasets: Hugging Face parquet, next to the class
+  folders and CSV files read today.
 - More from the vectors of `lint --embed`: near-duplicates that differ in more
   than pixels, such as crops and frames a second apart.
 - An optional second opinion from a vision-language model, local or through an
@@ -806,7 +809,6 @@ fn main() -> Result<(), labelint::Error> {
 - Video and tracking datasets: track ids that jump, labels that flicker between
   frames, and splits by video.
 - Polygon and mask checks (self-intersection, tiny areas) and keypoint checks.
-- More formats: LabelMe.
 
 Ideas and bug reports are welcome, especially false positives. If a rule fires
 on something that is fine, please open an issue with a small example.
@@ -841,7 +843,10 @@ any new rule.
   the benchmark for class-folder datasets (#164); then keypoint names in the
   `data.yaml` that `convert` writes (#203), keypoint counts in `stats` (#204),
   `degenerate-polygon` (#207) and the count of vanishing boxes in `stats`
-  (#226).
+  (#226); then the LabelMe (#231) and CSV (#234) readers, `track-gap` (#232),
+  `flip_idx` (#227) and track ids (#233) that survive `convert`, a faster
+  search for moved copies (#235), fewer false copies among small images (#236)
+  and the [introduction in Hindi](docs/i18n/README.hi.md) (#238).
 - [@suirindo](https://github.com/suirindo): `stats` counts label files without
   images and versions its JSON (#57).
 - [@Aadithya-kl](https://github.com/Aadithya-kl): `--diff` prints the planned

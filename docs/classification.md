@@ -1,8 +1,8 @@
-# Class-folder datasets
+# Classification datasets
 
 Use class folders for image classification with torchvision's `ImageFolder`
 or Ultralytics classify. The folder name is the class; no separate label file
-is needed.
+is needed. labelint also reads [labels in a CSV file](#labels-in-a-csv-file).
 
 To see it on a real dataset, run the notebook
 [examples/classification.ipynb](../examples/classification.ipynb)
@@ -64,6 +64,52 @@ test           917 images   102 classes  -> caltech101-split/test
   `ImageFolder(..., allow_empty=True)`.
 - The old dataset is not changed, and `--out` must be a new or empty directory
   outside it.
+
+## Labels in a CSV file
+
+Many datasets, Kaggle's especially, keep the classes in a CSV file next to a
+folder of images:
+
+```text
+train.csv        image,label
+                 0001.jpg,golden retriever
+                 0002.jpg,pug
+train/0001.jpg
+train/0002.jpg
+```
+
+```sh
+labelint lint train.csv --deep          # or the folder it is in
+labelint stats train.csv
+```
+
+- The column of images is named `image`, `filename`, `file`, `path`, `id` or
+  alike (`image_id`, `file_name`, `id_code`), and its cells may leave out the
+  extension. The column of classes is named `label`, `class`, `category` or
+  `target`; `labels`, `classes`, `categories`, `targets` or `tags` hold several
+  classes, separated by spaces. In a file of two columns, the one that is not
+  the image is the class (`id,breed`).
+- The images are looked for in the folder named like the file (`train/`), in
+  `train_images/`, `images/train/`, `images/` and next to the file. `--images`
+  names another one.
+- `train.csv`, `val.csv` and `test.csv` in one folder are the splits of one
+  dataset, and so are the values of a column named `split`. An image in two of
+  them is a `split-leakage`.
+
+| Check | Example |
+| --- | --- |
+| `missing-image` | Line 7 names `0007.jpg`, and there is no such file. |
+| `missing-label` | A row has no class, or no row names an image. Images that another CSV file names, such as those of the test set, are left alone. |
+| `duplicate-image` | An image is listed twice. |
+| `conflicting-labels` | An image is listed twice with different classes. |
+| `class-out-of-range` | A class is not in the list given with `--classes`. |
+
+torchvision and Ultralytics read class folders, and `split` makes them from the
+CSV file, with near-identical images in one split:
+
+```sh
+labelint split train.csv --out pets --ratios 0.8,0.2
+```
 
 ## Find images in the wrong folder
 
