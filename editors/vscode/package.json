@@ -1,0 +1,52 @@
+{
+  "name": "labelint",
+  "displayName": "labelint",
+  "description": "Lint computer-vision datasets (YOLO, COCO, Pascal VOC, CVAT, MOT) and show findings in the Problems panel.",
+  "version": "0.1.0",
+  "publisher": "lehuuchinh",
+  "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/lehuuchinh/labelint-rust"
+  },
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Linters"
+  ],
+  "activationEvents": [],
+  "main": "./out/extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "labelint.checkDataset",
+        "title": "labelint: Check dataset"
+      },
+      {
+        "command": "labelint.clearDiagnostics",
+        "title": "labelint: Clear"
+      }
+    ],
+    "configuration": {
+      "title": "labelint",
+      "properties": {
+        "labelint.binaryPath": {
+          "type": "string",
+          "default": "labelint",
+          "description": "Path to the labelint executable."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./",
+    "test": "npm run compile && node --test test/diagnostics.test.js"
+  },
+  "devDependencies": {
+    "@types/node": "^20.11.0",
+    "@types/vscode": "^1.85.0",
+    "typescript": "^5.4.0"
+  }
+}
