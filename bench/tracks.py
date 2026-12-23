@@ -4,7 +4,7 @@
         --mot MOT17/train --out bench-work/mot17
 
 The script copies the `seqinfo.ini` and `gt/` of every video (the frames are
-not needed), lints the copy as it is, then plants mistakes of five kinds in
+not needed), lints the copy as it is, then plants mistakes of six kinds in
 pedestrian tracks, each in a track of its own, and lints again:
 
 - swap: from one frame on, two tracks that are both in the picture trade
@@ -12,13 +12,15 @@ pedestrian tracks, each in a track of its own, and lints again:
 - shift: one box of a track is moved by one to three times its size;
 - size: one box gets 2.5 to 4 times larger or smaller;
 - repeat: another box in the same frame is given the track's id;
-- class: from one frame on, the track becomes a `static_person` (class 7).
+- class: from one frame on, the track becomes a `static_person` (class 7);
+- gap: one to three boxes in the middle of a track are left out.
 
 A planted mistake counts as found when a track rule (`repeated-track-id`,
-`track-class-change`, `track-jump`) reports one of the lines it changed. Any
-other track issue that was not there before is a false alarm. Swaps are
-also counted by how far apart the two people were, in box sizes: two people
-who walk side by side trade places in a step that looks like walking.
+`track-class-change`, `track-jump`, `track-gap`) reports one of the lines it
+changed, or for a gap one of the lines next to it. Any other track issue that
+was not there before is a false alarm. Swaps are also counted by how far apart
+the two people were, in box sizes: two people who walk side by side trade
+places in a step that looks like walking.
 """
 
 import argparse
@@ -30,8 +32,8 @@ import subprocess
 from collections import defaultdict
 from pathlib import Path
 
-TRACK_RULES = {"repeated-track-id", "track-class-change", "track-jump"}
-KINDS = ["swap", "shift", "size", "repeat", "class"]
+TRACK_RULES = {"repeated-track-id", "track-class-change", "track-jump", "track-gap"}
+KINDS = ["swap", "shift", "size", "repeat", "class", "gap"]
 
 
 def find_sequences(root):
@@ -73,6 +75,8 @@ class Video:
         self.name = name
         self.path = path
         self.rows = [line.split(",") for line in path.read_text().splitlines()]
+        self.removed = set()
+        self.lines = {}  # row index -> line number in the planted file
         self.tracks = defaultdict(list)  # id -> row indexes by frame
         self.frames = defaultdict(list)  # frame -> row indexes
         for i, r in enumerate(self.rows):
@@ -112,7 +116,9 @@ class Video:
         return None
 
     def write(self):
-        self.path.write_text("".join(",".join(r) + "\n" for r in self.rows))
+        kept = [i for i in range(len(self.rows)) if i not in self.removed]
+        self.lines = {i: line for line, i in enumerate(kept, 1)}
+        self.path.write_text("".join(",".join(self.rows[i]) + "\n" for i in kept))
 
 
 def fmt(v):
@@ -181,12 +187,19 @@ def plant(videos, per_kind, rng):
                 continue
             j = rng.choice(others)
             used.add((v.name, v.rows[j][1]))
+            # The other track loses a box here, so its next one comes after a gap.
+            robbed = v.tracks[v.rows[j][1]]
+            after_gap = robbed[robbed.index(j) + 1 :][:1]
             v.rows[j][1] = t
-            planted.append(("repeat", v.name, {i, j}, None))
+            planted.append(("repeat", v.name, {i, j, *after_gap}, None))
         elif kind == "class":
             for r in rows[k:]:
                 v.rows[r][7] = "7"
             planted.append(("class", v.name, {i}, None))
+        elif kind == "gap":
+            n = rng.randint(1, 3)
+            v.removed.update(rows[k : k + n])
+            planted.append(("gap", v.name, {rows[k - 1], rows[k + n]}, None))
         used.add((v.name, t))
         want[kind] -= 1
     return planted
@@ -220,13 +233,16 @@ def main():
     for v in videos:
         v.write()
     after = track_issues(lint(args.labelint, copy), copy)
+    lines = {v.name: v.lines for v in videos}
+    known = {(video, lines[video].get(line - 1)) for video, line in before}
 
     claimed = set()
     found = defaultdict(int)
     count = defaultdict(int)
     swaps = defaultdict(lambda: [0, 0])
     for kind, video, rows, dist in planted:
-        hits = [(video, r + 1) for r in rows if (video, r + 1) in after]
+        hits = [(video, lines[video][r]) for r in rows]
+        hits = [h for h in hits if h in after]
         claimed.update(hits)
         count[kind] += 1
         found[kind] += bool(hits)
@@ -234,7 +250,7 @@ def main():
             bucket = "under 1" if dist < 1 else "1 to 2" if dist < 2 else "2 or more"
             swaps[bucket][0] += 1
             swaps[bucket][1] += bool(hits)
-    false = [k for k in after if k not in claimed and k not in before]
+    false = [k for k in after if k not in claimed and k not in known]
 
     print(f"{len(sequences)} videos, track issues before planting: {len(before)}")
     print("| Planted mistake | Found |")

@@ -125,14 +125,15 @@ fn load_yaml(yaml_path: &Path, opts: &LoadOptions) -> Result<Dataset> {
     {
         ds.kpt_names = first.clone();
     }
-    check_flip_idx(
+    ds.flip_idx = check_flip_idx(
         &doc["flip_idx"],
         ds.kpt_shape,
         &kpt_names,
         yaml_path,
         &yaml_disp,
         &mut ds.issues,
-    );
+    )
+    .unwrap_or_default();
     if let Some(file) = &opts.classes_file {
         set_class_names(&mut ds, read_class_names(file)?);
     } else if let Some(classes) = parse_names(&doc) {
@@ -426,6 +427,8 @@ fn parse_kpt_names(v: &Yaml) -> Vec<Vec<String>> {
 /// Reports a `flip_idx` in data.yaml that Ultralytics refuses, or that flips
 /// the keypoints of an object to the wrong points (see [`crate::pose`]), and
 /// a pose dataset without one, for which Ultralytics turns flips off.
+///
+/// Returns the parsed `flip_idx` when it is valid.
 fn check_flip_idx(
     v: &Yaml,
     kpt_shape: Option<(usize, usize)>,
@@ -433,16 +436,15 @@ fn check_flip_idx(
     yaml_path: &Path,
     yaml_disp: &str,
     issues: &mut Vec<Issue>,
-) {
+) -> Option<Vec<usize>> {
     // Without kpt_shape the dataset is not a pose dataset, and Ultralytics
     // does not use flip_idx.
-    let Some((points, _)) = kpt_shape else {
-        return;
-    };
+    let (points, _) = kpt_shape?;
     let file_name = yaml_path
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("data.yaml");
+    let mut parsed = None;
     let problem = match v {
         Yaml::BadValue | Yaml::Null => {
             let should = names
@@ -466,7 +468,7 @@ fn check_flip_idx(
                 )
                 .file(yaml_disp.to_string()),
             );
-            return;
+            return None;
         }
         Yaml::Array(a) => {
             let mut flip = Vec::with_capacity(a.len());
@@ -483,14 +485,18 @@ fn check_flip_idx(
                     }
                 }
             }
-            bad.or_else(|| crate::pose::flip_idx_problem(&flip, points, names))
+            let prob = bad.or_else(|| crate::pose::flip_idx_problem(&flip, points, names));
+            if prob.is_none() {
+                parsed = Some(flip.into_iter().map(|n| n as usize).collect());
+            }
+            prob
         }
         _ => Some(String::from(
             "is not a list of keypoint numbers, such as `[0, 2, 1]`; Ultralytics refuses this file",
         )),
     };
     let Some(problem) = problem else {
-        return;
+        return parsed;
     };
     issues.push(
         Issue::new(
@@ -499,6 +505,7 @@ fn check_flip_idx(
         )
         .file(yaml_disp.to_string()),
     );
+    None
 }
 
 fn parse_kpt_shape(v: &Yaml) -> Option<(usize, usize)> {

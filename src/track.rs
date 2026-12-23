@@ -3,7 +3,7 @@
 //! its class, and moves by about as much from one frame to the next as it
 //! did in the frames around.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::lint::{fmt_num, locate};
 use crate::model::{BBox, Dataset};
@@ -22,6 +22,12 @@ const AROUND: usize = 3;
 const JUMP_IOU: f64 = 0.3;
 /// Frames without the object after which it may come back anywhere.
 const MAX_GAP: u64 = 10;
+/// Short gaps of up to this many labelled frames inside a track are reported.
+const GAP_MAX: u64 = 3;
+/// A frame without any box counts as labelled when at least this share of the
+/// frames from the first to the last one with boxes has some. A video of which
+/// only every second frame is labelled has at most two thirds.
+const DENSE: f64 = 0.75;
 
 /// One box of a track.
 #[derive(Debug, Clone, Copy)]
@@ -34,6 +40,7 @@ struct Seen {
 /// Runs the track checks.
 pub fn check_tracks(ds: &Dataset) -> Vec<Issue> {
     let mut tracks: HashMap<(&str, i64), Vec<Seen>> = HashMap::new();
+    let video_frames = labelled_frames(ds);
     for (i, item) in ds.items.iter().enumerate() {
         let Some(frame) = &item.frame else {
             continue;
@@ -51,12 +58,7 @@ pub fn check_tracks(ds: &Dataset) -> Vec<Issue> {
             }
         }
     }
-    let videos = ds
-        .items
-        .iter()
-        .filter_map(|i| i.frame.as_ref().map(|f| f.sequence.as_str()))
-        .collect::<std::collections::BTreeSet<_>>()
-        .len();
+    let videos = video_frames.len();
     let mut keys: Vec<(&str, i64)> = tracks.keys().copied().collect();
     keys.sort_unstable();
     let mut out = Vec::new();
@@ -68,6 +70,9 @@ pub fn check_tracks(ds: &Dataset) -> Vec<Issue> {
             (_, id) => format!("track {id}"),
         };
         out.extend(repeated(ds, &name, &mut seen));
+        if let Some(frames) = video_frames.get(key.0) {
+            out.extend(gaps(ds, key.0, key.1, &name, &seen, frames));
+        }
         out.extend(class_change(ds, &name, &seen));
         out.extend(jumps(ds, &name, &seen));
     }
@@ -112,6 +117,89 @@ fn repeated(ds: &Dataset, name: &str, seen: &mut Vec<Seen>) -> Vec<Issue> {
         }
     }
     *seen = kept;
+    out
+}
+
+/// The labelled frames of each video, where a track in the picture has a box.
+fn labelled_frames(ds: &Dataset) -> HashMap<&str, BTreeSet<u64>> {
+    let mut videos: HashMap<&str, (BTreeSet<u64>, BTreeSet<u64>)> = HashMap::new();
+    for item in &ds.items {
+        let Some(frame) = &item.frame else {
+            continue;
+        };
+        let (all, with_boxes) = videos.entry(frame.sequence.as_str()).or_default();
+        all.insert(frame.number);
+        if !item.annotations.is_empty() {
+            with_boxes.insert(frame.number);
+        }
+    }
+    videos
+        .into_iter()
+        .map(|(video, (all, with_boxes))| {
+            let between = match (with_boxes.first(), with_boxes.last()) {
+                (Some(a), Some(b)) => all.range(a..=b).count(),
+                _ => 0,
+            };
+            let dense = with_boxes.len() as f64 >= DENSE * between as f64;
+            (video, if dense { all } else { with_boxes })
+        })
+        .collect()
+}
+
+/// Reports short gaps (1 to `GAP_MAX` labelled frames) inside a track,
+/// unless CVAT marked `outside="1"` in the gap.
+fn gaps(
+    ds: &Dataset,
+    seq: &str,
+    track_id: i64,
+    name: &str,
+    seen: &[Seen],
+    video_frames: &BTreeSet<u64>,
+) -> Vec<Issue> {
+    let mut out = Vec::new();
+    for w in seen.windows(2) {
+        let (from, to) = (w[0], w[1]);
+        if to.frame <= from.frame + 1 {
+            continue;
+        }
+        let mut gap_frames = video_frames
+            .range((from.frame + 1)..to.frame)
+            .copied()
+            .peekable();
+        let Some(first) = gap_frames.peek().copied() else {
+            continue;
+        };
+        let mut count = 0u64;
+        let mut last = first;
+        for f in gap_frames {
+            count += 1;
+            last = f;
+            if count > GAP_MAX {
+                break;
+            }
+        }
+        if count > GAP_MAX {
+            continue;
+        }
+        if !ds.track_outside.is_empty()
+            && ((from.frame + 1)..to.frame)
+                .any(|f| ds.track_outside.contains(&(seq.to_string(), track_id, f)))
+        {
+            continue;
+        }
+        let what = if count == 1 {
+            format!(
+                "{name} is missing in frame {first} (between frames {} and {})",
+                from.frame, to.frame
+            )
+        } else {
+            format!(
+                "{name} is missing in {count} frames ({first} to {last}) between frames {} and {}",
+                from.frame, to.frame
+            )
+        };
+        out.push(issue(ds, Rule::TrackGap, to, what).other(from.item));
+    }
     out
 }
 
@@ -463,6 +551,55 @@ mod tests {
             number: 2,
         });
         ds.items.push(other);
+        assert_eq!(rules(&ds), vec![]);
+    }
+
+    #[test]
+    fn short_track_gap_is_reported() {
+        let mut frames = walk(10, 2.0);
+        frames[4].clear();
+        frames[5].clear();
+        let ds = video(&refs(&frames));
+        assert_eq!(rules(&ds), vec![(Rule::TrackGap, Some(5))]);
+    }
+
+    #[test]
+    fn long_gap_and_missing_video_frame_are_not_track_gaps() {
+        let mut frames = walk(12, 2.0);
+        for f in &mut frames[4..8] {
+            f.clear();
+        }
+        let ds = video(&refs(&frames));
+        assert_eq!(rules(&ds), vec![]);
+
+        let mut ds_dropped = video(&refs(&walk(10, 2.0)));
+        ds_dropped.items.remove(4);
+        assert_eq!(rules(&ds_dropped), vec![]);
+    }
+
+    #[test]
+    fn frames_without_labels_are_not_gaps() {
+        // Every second frame is labelled.
+        let mut frames = walk(20, 2.0);
+        for f in frames.iter_mut().skip(1).step_by(2) {
+            f.clear();
+        }
+        assert_eq!(rules(&video(&refs(&frames))), vec![]);
+        // One labelled frame in which the track has no box, and another has.
+        frames[8] = vec![(2, 1, 400.0)];
+        frames[10].push((2, 1, 400.0));
+        assert_eq!(
+            rules(&video(&refs(&frames))),
+            vec![(Rule::TrackGap, Some(6))]
+        );
+    }
+
+    #[test]
+    fn cvat_outside_gap_is_not_reported() {
+        let mut frames = walk(10, 2.0);
+        frames[4].clear();
+        let mut ds = video(&refs(&frames));
+        ds.track_outside.insert((String::from("v"), 1, 5));
         assert_eq!(rules(&ds), vec![]);
     }
 }

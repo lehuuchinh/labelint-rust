@@ -1095,6 +1095,49 @@ fn coco_keypoints_convert_to_yolo_pose_with_flip_idx() {
     );
 }
 
+#[test]
+fn yolo_convert_keeps_source_flip_idx() {
+    let src = TempDir::new("conv-keep-flip");
+    src.write(
+        "data.yaml",
+        "path: .\ntrain: images/train\nval: images/val\n\
+         kpt_shape: [3, 3]\nflip_idx: [0, 2, 1]\n\
+         kpt_names:\n  0: [nose, \"left eye\", right_eye]\n\
+         names:\n  0: person\n",
+    );
+    src.png("images/train/a.png", 100, 100, 1);
+    src.png("images/val/b.png", 100, 100, 2);
+    src.write(
+        "labels/train/a.txt",
+        "0 0.5 0.5 0.4 0.4 0.5 0.4 2 0.45 0.38 2 0.55 0.38 2\n",
+    );
+    src.write(
+        "labels/val/b.txt",
+        "0 0.5 0.5 0.4 0.4 0.5 0.4 2 0.45 0.38 2 0.55 0.38 2\n",
+    );
+
+    let out = TempDir::new("conv-keep-flip-out");
+    let (code, stdout, stderr) = labelint(&[
+        "convert",
+        s(src.path()),
+        "--to",
+        "yolo",
+        "--out",
+        s(out.path()),
+        "--copy-images",
+        "--force",
+    ]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    let yaml = fs::read_to_string(out.path().join("data.yaml")).unwrap();
+    assert!(
+        yaml.contains("kpt_shape: [3, 3]\nflip_idx: [0, 2, 1]\n"),
+        "{yaml}"
+    );
+    let (code, report) = json_lint(&[s(out.path())]);
+    assert_eq!(code, 0, "{report:#}");
+    assert!(rules_of(&report).is_empty(), "{report:#}");
+}
+
 /// A dataset with one warning of each of three kinds: a duplicate box in
 /// img0, an image without a label file, and a tiny box in img3.
 fn dataset_with_warnings(dir: &TempDir) {
@@ -2307,7 +2350,7 @@ fn stats_and_rules_commands() {
     let (code, stdout, _) = labelint(&["rules"]);
     assert_eq!(code, 0);
     let line_count = stdout.lines().count();
-    assert_eq!(line_count, 49);
+    assert_eq!(line_count, 50);
     assert!(stdout.contains("split-leakage") && stdout.contains("wrong-class"));
 
     let (code, stdout, _) = labelint(&["rules", "--output", "json"]);
@@ -4746,4 +4789,130 @@ fn embed_says_what_it_needs() {
         err.contains("not the model.safetensors of facebook/dinov2-small"),
         "{err}"
     );
+}
+
+#[test]
+fn track_gap_finds_short_gaps_and_respects_cvat_outside() {
+    let dir = TempDir::new("track-gap");
+    for f in 1..=5u32 {
+        dir.png(&format!("mot/v1/img1/{f:06}.jpg"), 100, 100, f);
+    }
+    dir.write("mot/v1/seqinfo.ini", "[Sequence]\nname=v1\nimDir=img1\nframeRate=30\nseqLength=5\nimWidth=100\nimHeight=100\nimExt=.jpg\n");
+    dir.write("mot/v1/gt/labels.txt", "pedestrian\n");
+    // Track 1 is in frames 1, 2, 4, 5 (missing frame 3).
+    dir.write(
+        "mot/v1/gt/gt.txt",
+        "1,1,10,10,20,40,1,1,1\n2,1,12,10,20,40,1,1,1\n4,1,16,10,20,40,1,1,1\n5,1,18,10,20,40,1,1,1\n",
+    );
+    let (code, stdout, stderr) = labelint(&["lint", s(&dir.path().join("mot")), "-o", "json"]);
+    assert_eq!(code, 0, "{stderr}");
+    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let issues = report["issues"].as_array().unwrap();
+    assert!(
+        issues.iter().any(|i| i["rule"] == "track-gap"),
+        "expected track-gap in {issues:?}"
+    );
+
+    // CVAT for video with outside="1" on frame 2 must not report track-gap.
+    for f in 0..4u32 {
+        dir.png(&format!("cvat/frame_{f:06}.png"), 100, 100, f);
+    }
+    dir.write(
+        "cvat/annotations.xml",
+        r#"<annotations>
+  <meta><task><size>4</size><original_size><width>100</width><height>100</height></original_size></task></meta>
+  <track id="0" label="person">
+    <box frame="0" outside="0" occluded="0" keyframe="1" xtl="10" ytl="10" xbr="30" ybr="50"/>
+    <box frame="1" outside="0" occluded="0" keyframe="1" xtl="12" ytl="10" xbr="32" ybr="50"/>
+    <box frame="2" outside="1" occluded="0" keyframe="1" xtl="14" ytl="10" xbr="34" ybr="50"/>
+    <box frame="3" outside="0" occluded="0" keyframe="1" xtl="16" ytl="10" xbr="36" ybr="50"/>
+  </track>
+</annotations>"#,
+    );
+    let (code, stdout, stderr) = labelint(&["lint", s(&dir.path().join("cvat")), "-o", "json"]);
+    assert_eq!(code, 0, "{stderr}");
+    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let issues = report["issues"].as_array().unwrap();
+    assert!(
+        !issues.iter().any(|i| i["rule"] == "track-gap"),
+        "unexpected track-gap in {issues:?}"
+    );
+}
+
+/// A MOT video with two frames and the given lines in its `gt.txt`.
+fn mot_video(dir: &TempDir, name: &str, gt: &str) {
+    for f in 1..=2u32 {
+        dir.png(&format!("mot/{name}/img1/{f:06}.jpg"), 100, 100, f);
+    }
+    dir.write(
+        &format!("mot/{name}/seqinfo.ini"),
+        &format!(
+            "[Sequence]\nname={name}\nimDir=img1\nframeRate=30\nseqLength=2\nimWidth=100\nimHeight=100\nimExt=.jpg\n"
+        ),
+    );
+    dir.write(&format!("mot/{name}/gt/labels.txt"), "pedestrian\n");
+    dir.write(&format!("mot/{name}/gt/gt.txt"), gt);
+}
+
+/// Converts `mot/` in `dir` to COCO; gives the summary and, for each object,
+/// the file name of its image and its `track_id`.
+fn mot_to_coco(dir: &TempDir, out: &TempDir) -> (String, Vec<(String, i64)>) {
+    let (code, stdout, stderr) = labelint(&[
+        "convert",
+        s(&dir.path().join("mot")),
+        "--to",
+        "coco",
+        "--out",
+        s(out.path()),
+    ]);
+    assert_eq!(code, 0, "{stderr}");
+    let json = fs::read_to_string(out.path().join("annotations/instances_all.json")).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let images = v["images"].as_array().unwrap();
+    let tracks = v["annotations"].as_array().unwrap().iter().map(|a| {
+        let image = images.iter().find(|i| i["id"] == a["image_id"]).unwrap();
+        let name = image["file_name"].as_str().unwrap().to_string();
+        (name, a["track_id"].as_i64().unwrap())
+    });
+    (stdout, tracks.collect())
+}
+
+#[test]
+fn convert_to_coco_keeps_the_track_ids_of_one_video() {
+    let dir = TempDir::new("mot-to-coco");
+    mot_video(
+        &dir,
+        "v1",
+        "1,42,10,10,20,40,1,1,1\n2,42,12,10,20,40,1,1,1\n",
+    );
+    let out = TempDir::new("mot-to-coco-out");
+    let (summary, tracks) = mot_to_coco(&dir, &out);
+    assert_eq!(tracks.iter().map(|t| t.1).collect::<Vec<_>>(), [42, 42]);
+    assert!(!summary.contains("new id"), "{summary}");
+
+    // The COCO reader keeps them, so stats counts the track.
+    let (code, stdout, _) = labelint(&["stats", s(out.path())]);
+    assert_eq!(code, 0);
+    assert!(stdout.contains("1 track"), "{stdout}");
+}
+
+#[test]
+fn convert_to_coco_numbers_the_tracks_of_several_videos() {
+    let dir = TempDir::new("mots-to-coco");
+    // Both videos have a track 7, and they are two people.
+    mot_video(
+        &dir,
+        "v1",
+        "1,7,10,10,20,40,1,1,1\n2,7,12,10,20,40,1,1,1\n1,9,60,10,20,40,1,1,1\n",
+    );
+    mot_video(&dir, "v2", "1,7,50,50,20,40,1,1,1\n2,7,52,50,20,40,1,1,1\n");
+    let out = TempDir::new("mots-to-coco-out");
+    let (summary, tracks) = mot_to_coco(&dir, &out);
+    let of = |video: &str| -> Vec<i64> {
+        let mine = tracks.iter().filter(|t| t.0.starts_with(video));
+        mine.map(|t| t.1).collect()
+    };
+    assert_eq!(of("v1"), [1, 2, 1]);
+    assert_eq!(of("v2"), [3, 3]);
+    assert!(summary.contains("3 tracks got a new id"), "{summary}");
 }

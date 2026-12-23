@@ -103,7 +103,7 @@ rule reports one of the lines it changed; any other new track issue is a false
 alarm. MOT17 has each video three times (`-DPM`, `-FRCNN`, `-SDP`) with the
 same ground truth; the numbers use the `-SDP` copies.
 
-labelint on main after #183, 40 of each kind, seeds 0, 1 and 2 added up:
+labelint with `track-gap` (#232), 40 of each kind, seeds 0, 1 and 2 added up:
 
 | Planted mistake | Rule | MOT17 (7 videos) | MOT20 (4 videos) |
 | --- | --- | ---: | ---: |
@@ -115,6 +115,7 @@ labelint on main after #183, 40 of each kind, seeds 0, 1 and 2 added up:
 | one box 2.5 to 4 times larger or smaller | `track-jump` | 120/120 | 120/120 |
 | another box in the frame given the id | `repeated-track-id` | 120/120 | 120/120 |
 | the track is `static_person` from one frame on | `track-class-change` | 120/120 | 120/120 |
+| 1 to 3 boxes in the middle of a track left out | `track-gap` | 120/120 | 120/120 |
 | **False alarms** | | **0** | **0** |
 
 Before planting, the track rules report nothing. Two people who walk close
