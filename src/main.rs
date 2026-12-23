@@ -133,6 +133,9 @@ enum FormatArg {
     /// Label Studio JSON or JSON-MIN export
     #[value(name = "labelstudio")]
     LabelStudio,
+    /// LabelMe JSON files, one per image
+    #[value(name = "labelme")]
+    LabelMe,
     /// MOT Challenge tracking ground truth (gt/gt.txt per video)
     Mot,
 }
@@ -146,6 +149,7 @@ impl From<FormatArg> for Format {
             FormatArg::ImageFolder => Format::ImageFolder,
             FormatArg::Cvat => Format::Cvat,
             FormatArg::LabelStudio => Format::LabelStudio,
+            FormatArg::LabelMe => Format::LabelMe,
             FormatArg::Mot => Format::Mot,
         }
     }

@@ -30,6 +30,9 @@ pub enum Format {
     Cvat,
     /// A JSON or JSON-MIN export of Label Studio.
     LabelStudio,
+    /// LabelMe JSON files, one per image.
+    #[serde(rename = "labelme")]
+    LabelMe,
     /// MOT Challenge tracking ground truth: one `gt/gt.txt` per video, with
     /// its frames in `img1/`.
     Mot,
@@ -45,6 +48,7 @@ impl Format {
             Format::ImageFolder => "imagefolder",
             Format::Cvat => "cvat",
             Format::LabelStudio => "labelstudio",
+            Format::LabelMe => "labelme",
             Format::Mot => "mot",
         }
     }

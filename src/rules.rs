@@ -128,8 +128,8 @@ pub enum Rule {
     TrackGap,
     /// Class names could not be found, so class ids cannot be validated.
     NoClassNames,
-    /// A CVAT or Label Studio file holds things labelint does not check, such
-    /// as lines and keypoints.
+    /// A CVAT, Label Studio or LabelMe file holds things labelint does not
+    /// check, such as lines and points.
     NotChecked,
     /// Two images in the same split are (near-)identical.
     DuplicateImage,
@@ -406,7 +406,7 @@ impl Rule {
             Rule::TrackGap => "Track vanishes for 1 to 3 frames and comes back.",
             Rule::NoClassNames => "Class names not found, so class ids cannot be validated.",
             Rule::NotChecked => {
-                "CVAT or Label Studio annotations that labelint does not check, such as lines and keypoints."
+                "CVAT, Label Studio or LabelMe annotations that labelint does not check, such as lines and points."
             }
             Rule::DuplicateImage => "Near-identical images inside one split (--deep).",
             Rule::SplitLeakage => {
@@ -560,7 +560,7 @@ impl Rule {
                 "Add a data.yaml with `names`, or a classes.txt, or pass `--classes FILE`, so that class ids can be checked."
             }
             Rule::NotChecked => {
-                "labelint checks boxes, polygons, ellipses and CVAT's masks, and leaves everything else in the file alone. When a Label Studio task has annotations by several people, it checks the oldest one, which is the only one that Label Studio's YOLO export keeps: pick the right one there before you export."
+                "labelint checks boxes, polygons, ellipses, and the masks of CVAT and LabelMe by their box, and leaves everything else in the file alone. When a Label Studio task has annotations by several people, it checks the oldest one, which is the only one that Label Studio's YOLO export keeps: pick the right one there before you export."
             }
             Rule::DuplicateImage => {
                 "Keep one copy, or make sure the copies have the same labels. Copies inside one split mostly cost training time, but different labels on them teach the model two answers."
