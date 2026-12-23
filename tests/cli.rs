@@ -4849,6 +4849,7 @@ fn lint_labelme_dataset() {
     assert!(out_dir.path().join("labels/all/a.txt").is_file());
 }
 
+#[test]
 fn track_gap_finds_short_gaps_and_respects_cvat_outside() {
     let dir = TempDir::new("track-gap");
     for f in 1..=5u32 {
