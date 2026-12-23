@@ -4792,6 +4792,100 @@ fn embed_says_what_it_needs() {
 }
 
 #[test]
+fn lint_csv_classification_dataset() {
+    let dir = TempDir::new("csv-cls");
+    for (n, name) in ["0001", "0002", "extra"].into_iter().enumerate() {
+        dir.png(&format!("train/{name}.png"), 32, 32, n as u32);
+    }
+    dir.write(
+        "train.csv",
+        "image,labels\n0001.png,cat\n0002.png,dog cat\n0001.png,cat\nghost.png,dog\n",
+    );
+
+    // The folder is recognised, and so is the file.
+    for path in [dir.path().to_path_buf(), dir.path().join("train.csv")] {
+        let (code, report) = json_lint(&[s(&path)]);
+        assert_eq!(code, 1, "{report:#}");
+        assert_eq!(report["summary"]["format"], "csv");
+        assert_eq!(report["summary"]["classes"], 2);
+        assert_eq!(report["summary"]["images"], 4);
+        let issues = report["issues"].as_array().unwrap();
+        let mut found: Vec<(&str, Option<u64>)> = issues
+            .iter()
+            .map(|i| (i["rule"].as_str().unwrap(), i["line"].as_u64()))
+            .collect();
+        found.sort_unstable();
+        assert_eq!(
+            found,
+            [
+                ("duplicate-image", Some(4)),
+                ("missing-image", Some(5)),
+                ("missing-label", None)
+            ]
+        );
+    }
+}
+
+#[test]
+fn split_turns_a_csv_file_into_class_folders() {
+    let dir = TempDir::new("csv-split");
+    let mut csv = String::from("id,breed\n");
+    for n in 0..20u32 {
+        dir.png(&format!("train/{n}.png"), 40, 40, 1000 * n);
+        let class = if n % 2 == 0 {
+            "golden retriever"
+        } else {
+            "pug"
+        };
+        csv.push_str(&format!("{n},{class}\n"));
+    }
+    csv.push_str("ghost,pug\nempty,\n");
+    dir.write("train.csv", &csv);
+    dir.png("train/empty.png", 40, 40, 7);
+
+    let (code, stdout, _) = labelint(&["stats", s(dir.path().join("train.csv").as_path())]);
+    assert_eq!(code, 0);
+    assert!(stdout.contains("images without a class: 1"), "{stdout}");
+
+    let parent = TempDir::new("csv-split-out");
+    let out = parent.path().join("folders");
+    let args = [
+        "split",
+        s(dir.path()),
+        "--ratios",
+        "0.8,0.2",
+        "--group",
+        "none",
+    ];
+    let args = [args.as_slice(), &["--format", "csv", "--out", s(&out)]].concat();
+    let (code, stdout, stderr) = labelint(&args);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(
+        stderr.contains("leaving out 1 image without a class"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("leaving out 1 image whose file does not exist"),
+        "{stderr}"
+    );
+    let (code, report) = json_lint(&[s(&out)]);
+    assert_eq!(code, 0, "{report:#}");
+    assert_eq!(report["summary"]["format"], "imagefolder");
+    assert_eq!(report["summary"]["images"], 20);
+    assert_eq!(report["summary"]["classes"], 2);
+    for split in ["train", "val"] {
+        assert!(out.join(split).join("golden retriever").is_dir());
+    }
+
+    // An image in two classes has no folder to go to.
+    dir.write("train.csv", "image,labels\n0,cat dog\n");
+    let again = parent.path().join("again");
+    let (code, _, stderr) = labelint(&["split", s(dir.path()), "--out", s(&again)]);
+    assert_eq!(code, 2);
+    assert!(stderr.contains("one class folder only"), "{stderr}");
+}
+
+#[test]
 fn lint_labelme_dataset() {
     let dir = TempDir::new("labelme");
     dir.png("a.png", 100, 100, 1);

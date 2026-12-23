@@ -128,6 +128,8 @@ enum FormatArg {
     /// One folder per class (classification)
     #[value(name = "imagefolder")]
     ImageFolder,
+    /// Classification labels in a CSV file next to an image folder
+    Csv,
     /// CVAT for images or video 1.1 (annotations.xml)
     Cvat,
     /// Label Studio JSON or JSON-MIN export
@@ -147,6 +149,7 @@ impl From<FormatArg> for Format {
             FormatArg::Coco => Format::Coco,
             FormatArg::Voc => Format::Voc,
             FormatArg::ImageFolder => Format::ImageFolder,
+            FormatArg::Csv => Format::Csv,
             FormatArg::Cvat => Format::Cvat,
             FormatArg::LabelStudio => Format::LabelStudio,
             FormatArg::LabelMe => Format::LabelMe,
@@ -909,11 +912,11 @@ fn write_class_stats(out: &mut dyn Write, s: &labelint::stats::Stats, p: &Palett
         s.classes.len()
     )?;
     if s.background_images > 0 {
-        writeln!(
-            out,
-            "images outside class folders (no class): {}",
-            group_digits(s.background_images)
-        )?;
+        let what = match s.format {
+            Format::ImageFolder => "images outside class folders (no class)",
+            _ => "images without a class",
+        };
+        writeln!(out, "{what}: {}", group_digits(s.background_images))?;
     }
     let splits: Vec<&str> = s.splits.iter().map(|sp| sp.name.as_str()).collect();
     let heading = |name: &str| if name.is_empty() { "images" } else { name }.to_string();
@@ -1218,19 +1221,26 @@ fn split(args: SplitArgs) -> Result<ExitCode> {
     if class_folders {
         let Some(dir) = &args.out else {
             bail!(
-                "split copies a dataset of class folders into a new one; say where with --out DIR"
+                "split copies a classification dataset into the class folders of a new one; say where with --out DIR"
             );
         };
         labelint::split::check_class_folders(&ds, dir)?;
+        let without_class = match ds.format {
+            Format::ImageFolder => "outside the class folders",
+            _ => "without a class",
+        };
         let all = ds.items.len();
         ds.items.retain(|item| !item.labels.is_empty());
+        let labelled = ds.items.len();
+        ds.items.retain(|item| item.image_exists);
         // Pictures such as `.gif`, which neither labelint nor torchvision reads.
         let unread = |i: &&labelint::Issue| {
             let file = i.file.as_deref().unwrap_or_default();
             i.rule == Rule::IgnoredImageFile && !labelint::model::is_image(Path::new(file))
         };
         for (n, why) in [
-            (all - ds.items.len(), "outside the class folders"),
+            (all - labelled, without_class),
+            (labelled - ds.items.len(), "whose file does not exist"),
             (
                 ds.issues.iter().filter(unread).count(),
                 "of a type torchvision does not load",

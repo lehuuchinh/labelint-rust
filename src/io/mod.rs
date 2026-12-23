@@ -1,6 +1,7 @@
 //! Loading datasets from disk.
 
 mod coco;
+mod csv;
 mod cvat;
 mod folder;
 mod labelme;
@@ -56,6 +57,7 @@ pub fn load(path: &Path, opts: &LoadOptions) -> Result<Dataset> {
         Format::Coco => coco::load(path, opts),
         Format::Voc => voc::load(path, opts),
         Format::ImageFolder => folder::load(path, opts),
+        Format::Csv => csv::load(path, opts),
         Format::Cvat => cvat::load(path, opts),
         Format::LabelStudio => labelstudio::load(path, opts),
         Format::LabelMe => labelme::load(path, opts),
@@ -80,8 +82,9 @@ fn detect_format_inner(path: &Path, probe_subfolders: bool) -> Result<Format> {
             Some("json") => Ok(Format::Coco),
             Some("xml") if cvat::is_cvat(path) => Ok(Format::Cvat),
             Some("txt") if mot::is_gt_file(path) => Ok(Format::Mot),
+            Some("csv") => Ok(Format::Csv),
             _ => Err(Error::Invalid(format!(
-                "cannot tell the format of `{}`; pass a dataset directory, a data.yaml, a COCO, Label Studio or LabelMe .json, a CVAT .xml or a MOT gt/gt.txt",
+                "cannot tell the format of `{}`; pass a dataset directory, a data.yaml, a COCO, Label Studio or LabelMe .json, a CVAT .xml, a .csv with the class of each image or a MOT gt/gt.txt",
                 path.display()
             ))),
         };
@@ -146,6 +149,9 @@ fn detect_format_inner(path: &Path, probe_subfolders: bool) -> Result<Format> {
     if folder::looks_like(path) {
         return Ok(Format::ImageFolder);
     }
+    if csv::looks_like(path) {
+        return Ok(Format::Csv);
+    }
     // Stanford Dogs and CUB-200 keep their class folders in `images/`. Read as
     // YOLO, every image would lack a label.
     let images = path.join("images");
@@ -160,7 +166,7 @@ fn detect_format_inner(path: &Path, probe_subfolders: bool) -> Result<Format> {
         return Ok(Format::Yolo);
     }
     let mut message = format!(
-        "cannot detect the dataset format of `{}`; use --format yolo|coco|voc|imagefolder|cvat|labelstudio|labelme|mot",
+        "cannot detect the dataset format of `{}`; use --format yolo|coco|voc|imagefolder|csv|cvat|labelstudio|labelme|mot",
         path.display()
     );
     if probe_subfolders {

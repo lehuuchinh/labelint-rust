@@ -440,6 +440,7 @@ pub(crate) fn locate(format: Format, item: &Item, ann: &Annotation) -> Where {
         | Format::Voc
         | Format::Cvat
         | Format::ImageFolder
+        | Format::Csv
         | Format::LabelMe
         | Format::Mot => Where {
             file,
@@ -545,6 +546,7 @@ fn check_item(ctx: &Ctx<'_>, item: &Item) -> Vec<Issue> {
     if item.label_missing {
         let msg = match ctx.ds.format {
             Format::ImageFolder => "image is not in a class folder, so it has no class",
+            Format::Csv => "image is not listed in the CSV file, so it has no class",
             Format::LabelStudio => {
                 "task has no annotation; a YOLO export writes an empty label file for it, so it trains as an image without objects"
             }
