@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use rayon::prelude::*;
 
 use crate::error::{Error, Result};
-use crate::model::{Dataset, Item, display_path};
+use crate::model::{Dataset, Format, Item, display_path};
 use crate::progress::Progress;
 
 /// A small deterministic PRNG (SplitMix64), so splits are reproducible.
@@ -347,8 +347,22 @@ pub fn write_lists(
 /// differ only in case are refused, as Windows and macOS would mix their
 /// images in one folder.
 pub fn check_class_folders(ds: &Dataset, out: &Path) -> Result<()> {
+    if let Some(item) = ds.items.iter().find(|i| i.labels.len() > 1) {
+        return Err(Error::Invalid(format!(
+            "`{}` has {} classes, and an image can be in one class folder only",
+            item.rel_name,
+            item.labels.len()
+        )));
+    }
     let mut names: HashMap<String, &str> = HashMap::new();
     for class in &ds.classes {
+        let bad = |c: char| c.is_control() || r#"<>:"/\|?*"#.contains(c);
+        if class.name.contains(bad) || class.name.ends_with('.') {
+            return Err(Error::Invalid(format!(
+                "the class `{}` cannot be the name of a folder; rename it first",
+                class.name
+            )));
+        }
         if let Some(other) = names.insert(class.name.to_lowercase(), &class.name) {
             return Err(Error::Invalid(format!(
                 "the class folders `{other}` and `{}` differ only in case, so Windows and macOS would mix them in one folder; rename one first",
@@ -403,6 +417,8 @@ pub fn write_class_folders(
         .flat_map(|(_, items)| items)
         .flat_map(|&i| ds.items[i].labels.iter().copied())
         .collect();
+    let class_names: HashMap<i64, &str> =
+        ds.classes.iter().map(|c| (c.id, c.name.as_str())).collect();
     let mut dirs = Vec::new();
     let mut copies: Vec<(&Path, PathBuf)> = Vec::new();
     for (name, items) in plan {
@@ -414,7 +430,17 @@ pub fn write_class_folders(
         let mut taken = HashSet::new();
         for &i in items {
             let item = &ds.items[i];
-            copies.push((&item.image_path, dir.join(free_name(item, &mut taken))));
+            // The images of class folders are in their folder already.
+            let class = item.labels.first().and_then(|id| class_names.get(id));
+            let name = match (ds.format, class) {
+                (Format::ImageFolder, _) | (_, None) => item.rel_name.clone(),
+                (_, Some(class)) => {
+                    let file = item.rel_name.rsplit('/').next().unwrap_or_default();
+                    format!("{class}/{file}")
+                }
+            };
+            let name = free_name(name, &item.split, &mut taken);
+            copies.push((&item.image_path, dir.join(name)));
         }
         dirs.push(dir);
     }
@@ -435,12 +461,11 @@ pub fn write_class_folders(
 /// an image of another split has `taken` it (compared without case, as
 /// Windows and macOS do). Then the old split goes in front of the file name,
 /// and a number after it if that is taken too.
-fn free_name(item: &Item, taken: &mut HashSet<String>) -> String {
-    let name = &item.rel_name;
+fn free_name(name: String, split: &str, taken: &mut HashSet<String>) -> String {
     if taken.insert(name.to_lowercase()) {
-        return name.clone();
+        return name;
     }
-    let (folder, file) = name.rsplit_once('/').unwrap_or(("", name));
+    let (folder, file) = name.rsplit_once('/').unwrap_or(("", &name));
     let (stem, ext) = file.rsplit_once('.').unwrap_or((file, ""));
     let mut n = 1;
     loop {
@@ -449,7 +474,7 @@ fn free_name(item: &Item, taken: &mut HashSet<String>) -> String {
         } else {
             format!("_{n}")
         };
-        let free = format!("{folder}/{}_{stem}{number}.{ext}", item.split);
+        let free = format!("{folder}/{split}_{stem}{number}.{ext}");
         if taken.insert(free.to_lowercase()) {
             return free;
         }

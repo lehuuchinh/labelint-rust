@@ -81,7 +81,7 @@ fn detect_format_inner(path: &Path, probe_subfolders: bool) -> Result<Format> {
             Some("txt") if mot::is_gt_file(path) => Ok(Format::Mot),
             Some("csv") => Ok(Format::Csv),
             _ => Err(Error::Invalid(format!(
-                "cannot tell the format of `{}`; pass a dataset directory, a data.yaml, a COCO or Label Studio .json, a CVAT .xml or a MOT gt/gt.txt",
+                "cannot tell the format of `{}`; pass a dataset directory, a data.yaml, a COCO or Label Studio .json, a CVAT .xml, a .csv with the class of each image or a MOT gt/gt.txt",
                 path.display()
             ))),
         };
@@ -123,6 +123,9 @@ fn detect_format_inner(path: &Path, probe_subfolders: bool) -> Result<Format> {
     // folders does not make them a YOLO dataset.
     if folder::looks_like(path) {
         return Ok(Format::ImageFolder);
+    }
+    if csv::looks_like(path) {
+        return Ok(Format::Csv);
     }
     // Stanford Dogs and CUB-200 keep their class folders in `images/`. Read as
     // YOLO, every image would lack a label.
