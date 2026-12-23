@@ -161,6 +161,11 @@ fn detect_format_inner(path: &Path, probe_subfolders: bool) -> Result<Format> {
     if mot::looks_like(path) {
         return Ok(Format::Mot);
     }
+    // Tiny ImageNet: class folders in `train/`, but `val/images/` and
+    // `test/images/` look like YOLO.
+    if folder::is_tiny_imagenet(path) {
+        return Ok(Format::ImageFolder);
+    }
     // Before the loose YOLO signs below: a `classes.txt` next to the class
     // folders does not make them a YOLO dataset.
     if folder::looks_like(path) {

@@ -6,6 +6,14 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Tiny ImageNet is read as a classification dataset: `train/` as class
+  folders, and the class of each image of `val/` from
+  `val/val_annotations.txt`. Before, `labelint lint tiny-imagenet-200` read it
+  as a YOLO dataset and reported every image as unlabelled. `test/`, whose
+  classes are not known, is left out. (#246)
+
 ## [0.18.0] - 2026-12-23
 
 ### Added

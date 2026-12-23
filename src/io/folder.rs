@@ -63,11 +63,129 @@ fn ignored_picture_ext(path: &Path) -> Option<String> {
     }
 }
 
+/// Whether `root` is Tiny ImageNet: class folders in `train/` and a
+/// `val/val_annotations.txt` that names the class of each image of `val/`.
+pub(crate) fn is_tiny_imagenet(root: &Path) -> bool {
+    let train = root.join("train");
+    if !train.is_dir() || !root.join("val").join("val_annotations.txt").is_file() {
+        return false;
+    }
+    let classes = subdirs(&train)
+        .into_iter()
+        .filter(|dir| has_image(dir, 3))
+        .count();
+    classes >= 2
+}
+
+/// Loads Tiny ImageNet: `train/` as class folders, and the class of each image
+/// of `val/` from the second column of `val/val_annotations.txt`. `test/` has no
+/// known classes and is left out.
+fn load_tiny_imagenet(root: &Path) -> Result<Dataset> {
+    let train = root.join("train");
+    let val = root.join("val");
+    let annotations = val.join("val_annotations.txt");
+    let text = fs::read_to_string(&annotations).map_err(|e| Error::io(&annotations, e))?;
+    // (image file name, class, line number)
+    let mut rows: Vec<(String, String, usize)> = Vec::new();
+    for (i, line) in text.lines().enumerate() {
+        let mut cols = line.split('\t');
+        if let (Some(image), Some(class)) = (cols.next(), cols.next())
+            && !image.trim().is_empty()
+            && !class.trim().is_empty()
+        {
+            rows.push((image.trim().to_owned(), class.trim().to_owned(), i + 1));
+        }
+    }
+
+    let train_classes = subdirs(&train);
+    let mut names: BTreeSet<String> = train_classes.iter().map(|d| dir_name(d)).collect();
+    names.extend(rows.iter().map(|(_, class, _)| class.clone()));
+    let mut ds = Dataset::new(Format::ImageFolder, root.to_path_buf());
+    ds.classes = names
+        .iter()
+        .enumerate()
+        .map(|(i, name)| Class {
+            id: i as i64,
+            name: name.clone(),
+        })
+        .collect();
+    ds.classes_known = true;
+    let id_of = |name: &str| names.iter().position(|n| n == name).map(|i| i as i64);
+
+    for class_dir in &train_classes {
+        let id = id_of(&dir_name(class_dir));
+        let files = walk_files(class_dir);
+        for path in &files {
+            if let Some(ext) = ignored_picture_ext(path) {
+                ds.issues.push(
+                    Issue::new(
+                        Rule::IgnoredImageFile,
+                        format!(
+                            "torchvision's ImageFolder skips `.{ext}` files; convert it to JPEG or PNG"
+                        ),
+                    )
+                    .file(display_path(path)),
+                );
+            }
+        }
+        for path in files.into_iter().filter(|p| is_image(p)) {
+            let rel = path.strip_prefix(&train).unwrap_or(&path);
+            ds.items.push(Item {
+                split: String::from("train"),
+                rel_name: display_path(rel),
+                image_path: path,
+                image_exists: true,
+                labels: id.into_iter().collect(),
+                ..Item::default()
+            });
+        }
+    }
+
+    for (image, class, line) in rows {
+        let in_images = val.join("images").join(&image);
+        let path = if in_images.is_file() {
+            in_images
+        } else {
+            val.join(&image)
+        };
+        let exists = path.is_file();
+        if !exists {
+            ds.issues.push(
+                Issue::new(
+                    Rule::MissingImage,
+                    format!("image `{}` does not exist", display_path(&path)),
+                )
+                .at(display_path(&annotations), Some(line)),
+            );
+        }
+        let rel = path.strip_prefix(&val).unwrap_or(&path);
+        ds.items.push(Item {
+            split: String::from("val"),
+            rel_name: display_path(rel),
+            image_path: path,
+            image_exists: exists,
+            label_path: Some(annotations.clone()),
+            labels: id_of(&class).into_iter().collect(),
+            ..Item::default()
+        });
+    }
+    if ds.items.iter().all(|i| i.labels.is_empty()) {
+        return Err(Error::Invalid(format!(
+            "no labelled images in the Tiny ImageNet dataset `{}`",
+            root.display()
+        )));
+    }
+    Ok(ds)
+}
+
 pub(crate) fn load(root: &Path, opts: &LoadOptions) -> Result<Dataset> {
     if opts.classes_file.is_some() {
         return Err(Error::Invalid(String::from(
             "--classes is not used with class folders: the class names are the folder names",
         )));
+    }
+    if is_tiny_imagenet(root) {
+        return load_tiny_imagenet(root);
     }
     if !root.is_dir() {
         return Err(Error::Invalid(format!(
@@ -523,6 +641,46 @@ mod tests {
         assert!(looks_like(&t.0));
         let ds = load(&t.0, &LoadOptions::default()).unwrap();
         assert_eq!(ds.items[0].rel_name, "n01/images/a.JPEG");
+    }
+
+    #[test]
+    fn reads_tiny_imagenet_layout() {
+        let t = Tmp::new("tiny-imagenet");
+        t.touch("train/n01/images/n01_0.JPEG");
+        t.touch("train/n01/n01_boxes.txt");
+        t.touch("train/n02/images/n02_0.JPEG");
+        t.touch("train/n02/n02_boxes.txt");
+        t.touch("val/images/val_0.JPEG");
+        t.touch("val/images/val_1.JPEG");
+        fs::write(
+            t.0.join("val/val_annotations.txt"),
+            "val_0.JPEG\tn02\t0\t1\t2\t3\nval_1.JPEG\tn01\t4\t5\t6\t7\n",
+        )
+        .unwrap();
+        t.touch("test/images/test_0.JPEG");
+        t.touch("wnids.txt");
+
+        assert_eq!(crate::io::detect_format(&t.0).unwrap(), Format::ImageFolder);
+        let ds = crate::io::load(&t.0, &LoadOptions::default()).unwrap();
+        assert_eq!(ds.format, Format::ImageFolder);
+        let names: Vec<&str> = ds.classes.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["n01", "n02"]);
+        assert_eq!(ds.splits(), ["train", "val"]);
+        let mut got: Vec<(String, String, Vec<i64>)> = ds
+            .items
+            .iter()
+            .map(|i| (i.split.clone(), i.rel_name.clone(), i.labels.clone()))
+            .collect();
+        got.sort();
+        assert_eq!(
+            got,
+            [
+                ("train".into(), "n01/images/n01_0.JPEG".into(), vec![0]),
+                ("train".into(), "n02/images/n02_0.JPEG".into(), vec![1]),
+                ("val".into(), "images/val_0.JPEG".into(), vec![1]),
+                ("val".into(), "images/val_1.JPEG".into(), vec![0]),
+            ]
+        );
     }
 
     #[test]
