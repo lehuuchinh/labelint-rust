@@ -1,6 +1,7 @@
 //! Small file-system helpers.
 
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 
 /// Directory depth at which walking stops, as a guard against symlink loops.
@@ -42,6 +43,38 @@ fn walk(dir: &Path, depth: usize, files: &mut Vec<PathBuf>) {
             files.push(path);
         }
     }
+}
+
+/// User cache directory for labelint, outside any dataset folder.
+pub fn cache_dir() -> Option<PathBuf> {
+    let var = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty());
+    let base = var("XDG_CACHE_HOME").map(PathBuf::from).or_else(|| {
+        #[cfg(windows)]
+        if let Some(dir) = var("LOCALAPPDATA") {
+            return Some(PathBuf::from(dir));
+        }
+        std::env::home_dir().map(|h| h.join(".cache"))
+    })?;
+    Some(base.join("labelint"))
+}
+
+/// Writes `bytes` to `path` via a sibling temporary file and rename, so a
+/// crash or concurrent reader never sees a half-written file.
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("cache");
+    let tmp = path.with_file_name(format!(".{name}.tmp.{}", std::process::id()));
+    if let Err(err) = fs::write(&tmp, bytes) {
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
+    }
+    if let Err(err) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
+    }
+    Ok(())
 }
 
 #[cfg(test)]

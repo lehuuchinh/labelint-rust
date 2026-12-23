@@ -233,6 +233,9 @@ struct LintArgs {
     /// facebook/dinov2-small [default: the copy in the Hugging Face cache]
     #[arg(long, value_name = "FILE", requires = "embed")]
     embed_model: Option<PathBuf>,
+    /// Do not read or write the --embed vector cache
+    #[arg(long, requires = "embed")]
+    no_embed_cache: bool,
     /// Write the report to FILE instead of standard output
     #[arg(long, value_name = "FILE")]
     output_file: Option<PathBuf>,
@@ -576,7 +579,12 @@ fn lint(args: &LintArgs, p: &Palette) -> Result<ExitCode> {
         }
     }
     if let Some(model) = &embed_model {
-        issues.extend(labelint::suspect::check(&ds, model, opts.progress)?);
+        issues.extend(labelint::suspect::check_with_cache(
+            &ds,
+            model,
+            opts.progress,
+            !args.no_embed_cache,
+        )?);
     }
     labelint::lint::sort_issues(&mut issues);
     issues.retain(|i| !allowed.contains(&i.rule));
