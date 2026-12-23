@@ -551,11 +551,18 @@ fn data_yaml(ds: &Dataset, map: &HashMap<i64, i64>, out: &Path, kind: YoloKind) 
     }
     if let YoloKind::Pose(k, dims) = kind {
         y.push_str(&format!("kpt_shape: [{k}, {dims}]\n"));
+        let flip = (ds.flip_idx.len() == k)
+            .then(|| ds.flip_idx.clone())
+            .or_else(|| {
+                (ds.kpt_names.len() == k)
+                    .then(|| crate::pose::flip_idx_from_names(&ds.kpt_names))
+                    .flatten()
+            });
+        if let Some(idx) = flip {
+            let list: Vec<String> = idx.iter().map(usize::to_string).collect();
+            y.push_str(&format!("flip_idx: [{}]\n", list.join(", ")));
+        }
         if ds.kpt_names.len() == k {
-            if let Some(idx) = crate::pose::flip_idx_from_names(&ds.kpt_names) {
-                let list: Vec<String> = idx.iter().map(usize::to_string).collect();
-                y.push_str(&format!("flip_idx: [{}]\n", list.join(", ")));
-            }
             let mut kpt_classes: BTreeSet<i64> = ds
                 .items
                 .iter()
