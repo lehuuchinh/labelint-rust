@@ -4,8 +4,9 @@
 
 labelint tìm lỗi trong dataset ảnh trước khi bạn mang đi huấn luyện. Công cụ
 đọc được dataset phát hiện vật thể ở định dạng YOLO, COCO và Pascal VOC, file
-xuất từ CVAT và Label Studio, video theo dõi đối tượng ở định dạng MOT, cùng
-dataset phân loại ảnh xếp theo thư mục lớp.
+của CVAT, Label Studio và LabelMe, mask cho bài toán phân đoạn ngữ nghĩa
+(semantic segmentation), video theo dõi đối tượng ở định dạng MOT, cùng dataset
+phân loại ảnh xếp theo thư mục lớp hoặc ghi trong file CSV.
 Đây là một file chạy duy nhất, không cần GPU và không cần cài gì thêm.
 
 Những lỗi này thường không làm chương trình huấn luyện dừng lại, nên rất khó
