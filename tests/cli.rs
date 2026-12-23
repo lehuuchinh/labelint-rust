@@ -4790,3 +4790,81 @@ fn embed_says_what_it_needs() {
         "{err}"
     );
 }
+
+/// A MOT video with two frames and the given lines in its `gt.txt`.
+fn mot_video(dir: &TempDir, name: &str, gt: &str) {
+    for f in 1..=2u32 {
+        dir.png(&format!("mot/{name}/img1/{f:06}.jpg"), 100, 100, f);
+    }
+    dir.write(
+        &format!("mot/{name}/seqinfo.ini"),
+        &format!(
+            "[Sequence]\nname={name}\nimDir=img1\nframeRate=30\nseqLength=2\nimWidth=100\nimHeight=100\nimExt=.jpg\n"
+        ),
+    );
+    dir.write(&format!("mot/{name}/gt/labels.txt"), "pedestrian\n");
+    dir.write(&format!("mot/{name}/gt/gt.txt"), gt);
+}
+
+/// Converts `mot/` in `dir` to COCO; gives the summary and, for each object,
+/// the file name of its image and its `track_id`.
+fn mot_to_coco(dir: &TempDir, out: &TempDir) -> (String, Vec<(String, i64)>) {
+    let (code, stdout, stderr) = labelint(&[
+        "convert",
+        s(&dir.path().join("mot")),
+        "--to",
+        "coco",
+        "--out",
+        s(out.path()),
+    ]);
+    assert_eq!(code, 0, "{stderr}");
+    let json = fs::read_to_string(out.path().join("annotations/instances_all.json")).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let images = v["images"].as_array().unwrap();
+    let tracks = v["annotations"].as_array().unwrap().iter().map(|a| {
+        let image = images.iter().find(|i| i["id"] == a["image_id"]).unwrap();
+        let name = image["file_name"].as_str().unwrap().to_string();
+        (name, a["track_id"].as_i64().unwrap())
+    });
+    (stdout, tracks.collect())
+}
+
+#[test]
+fn convert_to_coco_keeps_the_track_ids_of_one_video() {
+    let dir = TempDir::new("mot-to-coco");
+    mot_video(
+        &dir,
+        "v1",
+        "1,42,10,10,20,40,1,1,1\n2,42,12,10,20,40,1,1,1\n",
+    );
+    let out = TempDir::new("mot-to-coco-out");
+    let (summary, tracks) = mot_to_coco(&dir, &out);
+    assert_eq!(tracks.iter().map(|t| t.1).collect::<Vec<_>>(), [42, 42]);
+    assert!(!summary.contains("new id"), "{summary}");
+
+    // The COCO reader keeps them, so stats counts the track.
+    let (code, stdout, _) = labelint(&["stats", s(out.path())]);
+    assert_eq!(code, 0);
+    assert!(stdout.contains("1 track"), "{stdout}");
+}
+
+#[test]
+fn convert_to_coco_numbers_the_tracks_of_several_videos() {
+    let dir = TempDir::new("mots-to-coco");
+    // Both videos have a track 7, and they are two people.
+    mot_video(
+        &dir,
+        "v1",
+        "1,7,10,10,20,40,1,1,1\n2,7,12,10,20,40,1,1,1\n1,9,60,10,20,40,1,1,1\n",
+    );
+    mot_video(&dir, "v2", "1,7,50,50,20,40,1,1,1\n2,7,52,50,20,40,1,1,1\n");
+    let out = TempDir::new("mots-to-coco-out");
+    let (summary, tracks) = mot_to_coco(&dir, &out);
+    let of = |video: &str| -> Vec<i64> {
+        let mine = tracks.iter().filter(|t| t.0.starts_with(video));
+        mine.map(|t| t.1).collect()
+    };
+    assert_eq!(of("v1"), [1, 2, 1]);
+    assert_eq!(of("v2"), [3, 3]);
+    assert!(summary.contains("3 tracks got a new id"), "{summary}");
+}
