@@ -134,9 +134,9 @@ struct Binary {
 }
 
 /// Finds the masks with 0 and 255 only. When 255 is next to a class id above
-/// 0 in any mask, it marks pixels to leave out, as it should, and there are
-/// none. JPEG masks count as well when nearly all their pixels are close to
-/// one of the two.
+/// 0 in a good mask, it marks pixels to leave out, as it should, and there
+/// are none. JPEG masks count as well when nearly all their pixels are close
+/// to one of the two.
 fn binary_masks(ds: &Dataset) -> Binary {
     let mut out = Binary {
         items: Vec::new(),
@@ -146,26 +146,33 @@ fn binary_masks(ds: &Dataset) -> Binary {
         let Some(mask) = item.mask.as_ref().filter(|m| m.colours == 0) else {
             continue;
         };
-        let (mut zero, mut ignored) = (false, false);
-        let (mut other, mut all) = (0, 0);
         let near = mask.lossy.is_some();
+        let (mut zero, mut ignored) = (false, false);
+        let (mut classes, mut undefined, mut all) = (0, 0, 0);
         for (&value, &n) in &mask.pixels {
             all += n;
-            // A `label_mapping` to 255 leaves pixels out on purpose.
-            match ds.mask_values.mapping.get(&value).unwrap_or(&value) {
-                &IGNORED if value != IGNORED => {}
-                &IGNORED => ignored = true,
+            let mapped = ds.mask_values.mapping.get(&value).copied();
+            match mapped.unwrap_or(value) {
+                // A `label_mapping` to 255 leaves pixels out on purpose.
+                IGNORED if value != IGNORED => {}
+                IGNORED => ignored = true,
                 0 => zero = true,
-                &v if near && v < JPEG_NOISE => zero = true,
-                &v if near && v > IGNORED - JPEG_NOISE => ignored = true,
-                _ => other += n,
+                v if near && v < JPEG_NOISE => zero = true,
+                v if near && v > IGNORED - JPEG_NOISE => ignored = true,
+                _ if !near && matches!(meaning(ds, value), Meaning::Class(_)) => classes += n,
+                _ => undefined += n,
             }
         }
-        let has_classes = other > 0 && (mask.lossy.is_none() || other * 50 > all);
-        if has_classes && ignored {
+        // Ids that are not defined say that something else is wrong here,
+        // such as smoothed edges, apart from the few that JPEG makes.
+        if undefined > 0 && (!near || undefined * 50 > all) {
+            out.all = false;
+            continue;
+        }
+        if classes > 0 && ignored {
             return Binary::default();
         }
-        out.all &= !has_classes;
+        out.all &= classes == 0;
         if zero && ignored {
             out.items.push(i);
         }
@@ -208,10 +215,15 @@ pub(crate) fn check(ds: &Dataset) -> Vec<Issue> {
             let issue = Issue::new(Rule::BinaryMask255, message);
             out.push(issue.file(ds.items[i].label_display()).on(i));
         } else {
-            // The others show which ids mark objects here.
-            let some = binary.items.iter().map(|&i| {
+            // A JPEG among them is reported as `lossy-mask`, and has to be
+            // written again anyway.
+            let some = binary.items.iter().filter(|&&i| {
+                let mask = ds.items[i].mask.as_ref();
+                mask.is_some_and(Mask::has_ids)
+            });
+            let some = some.map(|&i| {
                 let message = format!(
-                    "mask holds only 0 and 255, while other masks mark objects with class ids; {trainers} 255, so write the object as its class id"
+                    "mask holds only 0 and 255, unlike others, and {trainers} 255, so its object is never learned; write it as its class id"
                 );
                 let mut issue = Issue::new(Rule::BinaryMask255, message);
                 issue.severity = Severity::Warning;
@@ -834,6 +846,24 @@ mod tests {
         assert_eq!(rules(&ds), [(Rule::BinaryMask255, Some(1))]);
         assert_eq!(check(&ds)[0].severity, Severity::Warning);
         assert!(classes_are_clear(&ds));
+        // One issue is enough for a JPEG.
+        let jpeg = Mask {
+            lossy: Some("JPEG"),
+            ..binary()
+        };
+        let good = mask(&[(0, 99), (1, 1)]);
+        let ds = dataset(&["polyp"], vec![good, jpeg]);
+        assert_eq!(rules(&ds), [(Rule::LossyMask, Some(1))]);
+        // 255 in a mask with smoothed edges does not show how it is meant.
+        let smoothed = mask(&[(0, 80), (64, 3), (191, 3), (255, 14)]);
+        let ds = dataset(&["polyp"], vec![smoothed, binary()]);
+        assert_eq!(
+            rules(&ds),
+            [
+                (Rule::BinaryMask255, Some(1)),
+                (Rule::ClassOutOfRange, Some(0))
+            ]
+        );
 
         // JPEG blurs the two values.
         let blurred = Mask {
