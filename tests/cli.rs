@@ -2350,7 +2350,7 @@ fn stats_and_rules_commands() {
     let (code, stdout, _) = labelint(&["rules"]);
     assert_eq!(code, 0);
     let line_count = stdout.lines().count();
-    assert_eq!(line_count, 49);
+    assert_eq!(line_count, 50);
     assert!(stdout.contains("split-leakage") && stdout.contains("wrong-class"));
 
     let (code, stdout, _) = labelint(&["rules", "--output", "json"]);
@@ -4788,6 +4788,54 @@ fn embed_says_what_it_needs() {
     assert!(
         err.contains("not the model.safetensors of facebook/dinov2-small"),
         "{err}"
+    );
+}
+
+#[test]
+fn track_gap_finds_short_gaps_and_respects_cvat_outside() {
+    let dir = TempDir::new("track-gap");
+    for f in 1..=5u32 {
+        dir.png(&format!("mot/v1/img1/{f:06}.jpg"), 100, 100, f);
+    }
+    dir.write("mot/v1/seqinfo.ini", "[Sequence]\nname=v1\nimDir=img1\nframeRate=30\nseqLength=5\nimWidth=100\nimHeight=100\nimExt=.jpg\n");
+    dir.write("mot/v1/gt/labels.txt", "pedestrian\n");
+    // Track 1 is in frames 1, 2, 4, 5 (missing frame 3).
+    dir.write(
+        "mot/v1/gt/gt.txt",
+        "1,1,10,10,20,40,1,1,1\n2,1,12,10,20,40,1,1,1\n4,1,16,10,20,40,1,1,1\n5,1,18,10,20,40,1,1,1\n",
+    );
+    let (code, stdout, stderr) = labelint(&["lint", s(&dir.path().join("mot")), "-o", "json"]);
+    assert_eq!(code, 0, "{stderr}");
+    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let issues = report["issues"].as_array().unwrap();
+    assert!(
+        issues.iter().any(|i| i["rule"] == "track-gap"),
+        "expected track-gap in {issues:?}"
+    );
+
+    // CVAT for video with outside="1" on frame 2 must not report track-gap.
+    for f in 0..4u32 {
+        dir.png(&format!("cvat/frame_{f:06}.png"), 100, 100, f);
+    }
+    dir.write(
+        "cvat/annotations.xml",
+        r#"<annotations>
+  <meta><task><size>4</size><original_size><width>100</width><height>100</height></original_size></task></meta>
+  <track id="0" label="person">
+    <box frame="0" outside="0" occluded="0" keyframe="1" xtl="10" ytl="10" xbr="30" ybr="50"/>
+    <box frame="1" outside="0" occluded="0" keyframe="1" xtl="12" ytl="10" xbr="32" ybr="50"/>
+    <box frame="2" outside="1" occluded="0" keyframe="1" xtl="14" ytl="10" xbr="34" ybr="50"/>
+    <box frame="3" outside="0" occluded="0" keyframe="1" xtl="16" ytl="10" xbr="36" ybr="50"/>
+  </track>
+</annotations>"#,
+    );
+    let (code, stdout, stderr) = labelint(&["lint", s(&dir.path().join("cvat")), "-o", "json"]);
+    assert_eq!(code, 0, "{stderr}");
+    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let issues = report["issues"].as_array().unwrap();
+    assert!(
+        !issues.iter().any(|i| i["rule"] == "track-gap"),
+        "unexpected track-gap in {issues:?}"
     );
 }
 
