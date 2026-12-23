@@ -56,55 +56,119 @@ const OBJECT_COLUMNS: [&str; 7] = [
     "segmentation",
 ];
 
+/// How a CSV file stores the classes of each row.
+#[derive(Debug, Clone, PartialEq)]
+enum ClassColumns {
+    Single(usize),
+    Several(usize),
+    OneHot(Vec<usize>),
+}
+
 /// Where a CSV file keeps what.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 struct Columns {
     image: usize,
-    class: usize,
-    /// Whether a cell of `class` can hold several classes.
-    several: bool,
+    class: ClassColumns,
     split: Option<usize>,
 }
 
 impl Columns {
-    /// Finds the columns by their names. When only the image has a known
-    /// name and there is one other column, that is the class (`id,breed`),
-    /// unless `strict`.
-    fn find(headers: &csv::StringRecord, strict: bool) -> std::result::Result<Columns, String> {
-        let names: Vec<String> = headers
+    fn normalized_headers(headers: &csv::StringRecord) -> Vec<String> {
+        headers
             .iter()
             .map(|h| {
                 let plain = h.chars().filter(|c| !matches!(c, ' ' | '_' | '-'));
                 plain.flat_map(char::to_lowercase).collect()
             })
-            .collect();
-        let find = |wanted: &[&str]| {
-            wanted
-                .iter()
-                .find_map(|w| names.iter().position(|n| n == w))
-        };
-        if let Some(i) = find(&OBJECT_COLUMNS) {
+            .collect()
+    }
+
+    fn find_header(names: &[String], wanted: &[&str]) -> Option<usize> {
+        wanted
+            .iter()
+            .find_map(|w| names.iter().position(|n| n == w))
+    }
+
+    fn image_and_split(
+        headers: &csv::StringRecord,
+    ) -> std::result::Result<(usize, Option<usize>), String> {
+        let names = Self::normalized_headers(headers);
+        if let Some(i) = Self::find_header(&names, &OBJECT_COLUMNS) {
             return Err(format!(
                 "has objects (column `{}`); labelint reads a CSV file with the class of each image, so convert this one to COCO, YOLO or Pascal VOC first",
                 &headers[i]
             ));
         }
-        let image = find(&IMAGE_COLUMNS).ok_or(
+        let image = Self::find_header(&names, &IMAGE_COLUMNS).ok_or(
             "has no column of images; name it `image`, `filename`, `file`, `path` or `id`",
         )?;
+        let split = Self::find_header(&names, &["split", "subset"]);
+        Ok((image, split))
+    }
+
+    /// Finds the columns by their names. When only the image has a known
+    /// name and there is one other column, that is the class (`id,breed`),
+    /// unless `strict`.
+    fn find(headers: &csv::StringRecord, strict: bool) -> std::result::Result<Columns, String> {
+        let (image, split) = Self::image_and_split(headers)?;
+        let names = Self::normalized_headers(headers);
         let other = (!strict && names.len() == 2).then(|| 1 - image);
-        let (class, several) = find(&CLASS_COLUMNS)
-            .map(|i| (i, false))
-            .or_else(|| find(&CLASSES_COLUMNS).map(|i| (i, true)))
-            .or(other.map(|i| (i, false)))
+        let class = Self::find_header(&names, &CLASS_COLUMNS)
+            .map(ClassColumns::Single)
+            .or_else(|| Self::find_header(&names, &CLASSES_COLUMNS).map(ClassColumns::Several))
+            .or(other.map(ClassColumns::Single))
             .ok_or("has no column of classes; name it `label`, `class`, `category` or `target` (or `labels` for several, separated by spaces)")?;
         Ok(Columns {
             image,
             class,
-            several,
-            split: find(&["split", "subset"]),
+            split,
         })
     }
+}
+
+/// Parses a 0/1 cell (such as `0`, `1`, `0.0`, `1.0`).
+fn binary_cell(s: &str) -> Option<bool> {
+    let s = s.trim();
+    if s.is_empty() {
+        return None;
+    }
+    match s.parse::<f64>() {
+        Ok(0.0) => Some(false),
+        Ok(1.0) => Some(true),
+        _ => None,
+    }
+}
+
+/// Detects one-hot class columns when there is no explicit class column and
+/// every other cell in every row is 0 or 1.
+fn one_hot_columns(
+    headers: &csv::StringRecord,
+    reader: &mut csv::Reader<&[u8]>,
+) -> Option<Columns> {
+    let (image, split) = Columns::image_and_split(headers).ok()?;
+    let class_cols: Vec<usize> = (0..headers.len())
+        .filter(|&i| i != image && Some(i) != split)
+        .collect();
+    if class_cols.is_empty()
+        || class_cols
+            .iter()
+            .any(|&i| headers.get(i).unwrap_or_default().trim().is_empty())
+    {
+        return None;
+    }
+    let mut rows = 0usize;
+    let mut record = csv::StringRecord::new();
+    while reader.read_record(&mut record).ok()? {
+        rows += 1;
+        for &i in &class_cols {
+            binary_cell(record.get(i)?)?;
+        }
+    }
+    (rows > 0).then_some(Columns {
+        image,
+        class: ClassColumns::OneHot(class_cols),
+        split,
+    })
 }
 
 /// One line of a CSV file.
@@ -119,6 +183,8 @@ struct Row {
 struct Table {
     path: PathBuf,
     rows: Vec<Row>,
+    /// Class names from one-hot column headers, in column order.
+    header_classes: Vec<String>,
 }
 
 /// The text of a CSV file, without a byte order mark.
@@ -143,12 +209,27 @@ fn reader(text: &str) -> csv::Reader<&[u8]> {
         .from_reader(text.as_bytes())
 }
 
+fn columns_of_text(text: &str, strict: bool) -> std::result::Result<Columns, String> {
+    let mut reader = reader(text);
+    let headers = reader.headers().map_err(|e| e.to_string())?.clone();
+    match Columns::find(&headers, true) {
+        Ok(cols) => Ok(cols),
+        Err(err) => {
+            if let Some(cols) = one_hot_columns(&headers, &mut reader) {
+                Ok(cols)
+            } else if !strict {
+                Columns::find(&headers, false)
+            } else {
+                Err(err)
+            }
+        }
+    }
+}
+
 /// The columns of a CSV file, when it is one with the class of each image.
 fn columns_of(path: &Path, strict: bool) -> std::result::Result<Columns, String> {
     let text = text_of(path).map_err(|e| e.to_string())?;
-    let mut reader = reader(&text);
-    let headers = reader.headers().map_err(|e| e.to_string())?;
-    Columns::find(headers, strict)
+    columns_of_text(&text, strict)
 }
 
 /// Whether `dir` directly contains a CSV file with a column of images and one
@@ -199,12 +280,20 @@ fn tables_in(dir: &Path) -> Result<Vec<PathBuf>> {
 
 fn read_table(path: &Path, issues: &mut Vec<Issue>) -> Result<Table> {
     let text = text_of(path)?;
-    let mut reader = reader(&text);
     let bad = |why: String| Error::Invalid(format!("`{}` {why}", path.display()));
+    let columns = columns_of_text(&text, false).map_err(bad)?;
+    let mut reader = reader(&text);
     let headers = reader
         .headers()
-        .map_err(|e| bad(format!("is not a valid CSV file: {e}")))?;
-    let columns = Columns::find(headers, false).map_err(bad)?;
+        .map_err(|e| bad(format!("is not a valid CSV file: {e}")))?
+        .clone();
+    let header_classes = match &columns.class {
+        ClassColumns::OneHot(cols) => cols
+            .iter()
+            .map(|&i| headers[i].trim().to_string())
+            .collect(),
+        _ => Vec::new(),
+    };
     let own_split = split_name(&stem(path));
     let disp = display_path(path);
 
@@ -241,14 +330,22 @@ fn read_table(path: &Path, issues: &mut Vec<Issue>) -> Result<Table> {
             issues.push(Issue::new(Rule::ParseError, "row names no image").at(&disp, Some(line)));
             continue;
         }
-        let class = cell(columns.class);
-        let mut classes: Vec<String> = if columns.several {
-            class.split_whitespace().map(str::to_string).collect()
-        } else {
-            Some(class.to_string())
-                .filter(|c| !c.is_empty())
-                .into_iter()
-                .collect()
+        let mut classes: Vec<String> = match &columns.class {
+            ClassColumns::Single(col) => {
+                let class = cell(*col);
+                Some(class.to_string())
+                    .filter(|c| !c.is_empty())
+                    .into_iter()
+                    .collect()
+            }
+            ClassColumns::Several(col) => {
+                cell(*col).split_whitespace().map(str::to_string).collect()
+            }
+            ClassColumns::OneHot(cols) => cols
+                .iter()
+                .filter(|&&i| binary_cell(cell(i)) == Some(true))
+                .map(|&i| headers[i].trim().to_string())
+                .collect(),
         };
         let mut seen = HashSet::new();
         classes.retain(|c| seen.insert(c.clone()));
@@ -265,6 +362,7 @@ fn read_table(path: &Path, issues: &mut Vec<Issue>) -> Result<Table> {
     Ok(Table {
         path: path.to_path_buf(),
         rows,
+        header_classes,
     })
 }
 
@@ -395,6 +493,22 @@ fn sorted_classes(tables: &[Table]) -> Vec<String> {
     names.into_iter().map(str::to_string).collect()
 }
 
+/// The classes from the tables: in header column order for one-hot tables, or
+/// else sorted.
+fn table_classes(tables: &[Table]) -> Vec<String> {
+    if tables.iter().any(|t| !t.header_classes.is_empty()) {
+        let mut out = Vec::new();
+        let mut seen = HashSet::new();
+        for name in tables.iter().flat_map(|t| &t.header_classes) {
+            if seen.insert(name.as_str()) {
+                out.push(name.clone());
+            }
+        }
+        return out;
+    }
+    sorted_classes(tables)
+}
+
 pub(crate) fn load(path: &Path, opts: &LoadOptions) -> Result<Dataset> {
     let files = if path.is_file() {
         vec![path.to_path_buf()]
@@ -409,7 +523,7 @@ pub(crate) fn load(path: &Path, opts: &LoadOptions) -> Result<Dataset> {
 
     let names = match &opts.classes_file {
         Some(file) => read_class_names(file)?,
-        None => sorted_classes(&tables),
+        None => table_classes(&tables),
     };
     let ids: HashMap<&str, i64> = names.iter().map(String::as_str).zip(0..).collect();
 
@@ -637,8 +751,11 @@ mod tests {
         let at = |image, class, several, split| {
             Ok(Columns {
                 image,
-                class,
-                several,
+                class: if several {
+                    ClassColumns::Several(class)
+                } else {
+                    ClassColumns::Single(class)
+                },
                 split,
             })
         };
@@ -848,5 +965,87 @@ mod tests {
         assert_eq!(issues(&ds), []);
         let splits: Vec<&str> = ds.items.iter().map(|i| i.split.as_str()).collect();
         assert_eq!(splits, ["train", "val"]);
+    }
+
+    #[test]
+    fn one_hot_columns_with_one_class() {
+        let dir = TempDir::new(
+            "onehot-one",
+            &[
+                ("_classes.csv", "filename, cat\n0001.jpg, 1\n0002.jpg, 0\n"),
+                ("0001.jpg", ""),
+                ("0002.jpg", ""),
+            ],
+        );
+        assert_eq!(crate::io::detect_format(&dir.0).unwrap(), Format::Csv);
+        let ds = dir.load("_classes.csv", LoadOptions::default());
+        assert_eq!(classes(&ds), ["cat"]);
+        assert_eq!(ds.items[0].labels, [0]);
+        assert!(ds.items[1].labels.is_empty());
+        assert_eq!(
+            issues(&ds),
+            [(Rule::MissingLabel, Some(3), "image `0002.jpg` has no class")]
+        );
+    }
+
+    #[test]
+    fn one_hot_columns_with_several_classes_keep_header_order() {
+        let dir = TempDir::new(
+            "onehot-many",
+            &[
+                (
+                    "_classes.csv",
+                    "filename, dog, cat, fox\n0001.jpg, 0, 1, 0\n0002.jpg, 1, 0, 1\n0003.jpg, 0, 0, 0\n",
+                ),
+                ("0001.jpg", ""),
+                ("0002.jpg", ""),
+                ("0003.jpg", ""),
+            ],
+        );
+        let ds = dir.load("_classes.csv", LoadOptions::default());
+        assert_eq!(classes(&ds), ["dog", "cat", "fox"]);
+        assert_eq!(ds.items[0].labels, [1]);
+        assert_eq!(ds.items[1].labels, [0, 2]);
+        assert!(ds.items[2].labels.is_empty());
+        assert_eq!(
+            issues(&ds),
+            [(Rule::MissingLabel, Some(4), "image `0003.jpg` has no class")]
+        );
+    }
+
+    #[test]
+    fn one_hot_columns_accept_float_zero_and_one() {
+        let dir = TempDir::new(
+            "onehot-float",
+            &[
+                (
+                    "labels.csv",
+                    "image,MEL,NV,BCC\nISIC_001.jpg,1.0,0.0,0.0\nISIC_002.jpg,0.0,1.0,1.0\n",
+                ),
+                ("ISIC_001.jpg", ""),
+                ("ISIC_002.jpg", ""),
+            ],
+        );
+        let ds = dir.load("labels.csv", LoadOptions::default());
+        assert_eq!(issues(&ds), []);
+        assert_eq!(classes(&ds), ["MEL", "NV", "BCC"]);
+        assert_eq!(ds.items[0].labels, [0]);
+        assert_eq!(ds.items[1].labels, [1, 2]);
+    }
+
+    #[test]
+    fn one_hot_columns_refuse_other_numbers() {
+        let dir = TempDir::new(
+            "onehot-bad",
+            &[
+                (
+                    "_classes.csv",
+                    "filename, cat, dog\n0001.jpg, 0, 2\n0002.jpg, 1, 0\n",
+                ),
+                ("0001.jpg", ""),
+                ("0002.jpg", ""),
+            ],
+        );
+        assert!(load(&dir.0.join("_classes.csv"), &LoadOptions::default()).is_err());
     }
 }
