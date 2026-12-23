@@ -1475,6 +1475,253 @@ fn moved_match(
     (dx, dy, zoom, grey, detail, hash)
 }
 
+/// Number of low-frequency 2D DCT components used to index `COARSE x COARSE`
+/// block means in [`moved_copies`].
+const COARSE_PROJ_DIM: usize = 12;
+
+/// Squared Euclidean distance bound in projected space for unit vectors with
+/// cosine similarity at least [`MIN_COARSE`]: `2 * (1 - MIN_COARSE)` plus a
+/// small margin for `f32` rounding.
+const MAX_COARSE_PROJ_DIST_SQ: f32 = 2.0 * (1.0 - MIN_COARSE as f32) + 1e-3;
+
+const KD_LEAF_SIZE: usize = 32;
+
+type CoarseBlocks = ([i16; (COARSE * COARSE) as usize], f64);
+
+/// Orthonormal 2D DCT-II basis vectors for the lowest-frequency AC components
+/// of an `8 x 8` grid (zig-zag order, skipping DC).
+fn coarse_dct_basis() -> [[f32; (COARSE * COARSE) as usize]; COARSE_PROJ_DIM] {
+    const FREQS: [(usize, usize); COARSE_PROJ_DIM] = [
+        (0, 1),
+        (1, 0),
+        (2, 0),
+        (1, 1),
+        (0, 2),
+        (0, 3),
+        (1, 2),
+        (2, 1),
+        (3, 0),
+        (4, 0),
+        (3, 1),
+        (2, 2),
+    ];
+    let n = COARSE as usize;
+    let mut basis = [[0.0f32; (COARSE * COARSE) as usize]; COARSE_PROJ_DIM];
+    for (d, &(u, v)) in FREQS.iter().enumerate() {
+        let au = if u == 0 {
+            (1.0 / n as f64).sqrt()
+        } else {
+            (2.0 / n as f64).sqrt()
+        };
+        let av = if v == 0 {
+            (1.0 / n as f64).sqrt()
+        } else {
+            (2.0 / n as f64).sqrt()
+        };
+        for y in 0..n {
+            let cy = (std::f64::consts::PI * (2 * y + 1) as f64 * v as f64 / (2 * n) as f64).cos();
+            for x in 0..n {
+                let cx =
+                    (std::f64::consts::PI * (2 * x + 1) as f64 * u as f64 / (2 * n) as f64).cos();
+                basis[d][y * n + x] = (au * av * cy * cx) as f32;
+            }
+        }
+    }
+    basis
+}
+
+fn project_coarse(
+    basis: &[[f32; (COARSE * COARSE) as usize]; COARSE_PROJ_DIM],
+    blocks: &CoarseBlocks,
+) -> [f32; COARSE_PROJ_DIM] {
+    let mut proj = [0.0f32; COARSE_PROJ_DIM];
+    let inv_norm = 1.0 / blocks.1;
+    for (d, b) in basis.iter().enumerate() {
+        let mut dot = 0.0f64;
+        for (&cell, &w) in blocks.0.iter().zip(b.iter()) {
+            dot += f64::from(cell) * f64::from(w);
+        }
+        proj[d] = (dot * inv_norm) as f32;
+    }
+    proj
+}
+
+struct CoarseEntry {
+    early: usize,
+    proj: [f32; COARSE_PROJ_DIM],
+    blocks: CoarseBlocks,
+}
+
+enum CoarseNode {
+    Leaf {
+        min: [f32; COARSE_PROJ_DIM],
+        max: [f32; COARSE_PROJ_DIM],
+        start: usize,
+        end: usize,
+    },
+    Split {
+        min: [f32; COARSE_PROJ_DIM],
+        max: [f32; COARSE_PROJ_DIM],
+        left: usize,
+        right: usize,
+    },
+}
+
+struct CoarseIndex {
+    entries: Vec<CoarseEntry>,
+    nodes: Vec<CoarseNode>,
+    root: Option<usize>,
+}
+
+impl CoarseIndex {
+    fn build(mut entries: Vec<CoarseEntry>) -> Self {
+        let len = entries.len();
+        let mut nodes = Vec::new();
+        let root = if len == 0 {
+            None
+        } else {
+            Some(Self::build_node(&mut entries, 0, len, &mut nodes))
+        };
+        Self {
+            entries,
+            nodes,
+            root,
+        }
+    }
+
+    fn build_node(
+        entries: &mut [CoarseEntry],
+        start: usize,
+        end: usize,
+        nodes: &mut Vec<CoarseNode>,
+    ) -> usize {
+        let mut min = entries[start].proj;
+        let mut max = entries[start].proj;
+        for entry in &entries[start + 1..end] {
+            for d in 0..COARSE_PROJ_DIM {
+                min[d] = min[d].min(entry.proj[d]);
+                max[d] = max[d].max(entry.proj[d]);
+            }
+        }
+        if end - start <= KD_LEAF_SIZE {
+            let idx = nodes.len();
+            nodes.push(CoarseNode::Leaf {
+                min,
+                max,
+                start,
+                end,
+            });
+            return idx;
+        }
+        let mut best_axis = 0;
+        let mut best_span = -1.0f32;
+        for d in 0..COARSE_PROJ_DIM {
+            let span = max[d] - min[d];
+            if span > best_span {
+                best_span = span;
+                best_axis = d;
+            }
+        }
+        if best_span <= 1e-6 {
+            let idx = nodes.len();
+            nodes.push(CoarseNode::Leaf {
+                min,
+                max,
+                start,
+                end,
+            });
+            return idx;
+        }
+        let mid = (start + end) / 2;
+        entries[start..end].select_nth_unstable_by(mid - start, |a, b| {
+            a.proj[best_axis].total_cmp(&b.proj[best_axis])
+        });
+        let left = Self::build_node(entries, start, mid, nodes);
+        let right = Self::build_node(entries, mid, end, nodes);
+        let idx = nodes.len();
+        nodes.push(CoarseNode::Split {
+            min,
+            max,
+            left,
+            right,
+        });
+        idx
+    }
+
+    fn query(
+        &self,
+        q: &[f32; COARSE_PROJ_DIM],
+        max_dist_sq: f32,
+        mut visit: impl FnMut(&CoarseEntry),
+    ) {
+        let Some(root) = self.root else {
+            return;
+        };
+        let mut stack = [0usize; 64];
+        let mut sp = 1usize;
+        stack[0] = root;
+        while sp > 0 {
+            sp -= 1;
+            let node_idx = stack[sp];
+            match &self.nodes[node_idx] {
+                CoarseNode::Leaf {
+                    min,
+                    max,
+                    start,
+                    end,
+                } => {
+                    if bbox_dist_sq(q, min, max) > max_dist_sq {
+                        continue;
+                    }
+                    for entry in &self.entries[*start..*end] {
+                        let mut d2 = 0.0f32;
+                        for i in 0..COARSE_PROJ_DIM {
+                            let diff = q[i] - entry.proj[i];
+                            d2 += diff * diff;
+                        }
+                        if d2 <= max_dist_sq {
+                            visit(entry);
+                        }
+                    }
+                }
+                CoarseNode::Split {
+                    min,
+                    max,
+                    left,
+                    right,
+                } => {
+                    if bbox_dist_sq(q, min, max) > max_dist_sq {
+                        continue;
+                    }
+                    stack[sp] = *right;
+                    stack[sp + 1] = *left;
+                    sp += 2;
+                }
+            }
+        }
+    }
+}
+
+#[inline]
+fn bbox_dist_sq(
+    q: &[f32; COARSE_PROJ_DIM],
+    min: &[f32; COARSE_PROJ_DIM],
+    max: &[f32; COARSE_PROJ_DIM],
+) -> f32 {
+    let mut d = 0.0f32;
+    for i in 0..COARSE_PROJ_DIM {
+        let v = if q[i] < min[i] {
+            min[i] - q[i]
+        } else if q[i] > max[i] {
+            q[i] - max[i]
+        } else {
+            0.0
+        };
+        d += v * v;
+    }
+    d
+}
+
 /// For every image that is `wanted`, the images it is a moved copy of, among
 /// those that `against(other, image)` picks: shifted, cropped or zoomed a
 /// little, and perhaps mirrored. Only images that are neither mostly dark nor
@@ -1490,14 +1737,34 @@ fn moved_copies(
     progress: bool,
 ) -> Vec<Vec<(usize, Moved)>> {
     let comparing = Progress::new("comparing images", prints.len(), progress);
-    type Blocks = ([i16; (COARSE * COARSE) as usize], f64);
-    let earlier: Vec<(usize, Blocks, Option<Blocks>)> = (0..prints.len())
+    let basis = coarse_dct_basis();
+    let earlier: Vec<(usize, CoarseBlocks, Option<CoarseBlocks>)> = (0..prints.len())
+        .into_par_iter()
         .filter_map(|k| {
             let thumb = prints[k].thumb.as_deref()?;
             Some((k, coarse(thumb, 1.0)?, coarse(thumb, COARSE_ZOOM)))
         })
         .collect();
-    let mirrored = |&(mut cells, norm): &Blocks| {
+    let mut whole_entries = Vec::with_capacity(earlier.len());
+    let mut middle_entries = Vec::with_capacity(earlier.len());
+    for &(early, whole, middle) in &earlier {
+        whole_entries.push(CoarseEntry {
+            early,
+            proj: project_coarse(&basis, &whole),
+            blocks: whole,
+        });
+        if let Some(mid) = middle {
+            middle_entries.push(CoarseEntry {
+                early,
+                proj: project_coarse(&basis, &mid),
+                blocks: mid,
+            });
+        }
+    }
+    let whole_index = CoarseIndex::build(whole_entries);
+    let middle_index = CoarseIndex::build(middle_entries);
+
+    let mirrored = |&(mut cells, norm): &CoarseBlocks| {
         // Mirroring the thumbnail only reverses the columns of its block
         // sums. The centering mean and exact sum of squares do not change.
         for row in cells.as_chunks_mut::<{ COARSE as usize }>().0 {
@@ -1505,7 +1772,7 @@ fn moved_copies(
         }
         (cells, norm)
     };
-    let cosine = |a: &Blocks, b: &Blocks| {
+    let cosine = |a: &CoarseBlocks, b: &CoarseBlocks| {
         let dot: i32 =
             a.0.iter()
                 .zip(&b.0)
@@ -1528,26 +1795,55 @@ fn moved_copies(
             (true, mirrored(whole), middle.as_ref().map(mirrored)),
         ];
         let mut picks: Vec<(f64, usize, bool)> = Vec::new();
-        for (early, whole, middle) in &earlier {
-            if !against(*early, late) {
-                continue;
+        let mut hits: Vec<(usize, f64)> = Vec::new();
+        for (mirror, own_whole, own_middle) in &ways {
+            hits.clear();
+            let own_whole_proj = project_coarse(&basis, own_whole);
+            whole_index.query(&own_whole_proj, MAX_COARSE_PROJ_DIST_SQ, |entry| {
+                if against(entry.early, late) {
+                    let r = cosine(own_whole, &entry.blocks);
+                    if r >= MIN_COARSE {
+                        hits.push((entry.early, r));
+                    }
+                }
+            });
+            middle_index.query(&own_whole_proj, MAX_COARSE_PROJ_DIST_SQ, |entry| {
+                if against(entry.early, late) {
+                    let r = cosine(own_whole, &entry.blocks);
+                    if r >= MIN_COARSE {
+                        hits.push((entry.early, r));
+                    }
+                }
+            });
+            if let Some(own_middle) = own_middle {
+                let own_mid_proj = project_coarse(&basis, own_middle);
+                whole_index.query(&own_mid_proj, MAX_COARSE_PROJ_DIST_SQ, |entry| {
+                    if against(entry.early, late) {
+                        let r = cosine(own_middle, &entry.blocks);
+                        if r >= MIN_COARSE {
+                            hits.push((entry.early, r));
+                        }
+                    }
+                });
             }
-            for (mirror, own_whole, own_middle) in &ways {
-                // As they are; this image a crop of the other; the other a
-                // crop of this one.
-                let mut r = cosine(own_whole, whole);
-                if let Some(middle) = middle {
-                    r = r.max(cosine(own_whole, middle));
+            hits.sort_unstable_by_key(|&(early, _)| early);
+            let mut i = 0;
+            while i < hits.len() {
+                let early = hits[i].0;
+                let mut best_r = hits[i].1;
+                i += 1;
+                while i < hits.len() && hits[i].0 == early {
+                    best_r = best_r.max(hits[i].1);
+                    i += 1;
                 }
-                if let Some(own_middle) = own_middle {
-                    r = r.max(cosine(own_middle, whole));
-                }
-                if r >= MIN_COARSE {
-                    picks.push((r, *early, *mirror));
-                }
+                picks.push((best_r, early, *mirror));
             }
         }
-        picks.sort_by(|x, y| y.0.total_cmp(&x.0));
+        picks.sort_by(|x, y| {
+            y.0.total_cmp(&x.0)
+                .then_with(|| x.1.cmp(&y.1))
+                .then_with(|| x.2.cmp(&y.2))
+        });
         picks.truncate(MAX_MOVED_CANDIDATES);
         for mirror in [false, true] {
             if !picks.iter().any(|p| p.2 == mirror) {
@@ -2254,5 +2550,98 @@ mod tests {
         // The first val copy no longer matches the train image, and its other
         // copy comes after it; the second val copy still leaks.
         assert_eq!(found, vec![None, None, m(0, 0, true)]);
+    }
+
+    #[test]
+    fn coarse_dct_basis_is_orthonormal() {
+        let basis = coarse_dct_basis();
+        for (i, a) in basis.iter().enumerate() {
+            for (j, b) in basis.iter().enumerate() {
+                let dot: f64 = a
+                    .iter()
+                    .zip(b)
+                    .map(|(&x, &y)| f64::from(x) * f64::from(y))
+                    .sum();
+                let expected = if i == j { 1.0 } else { 0.0 };
+                assert!(
+                    (dot - expected).abs() < 1e-5,
+                    "dot({i}, {j}) = {dot}, expected {expected}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn coarse_index_finds_all_brute_force_candidates_across_many_images() {
+        // Generate > 100 images so the k-d tree splits across multiple levels.
+        let mut prints = Vec::new();
+        let mut splits = Vec::new();
+        for seed in 0..80u32 {
+            prints.push(print(&scene(0, 0, 128, 128, seed + 1)));
+            splits.push("train");
+        }
+        // Plant shifted, mirrored, and unrelated val images.
+        prints.push(print(&scene(4, 3, 128, 128, 1)));
+        splits.push("val");
+        prints.push(print(&image::imageops::flip_horizontal(&scene(
+            3, 5, 128, 128, 42,
+        ))));
+        splits.push("val");
+        for seed in 100..130u32 {
+            prints.push(print(&scene(0, 0, 128, 128, seed)));
+            splits.push("val");
+        }
+
+        let basis = coarse_dct_basis();
+        let entries: Vec<CoarseEntry> = prints
+            .iter()
+            .enumerate()
+            .filter_map(|(k, p)| {
+                let blocks = coarse(p.thumb.as_deref()?, 1.0)?;
+                Some(CoarseEntry {
+                    early: k,
+                    proj: project_coarse(&basis, &blocks),
+                    blocks,
+                })
+            })
+            .collect();
+        let index = CoarseIndex::build(entries);
+        for (q_idx, q_entry) in index.entries.iter().enumerate() {
+            let mut indexed_hits = Vec::new();
+            index.query(&q_entry.proj, MAX_COARSE_PROJ_DIST_SQ, |e| {
+                let dot: i32 = q_entry
+                    .blocks
+                    .0
+                    .iter()
+                    .zip(&e.blocks.0)
+                    .map(|(&x, &y)| i32::from(x) * i32::from(y))
+                    .sum();
+                let r = f64::from(dot) / (q_entry.blocks.1 * e.blocks.1);
+                if r >= MIN_COARSE {
+                    indexed_hits.push(e.early);
+                }
+            });
+            indexed_hits.sort_unstable();
+            let mut brute_hits = Vec::new();
+            for e in &index.entries {
+                let dot: i32 = q_entry
+                    .blocks
+                    .0
+                    .iter()
+                    .zip(&e.blocks.0)
+                    .map(|(&x, &y)| i32::from(x) * i32::from(y))
+                    .sum();
+                let r = f64::from(dot) / (q_entry.blocks.1 * e.blocks.1);
+                if r >= MIN_COARSE {
+                    brute_hits.push(e.early);
+                }
+            }
+            brute_hits.sort_unstable();
+            assert_eq!(indexed_hits, brute_hits, "mismatch for query entry {q_idx}");
+        }
+
+        let found = moved(&prints, &splits);
+        assert_eq!(found[80].map(|(e, m)| (e, m.mirror)), Some((0, false)));
+        assert_eq!(found[81].map(|(e, m)| (e, m.mirror)), Some((41, true)));
     }
 }
