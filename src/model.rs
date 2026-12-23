@@ -318,6 +318,8 @@ pub struct Dataset {
     pub kpt_shape: Option<(usize, usize)>,
     /// Keypoint names, from the COCO category that has them.
     pub kpt_names: Vec<String>,
+    /// Left-right keypoint mirror indices, from YOLO `flip_idx`.
+    pub flip_idx: Vec<usize>,
     /// Keypoint connections as 1-based index pairs (COCO `skeleton`).
     pub kpt_skeleton: Vec<[i64; 2]>,
     /// All images.
@@ -336,6 +338,7 @@ impl Dataset {
             classes_known: false,
             kpt_shape: None,
             kpt_names: Vec::new(),
+            flip_idx: Vec::new(),
             kpt_skeleton: Vec::new(),
             items: Vec::new(),
             issues: Vec::new(),

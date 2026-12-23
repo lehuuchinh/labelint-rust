@@ -1095,6 +1095,49 @@ fn coco_keypoints_convert_to_yolo_pose_with_flip_idx() {
     );
 }
 
+#[test]
+fn yolo_convert_keeps_source_flip_idx() {
+    let src = TempDir::new("conv-keep-flip");
+    src.write(
+        "data.yaml",
+        "path: .\ntrain: images/train\nval: images/val\n\
+         kpt_shape: [3, 3]\nflip_idx: [0, 2, 1]\n\
+         kpt_names:\n  0: [nose, \"left eye\", right_eye]\n\
+         names:\n  0: person\n",
+    );
+    src.png("images/train/a.png", 100, 100, 1);
+    src.png("images/val/b.png", 100, 100, 2);
+    src.write(
+        "labels/train/a.txt",
+        "0 0.5 0.5 0.4 0.4 0.5 0.4 2 0.45 0.38 2 0.55 0.38 2\n",
+    );
+    src.write(
+        "labels/val/b.txt",
+        "0 0.5 0.5 0.4 0.4 0.5 0.4 2 0.45 0.38 2 0.55 0.38 2\n",
+    );
+
+    let out = TempDir::new("conv-keep-flip-out");
+    let (code, stdout, stderr) = labelint(&[
+        "convert",
+        s(src.path()),
+        "--to",
+        "yolo",
+        "--out",
+        s(out.path()),
+        "--copy-images",
+        "--force",
+    ]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    let yaml = fs::read_to_string(out.path().join("data.yaml")).unwrap();
+    assert!(
+        yaml.contains("kpt_shape: [3, 3]\nflip_idx: [0, 2, 1]\n"),
+        "{yaml}"
+    );
+    let (code, report) = json_lint(&[s(out.path())]);
+    assert_eq!(code, 0, "{report:#}");
+    assert!(rules_of(&report).is_empty(), "{report:#}");
+}
+
 /// A dataset with one warning of each of three kinds: a duplicate box in
 /// img0, an image without a label file, and a tiny box in img3.
 fn dataset_with_warnings(dir: &TempDir) {
