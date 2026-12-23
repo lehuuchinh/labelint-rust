@@ -79,6 +79,9 @@ pub struct ConvertReport {
     /// Images written under another name, because Pascal VOC keeps every
     /// image in one folder, under a name without spaces.
     pub renamed: usize,
+    /// Tracks written to COCO under a new id, because the videos of the
+    /// dataset count their tracks from the start again.
+    pub tracks_renumbered: usize,
     /// Files created.
     pub files_written: usize,
 }
@@ -646,10 +649,39 @@ fn round2_box(b: &BBox) -> (f64, f64, f64, f64) {
     (round2(b.x0), round2(b.y0), round2(b.x1), round2(b.y1))
 }
 
+/// The video of an image, or an empty name for an image that is no frame.
+fn video_of(item: &Item) -> &str {
+    item.frame.as_ref().map_or("", |f| f.sequence.as_str())
+}
+
+/// The `track_id` to write for each track of each video. MOT and CVAT count
+/// the tracks from the start again in every video, but a COCO `track_id`
+/// names one track of the whole dataset. So the tracks of several videos are
+/// numbered from 1, by video name and then id; those of one video keep their
+/// ids.
+fn coco_track_ids(ds: &Dataset) -> HashMap<(&str, i64), i64> {
+    let tracks: BTreeSet<(&str, i64)> = ds
+        .items
+        .iter()
+        .flat_map(|item| {
+            let ids = item.annotations.iter().filter_map(|a| a.track);
+            ids.map(move |id| (video_of(item), id))
+        })
+        .collect();
+    let videos: HashSet<&str> = tracks.iter().map(|&(video, _)| video).collect();
+    tracks
+        .into_iter()
+        .zip(1..)
+        .map(|((video, id), n)| ((video, id), if videos.len() > 1 { n } else { id }))
+        .collect()
+}
+
 fn to_coco(ds: &Dataset, opts: &ConvertOptions) -> Result<ConvertReport> {
     let out = &opts.out_dir;
     let mut report = ConvertReport::default();
     let defined: HashMap<i64, usize> = ds.class_index();
+    let track_ids = coco_track_ids(ds);
+    report.tracks_renumbered = track_ids.iter().filter(|((_, id), n)| id != *n).count();
 
     // Keypoint names for the categories whose objects have keypoints.
     let k = ds
@@ -768,7 +800,7 @@ fn to_coco(ds: &Dataset, opts: &ConvertOptions) -> Result<ConvertReport> {
                     segmentation,
                     keypoints,
                     num_keypoints,
-                    track_id: ann.track,
+                    track_id: ann.track.map(|id| track_ids[&(video_of(item), id)]),
                 });
                 report.annotations += 1;
             }
