@@ -132,8 +132,9 @@ fn text_of(path: &Path) -> Result<String> {
 fn reader(text: &str) -> csv::Reader<&[u8]> {
     // Excel writes `;` where the comma is the decimal mark.
     let head = text.lines().next().unwrap_or_default();
-    let separator = *b",;\t"
-        .into_iter()
+    let separator = b",;\t"
+        .iter()
+        .copied()
         .find(|b| head.as_bytes().contains(b))
         .unwrap_or(b',');
     csv::ReaderBuilder::new()
