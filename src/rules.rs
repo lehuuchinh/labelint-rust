@@ -124,10 +124,12 @@ pub enum Rule {
     TrackClassChange,
     /// A track's box jumps far, or changes size at once, between two frames.
     TrackJump,
+    /// A track vanishes for a few frames and comes back.
+    TrackGap,
     /// Class names could not be found, so class ids cannot be validated.
     NoClassNames,
-    /// A CVAT or Label Studio file holds things labelint does not check, such
-    /// as lines and keypoints.
+    /// A CVAT, Label Studio or LabelMe file holds things labelint does not
+    /// check, such as lines and points.
     NotChecked,
     /// Two images in the same split are (near-)identical.
     DuplicateImage,
@@ -152,7 +154,7 @@ pub enum Rule {
 
 impl Rule {
     /// All rules, in documentation order.
-    pub const ALL: [Rule; 49] = [
+    pub const ALL: [Rule; 50] = [
         Rule::ParseError,
         Rule::MixedLabelRows,
         Rule::MixedLabelFiles,
@@ -191,6 +193,7 @@ impl Rule {
         Rule::RepeatedTrackId,
         Rule::TrackClassChange,
         Rule::TrackJump,
+        Rule::TrackGap,
         Rule::NoClassNames,
         Rule::NotChecked,
         Rule::DuplicateImage,
@@ -245,6 +248,7 @@ impl Rule {
             Rule::RepeatedTrackId => "repeated-track-id",
             Rule::TrackClassChange => "track-class-change",
             Rule::TrackJump => "track-jump",
+            Rule::TrackGap => "track-gap",
             Rule::NoClassNames => "no-class-names",
             Rule::NotChecked => "not-checked",
             Rule::DuplicateImage => "duplicate-image",
@@ -301,6 +305,7 @@ impl Rule {
             | Rule::ClassMissingInSplit
             | Rule::TrackClassChange
             | Rule::TrackJump
+            | Rule::TrackGap
             | Rule::DuplicateImage
             | Rule::SameSourceInSplits
             | Rule::UnlabeledObject
@@ -398,9 +403,10 @@ impl Rule {
             Rule::TrackJump => {
                 "Track's box jumps far, or changes size at once, between two frames."
             }
+            Rule::TrackGap => "Track vanishes for 1 to 3 frames and comes back.",
             Rule::NoClassNames => "Class names not found, so class ids cannot be validated.",
             Rule::NotChecked => {
-                "CVAT or Label Studio annotations that labelint does not check, such as lines and keypoints."
+                "CVAT, Label Studio or LabelMe annotations that labelint does not check, such as lines and points."
             }
             Rule::DuplicateImage => "Near-identical images inside one split (--deep).",
             Rule::SplitLeakage => {
@@ -547,11 +553,14 @@ impl Rule {
             Rule::TrackJump => {
                 "Draw both frames with `labelint show --other` and look at the box. When it is on another object, the id was switched: give the boxes from that frame on (or this one box) the right ids. When it is a typo in the position or size, correct it. A real fast move or a cut in the video is fine: allow the issue in a baseline. The check compares each step of a track with the steps just before and after it, so smooth fast motion is not reported, and a track that comes back after more than 10 frames may start anywhere."
             }
+            Rule::TrackGap => {
+                "Draw both frames with `labelint show --other`. A short gap of 1 to 3 frames is usually a box that was missed while the object was still there or occluded, which teaches a tracker that the object disappeared. Add the missing boxes, or allow the issue in a baseline if the object truly left the frame."
+            }
             Rule::NoClassNames => {
                 "Add a data.yaml with `names`, or a classes.txt, or pass `--classes FILE`, so that class ids can be checked."
             }
             Rule::NotChecked => {
-                "labelint checks boxes, polygons, ellipses and CVAT's masks, and leaves everything else in the file alone. When a Label Studio task has annotations by several people, it checks the oldest one, which is the only one that Label Studio's YOLO export keeps: pick the right one there before you export."
+                "labelint checks boxes, polygons, ellipses, and the masks of CVAT and LabelMe by their box, and leaves everything else in the file alone. When a Label Studio task has annotations by several people, it checks the oldest one, which is the only one that Label Studio's YOLO export keeps: pick the right one there before you export."
             }
             Rule::DuplicateImage => {
                 "Keep one copy, or make sure the copies have the same labels. Copies inside one split mostly cost training time, but different labels on them teach the model two answers."

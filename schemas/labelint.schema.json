@@ -250,12 +250,16 @@
           "description": "Track's box jumps far, or changes size at once, between two frames.",
           "enum": ["error", "warning", "note", "off"]
         },
+        "track-gap": {
+          "description": "Track vanishes for 1 to 3 frames and comes back.",
+          "enum": ["error", "warning", "note", "off"]
+        },
         "no-class-names": {
           "description": "Class names not found, so class ids cannot be validated.",
           "enum": ["error", "warning", "note", "off"]
         },
         "not-checked": {
-          "description": "CVAT or Label Studio annotations that labelint does not check, such as lines and keypoints.",
+          "description": "CVAT, Label Studio or LabelMe annotations that labelint does not check, such as lines and points.",
           "enum": ["error", "warning", "note", "off"]
         },
         "duplicate-image": {
@@ -369,6 +373,7 @@
         "repeated-track-id",
         "track-class-change",
         "track-jump",
+        "track-gap",
         "no-class-names",
         "not-checked",
         "duplicate-image",

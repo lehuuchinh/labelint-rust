@@ -1,6 +1,6 @@
 # labelint
 
-English | [Tiếng Việt](https://github.com/lehuuchinh/labelint-rust/blob/main/docs/i18n/README.vi.md) | [add your language](https://github.com/lehuuchinh/labelint-rust/issues/138)
+English | [Tiếng Việt](https://github.com/lehuuchinh/labelint-rust/blob/main/docs/i18n/README.vi.md) | [हिन्दी](https://github.com/lehuuchinh/labelint-rust/blob/main/docs/i18n/README.hi.md) | [add your language](https://github.com/lehuuchinh/labelint-rust/issues/138)
 
 **A fast linter for computer-vision datasets.** labelint checks YOLO, COCO and
 Pascal VOC detection datasets, the exports of CVAT and Label Studio, tracking
@@ -484,6 +484,7 @@ dataset.
 | `repeated-track-id` | error | A track id is on two boxes of one video frame (MOT, CVAT for video). TrackEval stops with "Ground-truth has the same ID more than once in a single timestep". |
 | `track-class-change` | warning | A track changes class from one frame to another: one id is one object. |
 | `track-jump` | warning | A track's box lands far from where the track was going, or changes size at once, compared with its steps just before and after: often another object took the id, or a number has a typo. Smooth fast motion is not reported, and a track may come back anywhere after more than 10 frames. |
+| `track-gap` | warning | A track vanishes for 1 to 3 labelled frames and comes back: usually a box somebody forgot, since annotators keep drawing an object while it is hidden. A gap that follows a CVAT `outside="1"` frame is not reported, nor are frames that nobody labelled. |
 | `duplicate-image` | warning | Near-identical images inside one split (`--deep`). |
 | `same-source-in-splits` | warning | Roboflow exports of one source photo appear in more than one split. |
 | `unlabeled-object` | warning | A model finds an object where no box is labelled (`--predictions`). |

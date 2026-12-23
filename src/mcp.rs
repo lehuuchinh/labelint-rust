@@ -51,6 +51,7 @@ enum FormatParam {
     Csv,
     Cvat,
     LabelStudio,
+    LabelMe,
     Mot,
 }
 
@@ -63,6 +64,7 @@ impl FormatParam {
             FormatParam::Csv => "csv",
             FormatParam::Cvat => "cvat",
             FormatParam::LabelStudio => "labelstudio",
+            FormatParam::LabelMe => "labelme",
             FormatParam::Mot => "mot",
         }
     }

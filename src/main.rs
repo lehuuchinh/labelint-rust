@@ -135,6 +135,9 @@ enum FormatArg {
     /// Label Studio JSON or JSON-MIN export
     #[value(name = "labelstudio")]
     LabelStudio,
+    /// LabelMe JSON files, one per image
+    #[value(name = "labelme")]
+    LabelMe,
     /// MOT Challenge tracking ground truth (gt/gt.txt per video)
     Mot,
 }
@@ -149,6 +152,7 @@ impl From<FormatArg> for Format {
             FormatArg::Csv => Format::Csv,
             FormatArg::Cvat => Format::Cvat,
             FormatArg::LabelStudio => Format::LabelStudio,
+            FormatArg::LabelMe => Format::LabelMe,
             FormatArg::Mot => Format::Mot,
         }
     }
@@ -1166,6 +1170,13 @@ fn convert(args: ConvertArgs) -> Result<ExitCode> {
             out,
             "  {} labelled keypoints outside the image were written as not labelled",
             group_digits(r.keypoints_cleared)
+        )?;
+    }
+    if r.tracks_renumbered > 0 {
+        writeln!(
+            out,
+            "  {} tracks got a new id, because each video counts its tracks from the start again and a COCO track_id is one track of the whole dataset",
+            group_digits(r.tracks_renumbered)
         )?;
     }
     if r.clipped > 0 {

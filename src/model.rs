@@ -4,7 +4,7 @@
 //! Detection datasets have objects ([`Item::annotations`]); classification
 //! datasets have classes for the whole image ([`Item::labels`]).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
@@ -32,6 +32,9 @@ pub enum Format {
     Cvat,
     /// A JSON or JSON-MIN export of Label Studio.
     LabelStudio,
+    /// LabelMe JSON files, one per image.
+    #[serde(rename = "labelme")]
+    LabelMe,
     /// MOT Challenge tracking ground truth: one `gt/gt.txt` per video, with
     /// its frames in `img1/`.
     Mot,
@@ -48,6 +51,7 @@ impl Format {
             Format::Csv => "csv",
             Format::Cvat => "cvat",
             Format::LabelStudio => "labelstudio",
+            Format::LabelMe => "labelme",
             Format::Mot => "mot",
         }
     }
@@ -321,10 +325,15 @@ pub struct Dataset {
     pub kpt_shape: Option<(usize, usize)>,
     /// Keypoint names, from the COCO category that has them.
     pub kpt_names: Vec<String>,
+    /// Left-right keypoint mirror indices, from YOLO `flip_idx`.
+    pub flip_idx: Vec<usize>,
     /// Keypoint connections as 1-based index pairs (COCO `skeleton`).
     pub kpt_skeleton: Vec<[i64; 2]>,
     /// All images.
     pub items: Vec<Item>,
+    /// Frames where CVAT marked a track `outside="1"` (`(sequence, track_id, frame)`),
+    /// so a gap there is intentional.
+    pub track_outside: HashSet<(String, i64, u64)>,
     /// Problems found while loading.
     pub issues: Vec<Issue>,
 }
@@ -339,8 +348,10 @@ impl Dataset {
             classes_known: false,
             kpt_shape: None,
             kpt_names: Vec::new(),
+            flip_idx: Vec::new(),
             kpt_skeleton: Vec::new(),
             items: Vec::new(),
+            track_outside: HashSet::new(),
             issues: Vec::new(),
         }
     }
