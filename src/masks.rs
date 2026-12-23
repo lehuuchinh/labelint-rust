@@ -117,6 +117,12 @@ pub(crate) fn find_classes(ds: &mut Dataset) {
     }
 }
 
+/// Whether the mask of an image has a pixel to train on, be it background.
+pub(crate) fn is_labelled(ds: &Dataset, item: &Item) -> bool {
+    let mut values = item.mask.iter().flat_map(|m| m.pixels.keys());
+    values.any(|&v| meaning(ds, v) != Meaning::Ignored)
+}
+
 /// Whether the masks say which classes they hold. When some are colour
 /// pictures or JPEG files, or none marks an object, a class that seems unused
 /// may well be there.

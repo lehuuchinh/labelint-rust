@@ -1125,7 +1125,14 @@ fn check_classes_in_splits(ds: &Dataset) -> Vec<Issue> {
         if by_image {
             classes.extend(item.labels.iter().copied());
         }
-        if item.label_path.is_some() {
+        // The masks of a test split can be all 255, and its rows in a CSV file
+        // without a class, to keep the labels secret.
+        let is_labelled = match ds.format {
+            Format::Masks => crate::masks::is_labelled(ds, item),
+            Format::Csv => !item.labels.is_empty(),
+            _ => item.label_path.is_some(),
+        };
+        if is_labelled {
             labelled.insert(&item.split);
         }
     }

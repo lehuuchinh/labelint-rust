@@ -5183,6 +5183,44 @@ fn masks_named_in_a_data_yaml_are_checked() {
     );
 }
 
+/// Cityscapes keeps the labels of its test images secret: their masks are 255.
+#[test]
+fn a_split_without_labels_misses_no_class() {
+    let dir = TempDir::new("masks-secret");
+    let yaml = "path: .\ntrain: images/train\nval: images/val\nmasks_dir: masks\nnames: [a, b]\n";
+    dir.write("data.yaml", yaml);
+    dir.png("images/train/a.png", 12, 12, 1);
+    mask(&dir, "masks/train/a.png", 0, 1);
+    dir.png("images/val/b.png", 12, 12, 2);
+    mask(&dir, "masks/val/b.png", 255, 255);
+    let (_, report) = json_lint(&[s(dir.path())]);
+    assert_eq!(rules_of(&report), ["empty-label"], "{report:#}");
+    mask(&dir, "masks/val/b.png", 0, 255);
+    let (_, report) = json_lint(&[s(dir.path())]);
+    let rules = rules_of(&report);
+    assert!(
+        rules.contains(&"class-missing-in-split".into()),
+        "{rules:?}"
+    );
+
+    // The same with a CSV file: `test` has no classes, and `val` lacks one.
+    let dir = TempDir::new("csv-secret");
+    for (i, name) in ["a", "b", "c", "d"].into_iter().enumerate() {
+        dir.png(&format!("images/{name}.png"), 12, 12, i as u32);
+    }
+    let rows = "image,label,split\na,cat,train\nb,dog,train\nc,cat,val\nd,,test\n";
+    dir.write("all.csv", rows);
+    let (_, report) = json_lint(&[s(&dir.path().join("all.csv"))]);
+    let messages: Vec<&str> = issues_of(&report).into_iter().map(|i| i.2).collect();
+    assert_eq!(
+        messages,
+        [
+            "image `d` has no class",
+            "split `val` has no images of class 1 (`dog`)"
+        ]
+    );
+}
+
 #[test]
 fn binary_masks_with_255_are_an_error_until_mapped() {
     let dir = TempDir::new("masks-binary");
