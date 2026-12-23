@@ -54,6 +54,7 @@ pub fn load(path: &Path, opts: &LoadOptions) -> Result<Dataset> {
     };
     match format {
         Format::Yolo => yolo::load(path, opts),
+        Format::Masks => yolo::load_masks(path, opts),
         Format::Coco => coco::load(path, opts),
         Format::Voc => voc::load(path, opts),
         Format::ImageFolder => folder::load(path, opts),
@@ -76,6 +77,7 @@ pub fn detect_format(path: &Path) -> Result<Format> {
 fn detect_format_inner(path: &Path, probe_subfolders: bool) -> Result<Format> {
     if path.is_file() {
         return match extension(path).as_deref() {
+            Some("yaml" | "yml") if yolo::has_masks(path) => Ok(Format::Masks),
             Some("yaml" | "yml") => Ok(Format::Yolo),
             Some("json") if labelstudio::is_label_studio(path) => Ok(Format::LabelStudio),
             Some("json") if labelme::is_labelme(path) => Ok(Format::LabelMe),
@@ -96,11 +98,22 @@ fn detect_format_inner(path: &Path, probe_subfolders: bool) -> Result<Format> {
                 .take(10)
                 .any(|p| labelme::is_labelme(&p))
     };
-    if yolo::find_data_yaml(path).is_some() || (labels.is_dir() && !labelme_labels()) {
-        return Ok(Format::Yolo);
+    if let Some(yaml) = yolo::find_data_yaml(path) {
+        return Ok(if yolo::has_masks(&yaml) {
+            Format::Masks
+        } else {
+            Format::Yolo
+        });
     }
     if labels.is_dir() {
-        return Ok(Format::LabelMe);
+        // Masks can be in `labels` too.
+        return Ok(if labelme_labels() {
+            Format::LabelMe
+        } else if files_one_down(&labels, "txt").next().is_none() && yolo::looks_like_masks(path) {
+            Format::Masks
+        } else {
+            Format::Yolo
+        });
     }
     // Decide by content: on case-insensitive file systems `annotations` (COCO)
     // and `Annotations` (VOC) are the same directory.
@@ -138,6 +151,10 @@ fn detect_format_inner(path: &Path, probe_subfolders: bool) -> Result<Format> {
     {
         return Ok(Format::LabelMe);
     }
+    // Kvasir-SEG has a JSON file of boxes next to its masks.
+    if !any("json", coco::is_coco) && yolo::looks_like_masks(path) {
+        return Ok(Format::Masks);
+    }
     if !nested.is_empty() {
         return Ok(Format::Coco);
     }
@@ -166,7 +183,7 @@ fn detect_format_inner(path: &Path, probe_subfolders: bool) -> Result<Format> {
         return Ok(Format::Yolo);
     }
     let mut message = format!(
-        "cannot detect the dataset format of `{}`; use --format yolo|coco|voc|imagefolder|csv|cvat|labelstudio|labelme|mot",
+        "cannot detect the dataset format of `{}`; use --format yolo|coco|voc|masks|imagefolder|csv|cvat|labelstudio|labelme|mot",
         path.display()
     );
     if probe_subfolders {

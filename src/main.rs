@@ -125,6 +125,8 @@ enum FormatArg {
     Yolo,
     Coco,
     Voc,
+    /// A mask of class ids for every image (semantic segmentation)
+    Masks,
     /// One folder per class (classification)
     #[value(name = "imagefolder")]
     ImageFolder,
@@ -148,6 +150,7 @@ impl From<FormatArg> for Format {
             FormatArg::Yolo => Format::Yolo,
             FormatArg::Coco => Format::Coco,
             FormatArg::Voc => Format::Voc,
+            FormatArg::Masks => Format::Masks,
             FormatArg::ImageFolder => Format::ImageFolder,
             FormatArg::Csv => Format::Csv,
             FormatArg::Cvat => Format::Cvat,
@@ -565,6 +568,9 @@ fn lint(args: &LintArgs, p: &Palette) -> Result<ExitCode> {
         .then(|| labelint::suspect::find_model(args.embed_model.as_deref()))
         .transpose()?;
     let mut ds = args.dataset.load()?;
+    if ds.format == Format::Masks && (args.predictions.is_some() || embed_model.is_some()) {
+        bail!("--predictions and --embed check boxes and classified images, not masks");
+    }
     let mut allowed: HashSet<Rule> = args.allow.iter().copied().collect();
     if let Some(cfg) = &config {
         allowed.extend(cfg.allowed());
@@ -792,6 +798,11 @@ fn stats(args: StatsArgs, p: &Palette) -> Result<ExitCode> {
         out.flush()?;
         return Ok(ExitCode::SUCCESS);
     }
+    if s.format == Format::Masks {
+        write_mask_stats(&mut out, &s, p)?;
+        out.flush()?;
+        return Ok(ExitCode::SUCCESS);
+    }
     let bold = p.bold;
     writeln!(
         out,
@@ -899,6 +910,89 @@ fn stats(args: StatsArgs, p: &Palette) -> Result<ExitCode> {
     write_keypoint_stats(&mut out, &s, p)?;
     out.flush()?;
     Ok(ExitCode::SUCCESS)
+}
+
+/// `stats` text for a dataset of masks: the pixels and images of each class.
+fn write_mask_stats(out: &mut dyn Write, s: &labelint::stats::Stats, p: &Palette) -> Result<()> {
+    let bold = p.bold;
+    writeln!(
+        out,
+        "{bold}{}{bold:#} dataset: {} images, {} classes",
+        s.format,
+        group_digits(s.images),
+        s.classes.len()
+    )?;
+    let m = s.masks.clone().unwrap_or_default();
+    for (n, what) in [
+        (s.missing_images, "missing image files"),
+        (s.labels_without_image, "masks without images"),
+        (s.images - m.masks, "images without a mask"),
+        (
+            m.not_counted,
+            "masks that are JPEG files or colour pictures, whose pixels are not counted",
+        ),
+    ] {
+        if n > 0 {
+            writeln!(out, "{what}: {}", group_digits(n))?;
+        }
+    }
+    let name_width = s
+        .classes
+        .iter()
+        .map(|c| c.name.chars().count())
+        .max()
+        .unwrap_or(4)
+        .clamp(4, 30);
+    // Ignored pixels are not trained on, so shares leave them out.
+    let classes: u64 = s.classes.iter().filter_map(|c| c.pixels).sum();
+    let trained = classes + m.background_pixels;
+    let share = |n: u64| 100.0 * n as f64 / trained.max(1) as f64;
+    let counted = m.masks > m.not_counted;
+    if counted {
+        writeln!(out, "\n{bold}Classes{bold:#}")?;
+        writeln!(
+            out,
+            "  {:>5}  {:<name_width$}  {:>9}  {:>15}  {:>6}",
+            "id", "name", "images", "pixels", "share"
+        )?;
+    }
+    for c in s.classes.iter().filter(|c| counted && c.pixels.is_some()) {
+        let pixels = c.pixels.unwrap_or(0);
+        writeln!(
+            out,
+            "  {:>5}  {:<name_width$}  {:>9}  {:>15}  {:>5.1}%",
+            c.id,
+            c.name,
+            group_digits(c.images),
+            group_digits(pixels as usize),
+            share(pixels)
+        )?;
+    }
+    let of_all = (trained + m.ignored_pixels + m.undefined_pixels).max(1) as f64;
+    for (n, what) in [
+        (m.background_pixels, "Background (0)"),
+        (m.ignored_pixels, "Ignored (255)"),
+        (m.undefined_pixels, "Not defined"),
+    ] {
+        if n > 0 {
+            writeln!(
+                out,
+                "{bold}{what}{bold:#}: {} pixels, {:.1}% of all",
+                group_digits(n as usize),
+                100.0 * n as f64 / of_all
+            )?;
+        }
+    }
+    write_class_balance(out, s)?;
+    if !s.image_sizes.is_empty() {
+        let sizes: Vec<String> = s
+            .image_sizes
+            .iter()
+            .map(|i| format!("{}x{} ({})", i.width, i.height, group_digits(i.count)))
+            .collect();
+        writeln!(out, "\n{bold}Image sizes{bold:#}: {}", sizes.join(", "))?;
+    }
+    Ok(())
 }
 
 /// `stats` text for a classification dataset: images per class and split.
@@ -1103,6 +1197,11 @@ fn convert(args: ConvertArgs) -> Result<ExitCode> {
     if ds.format.is_classification() {
         bail!(
             "convert writes detection datasets (YOLO, COCO, Pascal VOC), and this is a classification dataset"
+        );
+    }
+    if ds.format == Format::Masks {
+        bail!(
+            "convert writes detection datasets (YOLO, COCO, Pascal VOC), and this one has masks, whose touching objects cannot be told apart"
         );
     }
     labelint::lint::probe_sizes(&mut ds, std::io::stderr().is_terminal());

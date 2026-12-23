@@ -2382,7 +2382,7 @@ fn stats_and_rules_commands() {
     let (code, stdout, _) = labelint(&["rules"]);
     assert_eq!(code, 0);
     let line_count = stdout.lines().count();
-    assert_eq!(line_count, 50);
+    assert_eq!(line_count, 53);
     assert!(stdout.contains("split-leakage") && stdout.contains("wrong-class"));
 
     let (code, stdout, _) = labelint(&["rules", "--output", "json"]);
@@ -5099,4 +5099,213 @@ fn convert_to_coco_numbers_the_tracks_of_several_videos() {
     assert_eq!(of("v1"), [1, 2, 1]);
     assert_eq!(of("v2"), [3, 3]);
     assert!(summary.contains("3 tracks got a new id"), "{summary}");
+}
+
+/// Writes a 12 x 12 mask: rows of 6 pixels with the first id, then the second.
+fn mask(dir: &TempDir, name: &str, left: u8, right: u8) {
+    let path = dir.path().join(name);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let half = |x, _| image::Luma([if x < 6 { left } else { right }]);
+    image::GrayImage::from_fn(12, 12, half).save(path).unwrap();
+}
+
+/// Rule, file name and message of every issue.
+fn issues_of(report: &Value) -> Vec<(&str, &str, &str)> {
+    let all = report["issues"].as_array().unwrap().iter();
+    all.map(|i| {
+        let text = |key: &str| i[key].as_str().unwrap_or_default();
+        let file = text("file").rsplit('/').next().unwrap_or_default();
+        (text("rule"), file, text("message"))
+    })
+    .collect()
+}
+
+#[test]
+fn masks_named_in_a_data_yaml_are_checked() {
+    let dir = TempDir::new("masks-yaml");
+    dir.write(
+        "data.yaml",
+        "path: .\ntrain: images/train\nval: images/val\nmasks_dir: masks\n\
+         names:\n  0: road\n  1: sky\n\
+         label_mapping:\n  -1: ignore_label\n  0: ignore_label\n  7: 0\n  8: 1\n",
+    );
+    for (i, name) in ["train/a", "train/b", "train/c", "train/d", "val/e"]
+        .into_iter()
+        .enumerate()
+    {
+        dir.png(&format!("images/{name}.png"), 12, 12, i as u32);
+    }
+    mask(&dir, "masks/train/a.png", 7, 8);
+    image::GrayImage::from_pixel(6, 12, image::Luma([7]))
+        .save(dir.path().join("masks/train/b.png"))
+        .unwrap();
+    mask(&dir, "masks/train/d.png", 7, 9);
+    mask(&dir, "masks/train/orphan.png", 7, 8);
+    mask(&dir, "masks/val/e.png", 7, 0);
+
+    let (code, report) = json_lint(&[s(dir.path())]);
+    assert_eq!(code, 1, "{report:#}");
+    assert_eq!(report["summary"]["format"], "masks");
+    let mut found = issues_of(&report);
+    found.sort_unstable();
+    assert_eq!(
+        found,
+        [
+            (
+                "class-missing-in-split",
+                "",
+                "split `val` has no pixels of class 1 (`sky`)"
+            ),
+            (
+                "class-out-of-range",
+                "d.png",
+                "mask has class id that the dataset does not define: 9 (72 pixels); 0 to 1 are classes and 255 is ignored, after `label_mapping`; Ultralytics skips the image"
+            ),
+            (
+                "missing-image",
+                "orphan.png",
+                &format!(
+                    "mask has no matching image in `{}/images/train`",
+                    s(dir.path()).replace('\\', "/")
+                )
+            ),
+            (
+                "missing-label",
+                "c.png",
+                "image has no mask, so Ultralytics skips it"
+            ),
+            (
+                "size-mismatch",
+                "b.png",
+                "mask is 6x12 but image `b.png` is 12x12; Ultralytics skips the image"
+            ),
+        ]
+    );
+}
+
+#[test]
+fn binary_masks_with_255_are_an_error_until_mapped() {
+    let dir = TempDir::new("masks-binary");
+    let yaml = "path: .\ntrain: images\nval: images\nnames: [polyp]\n";
+    // The folder `masks` is enough for Ultralytics.
+    dir.write(
+        "data.yaml",
+        &yaml.replace("val: images\n", "val: more/images\n"),
+    );
+    for (i, name) in ["images/a.png", "images/b.png", "more/images/c.png"]
+        .into_iter()
+        .enumerate()
+    {
+        dir.png(name, 12, 12, i as u32);
+        mask(&dir, &name.replace("images/", "masks/"), 0, 255);
+    }
+    let (code, report) = json_lint(&[s(dir.path())]);
+    assert_eq!(code, 1);
+    assert_eq!(rules_of(&report), ["binary-mask-255"], "{report:#}");
+
+    let fixed = format!(
+        "{}label_mapping: {{255: 1}}\n",
+        yaml.replace("val: images\n", "val: more/images\n")
+    );
+    dir.write("data.yaml", &fixed);
+    let (code, report) = json_lint(&[s(dir.path())]);
+    assert_eq!((code, rules_of(&report).len()), (0, 0), "{report:#}");
+}
+
+#[test]
+fn folders_of_images_and_masks_need_no_data_yaml() {
+    let dir = TempDir::new("masks-folders");
+    for (i, split) in ["train", "val"].into_iter().enumerate() {
+        dir.png(&format!("images/{split}/a{i}.png"), 12, 12, i as u32);
+    }
+    mask(&dir, "masks/train/a0.png", 0, 1);
+    // A JPEG, and a colour picture.
+    mask(&dir, "masks/val/a1.jpg", 0, 200);
+    dir.write("notes.json", r#"{"a1": [1, 2, 3, 4]}"#);
+    let (code, report) = json_lint(&[s(dir.path())]);
+    assert_eq!(code, 0, "{report:#}");
+    assert_eq!(report["summary"]["format"], "masks");
+    assert_eq!(rules_of(&report), ["lossy-mask", "no-class-names"]);
+
+    fs::remove_file(dir.path().join("masks/val/a1.jpg")).unwrap();
+    let red = |x, _| image::Rgb([if x < 6 { 0 } else { 128 }, 0, 0]);
+    image::RgbImage::from_fn(12, 12, red)
+        .save(dir.path().join("masks/val/a1.png"))
+        .unwrap();
+    dir.write("classes.txt", "background\ncat\ndog\n");
+    let (_, report) = json_lint(&[s(dir.path())]);
+    // `dog` may be in the picture that cannot be read, so it is not unused.
+    assert_eq!(rules_of(&report), ["color-mask"], "{report:#}");
+
+    // Label files go before masks: this is a YOLO segmentation dataset.
+    dir.write("labels/train/a0.txt", "0 0.1 0.1 0.5 0.1 0.3 0.5\n");
+    let (_, report) = json_lint(&[s(dir.path())]);
+    assert_eq!(report["summary"]["format"], "yolo");
+
+    // `train/images` and `train/masks`, and masks in `labels`.
+    for masks in ["masks", "labels"] {
+        let dir = TempDir::new("masks-split-first");
+        dir.png("train/images/a.png", 12, 12, 1);
+        mask(&dir, &format!("train/{masks}/a.png"), 0, 1);
+        let (_, report) = json_lint(&[s(dir.path())]);
+        assert_eq!(report["summary"]["format"], "masks", "{report:#}");
+        assert_eq!(rules_of(&report), ["no-class-names"], "{report:#}");
+    }
+}
+
+#[test]
+fn stats_split_and_show_work_on_masks() {
+    let dir = TempDir::new("masks-commands");
+    dir.write(
+        "data.yaml",
+        "path: .\ntrain: images\nval: images\nmasks_dir: masks\nnames: [road, sky]\n",
+    );
+    for i in 0..10u32 {
+        dir.png(&format!("images/{i}.png"), 12, 12, 1000 * i);
+        mask(
+            &dir,
+            &format!("masks/{i}.png"),
+            0,
+            if i < 5 { 1 } else { 255 },
+        );
+    }
+    let yaml = dir.path().join("data.yaml");
+    let (code, stdout, stderr) = labelint(&["stats", s(&yaml)]);
+    assert_eq!(code, 0, "{stderr}");
+    let row = |name: &str| {
+        let line = stdout.lines().find(|l| l.contains(name)).unwrap();
+        line.split_whitespace().collect::<Vec<_>>().join(" ")
+    };
+    assert_eq!(row("road"), "0 road 10 720 66.7%");
+    assert_eq!(row("sky "), "1 sky 5 360 33.3%");
+    assert_eq!(row("Ignored"), "Ignored (255): 360 pixels, 25.0% of all");
+    let (_, json, _) = labelint(&["stats", s(&yaml), "-o", "json"]);
+    let stats: Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(stats["classes"][1]["pixels"], 360);
+    assert_eq!(stats["masks"]["ignored_pixels"], 360);
+
+    let args = ["split", s(&yaml), "--ratios", "0.6,0.4", "--group", "none"];
+    let (code, _, stderr) = labelint(&args);
+    assert_eq!(code, 0, "{stderr}");
+    let val = fs::read_to_string(dir.path().join("val.txt")).unwrap();
+    assert_eq!(val.lines().count(), 4, "{val}");
+    // Stratified by what the masks hold.
+    let sky = val
+        .lines()
+        .filter(|l| ('0'..'5').any(|n| l.contains(&format!("{n}.png"))));
+    assert_eq!(sky.count(), 2, "{val}");
+
+    let picture = dir.path().join("shown.png");
+    let (code, stdout, stderr) = labelint(&["show", s(&yaml), "0.png", "--out", s(&picture)]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(
+        stdout.contains("mask with `road` (0) 50.0%, `sky` (1) 50.0%"),
+        "{stdout}"
+    );
+    assert!(picture.is_file());
+
+    let out = dir.path().join("out");
+    let (code, _, stderr) = labelint(&["convert", s(&yaml), "--to", "coco", "--out", s(&out)]);
+    assert_eq!(code, 2);
+    assert!(stderr.contains("this one has masks"), "{stderr}");
 }

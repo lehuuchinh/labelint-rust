@@ -134,6 +134,18 @@
           "description": "YOLO coordinate outside [-0.01, 1.01]; Ultralytics skips the whole image.",
           "enum": ["error", "warning", "note", "off"]
         },
+        "binary-mask-255": {
+          "description": "Masks hold only 0 and 255, and trainers ignore 255, so the object is never learned.",
+          "enum": ["error", "warning", "note", "off"]
+        },
+        "color-mask": {
+          "description": "Mask is a colour picture instead of one class id per pixel.",
+          "enum": ["error", "warning", "note", "off"]
+        },
+        "lossy-mask": {
+          "description": "Mask is a JPEG or lossy WebP file, which changes class ids near edges.",
+          "enum": ["error", "warning", "note", "off"]
+        },
         "degenerate-box": {
           "description": "Box has zero or negative width or height.",
           "enum": ["error", "warning", "note", "off"]
@@ -344,6 +356,9 @@
         "no-flip-idx",
         "class-out-of-range",
         "not-normalized",
+        "binary-mask-255",
+        "color-mask",
+        "lossy-mask",
         "degenerate-box",
         "degenerate-polygon",
         "box-out-of-bounds",

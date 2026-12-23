@@ -616,6 +616,7 @@ dependencies = [
  "csv",
  "image",
  "imagesize",
+ "png",
  "rayon",
  "regex",
  "rmcp",

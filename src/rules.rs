@@ -60,6 +60,13 @@ pub enum Rule {
     ClassOutOfRange,
     /// A YOLO coordinate is outside the range Ultralytics accepts (`[-0.01, 1.01]`).
     NotNormalized,
+    /// The masks hold only 0 and 255, and trainers ignore 255.
+    #[serde(rename = "binary-mask-255")]
+    BinaryMask255,
+    /// A mask is a colour picture, not one class id per pixel.
+    ColorMask,
+    /// A mask is saved in a lossy format, which changes class ids.
+    LossyMask,
     /// A box has zero or negative width or height.
     DegenerateBox,
     /// A polygon has (almost) zero area, so its mask is empty.
@@ -154,7 +161,7 @@ pub enum Rule {
 
 impl Rule {
     /// All rules, in documentation order.
-    pub const ALL: [Rule; 50] = [
+    pub const ALL: [Rule; 53] = [
         Rule::ParseError,
         Rule::MixedLabelRows,
         Rule::MixedLabelFiles,
@@ -164,6 +171,9 @@ impl Rule {
         Rule::NoFlipIdx,
         Rule::ClassOutOfRange,
         Rule::NotNormalized,
+        Rule::BinaryMask255,
+        Rule::ColorMask,
+        Rule::LossyMask,
         Rule::DegenerateBox,
         Rule::DegeneratePolygon,
         Rule::BoxOutOfBounds,
@@ -219,6 +229,9 @@ impl Rule {
             Rule::NoFlipIdx => "no-flip-idx",
             Rule::ClassOutOfRange => "class-out-of-range",
             Rule::NotNormalized => "not-normalized",
+            Rule::BinaryMask255 => "binary-mask-255",
+            Rule::ColorMask => "color-mask",
+            Rule::LossyMask => "lossy-mask",
             Rule::DegenerateBox => "degenerate-box",
             Rule::DegeneratePolygon => "degenerate-polygon",
             Rule::BoxOutOfBounds => "box-out-of-bounds",
@@ -274,6 +287,9 @@ impl Rule {
             | Rule::WrongFlipIdx
             | Rule::ClassOutOfRange
             | Rule::NotNormalized
+            | Rule::BinaryMask255
+            | Rule::ColorMask
+            | Rule::LossyMask
             | Rule::DegenerateBox
             | Rule::MissingImage
             | Rule::ImagesNotFound
@@ -340,6 +356,13 @@ impl Rule {
             Rule::ClassOutOfRange => "Class id is negative or not defined in the class list.",
             Rule::NotNormalized => {
                 "YOLO coordinate outside [-0.01, 1.01]; Ultralytics skips the whole image."
+            }
+            Rule::BinaryMask255 => {
+                "Masks hold only 0 and 255, and trainers ignore 255, so the object is never learned."
+            }
+            Rule::ColorMask => "Mask is a colour picture instead of one class id per pixel.",
+            Rule::LossyMask => {
+                "Mask is a JPEG or lossy WebP file, which changes class ids near edges."
             }
             Rule::DegenerateBox => "Box has zero or negative width or height.",
             Rule::DegeneratePolygon => "Polygon has (almost) zero area, leaving an empty mask.",
@@ -462,6 +485,15 @@ impl Rule {
             }
             Rule::NotNormalized => {
                 "YOLO values are fractions of the image size. A value a little above 1 is often a typo (1.08 for 0.08): look at the image and the other values of the line. Values far above 1 are usually pixels: divide x and width by the image width, y and height by its height. Ultralytics skips the whole image until this is fixed."
+            }
+            Rule::BinaryMask255 => {
+                "Write the object as 1: `mask = (mask > 127).astype('uint8')`. Class ids count from 0, and 255 marks pixels to leave out in Ultralytics, MMSegmentation and many others, so with 0 and 255 nothing but background is trained; PyTorch's cross-entropy stops with `Target 255 is out of bounds` instead. For Ultralytics, `label_mapping: {255: 1}` in data.yaml does the same without new files. When your own training code turns the masks into 0 and 1, allow this rule."
+            }
+            Rule::ColorMask => {
+                "Replace each colour with its class id and save a PNG with one channel. A palette PNG (mode P in Pillow) is fine: it shows colours but keeps the ids, unless something converts it to RGB. Ultralytics turns a colour picture into grey levels and takes those for class ids."
+            }
+            Rule::LossyMask => {
+                "Save masks as PNG. JPEG changes pixels near edges, so a mask of 0 and 1 also holds 2 and 3, and classes appear that are not in the picture. Export the masks again; when only the JPEG is left, set every pixel to the nearest id before saving it as PNG (for 0 and 255, above 127 is the object). To resize a mask, use nearest-neighbour, since smoothing mixes ids as well."
             }
             Rule::DegenerateBox => {
                 "The box has no area, so it labels nothing. Remove it, or draw it again if there is an object. `labelint fix` removes it."

@@ -3,12 +3,15 @@
 //!
 //! Every object is outlined in a color of its class and numbered with its
 //! index in the image, the `annotation` of the JSON report. One object can be
-//! highlighted in red, and the picture can be cropped around it.
+//! highlighted in red, and the picture can be cropped around it. A mask is laid
+//! over the image in the colors of its classes, white where it is ignored and
+//! red where it is not defined.
 
 use image::imageops::{self, FilterType};
 use image::{DynamicImage, ImageDecoder, ImageReader, Rgb, RgbImage};
 
 use crate::error::{Error, Result};
+use crate::masks::Meaning;
 use crate::model::{Annotation, Dataset, Format, Item, Shape, Space, display_path};
 
 /// What to draw.
@@ -156,6 +159,29 @@ pub fn draw(ds: &Dataset, index: usize, opts: &DrawOptions) -> Result<Drawing> {
     let digit_scale = (f64::from(w.max(h)) / 240.0).round().max(2.0) as i64;
 
     let index_of = ds.class_index();
+    if item.mask.as_ref().is_some_and(|m| m.colours == 0)
+        && let Some(pixels) = item.label_path.as_deref().map(crate::masks::decode)
+    {
+        let pixels =
+            pixels.map_err(|e| Error::Invalid(format!("`{}`: {e}", item.label_display())))?;
+        crate::masks::overlay(
+            ds,
+            &pixels,
+            &mut canvas,
+            ((iw, ih), (region[0], region[1]), scale),
+            |meaning| match meaning {
+                Meaning::Class(id) if crate::masks::is_background(ds, id) => None,
+                Meaning::Class(0) if !ds.classes_known => None,
+                Meaning::Class(id) => {
+                    let c = index_of.get(&id).copied().unwrap_or(0);
+                    Some(COLORS[c % COLORS.len()])
+                }
+                Meaning::Undefined => Some(HIGHLIGHT),
+                Meaning::Ignored => Some(Rgb([255, 255, 255])),
+                Meaning::Background => None,
+            },
+        );
+    }
     let mut tags = Vec::new();
     let mut order: Vec<usize> = (0..item.annotations.len()).collect();
     // The highlighted object is drawn last, on top.
@@ -421,6 +447,11 @@ fn legend(
             0 => String::from("no class"),
             1 => format!("class {}", classes[0]),
             _ => format!("classes {}", classes.join(", ")),
+        }
+    } else if ds.format == Format::Masks {
+        match &item.mask {
+            Some(mask) => crate::masks::describe(ds, mask),
+            None => String::from("no mask"),
         }
     } else {
         match item.annotations.len() {

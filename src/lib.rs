@@ -33,6 +33,7 @@ mod fsutil;
 pub mod html;
 pub mod io;
 pub mod lint;
+pub mod masks;
 mod matrix;
 pub mod model;
 mod obb;

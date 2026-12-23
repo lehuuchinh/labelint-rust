@@ -4,7 +4,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde::Serialize;
 
-use crate::model::{Dataset, Format};
+use crate::masks::{Mask, Meaning, meaning};
+use crate::model::{Dataset, Format, Item};
 use crate::rules::Rule;
 
 /// Summary statistics of a dataset.
@@ -30,6 +31,9 @@ pub struct Stats {
     /// have images.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub class_balance: Option<ClassBalance>,
+    /// Semantic segmentation: the masks, and their pixels that are no class.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub masks: Option<MaskStats>,
     /// Annotations per image.
     pub boxes_per_image: Distribution,
     /// Box sizes in COCO area buckets.
@@ -73,6 +77,25 @@ pub struct ClassStats {
     pub images: usize,
     /// Those images per split, by split name.
     pub images_per_split: BTreeMap<String, usize>,
+    /// Semantic segmentation: the pixels of the class in all masks.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pixels: Option<u64>,
+}
+
+/// The masks of a dataset, and their pixels that are no class.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct MaskStats {
+    /// Masks that could be read.
+    pub masks: usize,
+    /// Those that are colour pictures or JPEG files, which do not tell the
+    /// class of a pixel, so theirs are not counted.
+    pub not_counted: usize,
+    /// Pixels of 255, which trainers leave out.
+    pub ignored_pixels: u64,
+    /// Pixels of 0 in a dataset with one class.
+    pub background_pixels: u64,
+    /// Pixels of values that are not defined.
+    pub undefined_pixels: u64,
 }
 
 /// Largest and smallest defined classes by image count.
@@ -191,11 +214,20 @@ pub struct KeypointCount {
     pub labelled: usize,
 }
 
+/// Whether an image has no object and no class. A mask whose classes cannot
+/// be read may hold some.
+fn is_background(item: &Item) -> bool {
+    item.annotations.is_empty()
+        && item.labels.is_empty()
+        && item.mask.as_ref().is_none_or(Mask::has_ids)
+}
+
 /// Computes statistics. Call [`crate::lint::probe_sizes`] first to know YOLO image sizes.
 ///
 /// `imgsz` is the training size used to count YOLO boxes that vanish (2 px or
 /// less on their shorter side); `0` turns this off.
 pub fn compute(ds: &Dataset, imgsz: u32) -> Stats {
+    let masks = ds.format == Format::Masks;
     let mut classes: BTreeMap<i64, ClassStats> = ds
         .classes
         .iter()
@@ -209,6 +241,7 @@ pub fn compute(ds: &Dataset, imgsz: u32) -> Stats {
                     annotations: 0,
                     images: 0,
                     images_per_split: BTreeMap::new(),
+                    pixels: masks.then_some(0),
                 },
             )
         })
@@ -230,7 +263,7 @@ pub fn compute(ds: &Dataset, imgsz: u32) -> Stats {
     for item in &ds.items {
         let n = item.annotations.len();
         // A classified image is not a background image.
-        let background = n == 0 && item.labels.is_empty();
+        let background = is_background(item);
         per_image.push(n);
         if let Some(split) = splits.iter_mut().find(|s| s.name == item.split) {
             split.images += 1;
@@ -252,6 +285,7 @@ pub fn compute(ds: &Dataset, imgsz: u32) -> Stats {
                 annotations: 0,
                 images: 0,
                 images_per_split: BTreeMap::new(),
+                pixels: None,
             });
             if !seen.contains(&id) {
                 seen.push(id);
@@ -288,6 +322,27 @@ pub fn compute(ds: &Dataset, imgsz: u32) -> Stats {
         }
     }
 
+    let mut mask_stats = MaskStats::default();
+    for mask in ds.items.iter().filter_map(|i| i.mask.as_ref()) {
+        mask_stats.masks += 1;
+        if !mask.has_ids() {
+            mask_stats.not_counted += 1;
+            continue;
+        }
+        for (&value, &n) in &mask.pixels {
+            match meaning(ds, value) {
+                Meaning::Ignored => mask_stats.ignored_pixels += n,
+                Meaning::Background => mask_stats.background_pixels += n,
+                Meaning::Undefined => mask_stats.undefined_pixels += n,
+                Meaning::Class(id) => {
+                    if let Some(class) = classes.get_mut(&id) {
+                        *class.pixels.get_or_insert(0) += n;
+                    }
+                }
+            }
+        }
+    }
+
     let mut classes: Vec<ClassStats> = classes.into_values().collect();
     classes.sort_by_key(|c| (!c.defined, c.id));
     let class_balance = compute_class_balance(&classes);
@@ -314,11 +369,7 @@ pub fn compute(ds: &Dataset, imgsz: u32) -> Stats {
         format: ds.format,
         images: ds.items.len(),
         annotations: per_image.iter().sum(),
-        background_images: ds
-            .items
-            .iter()
-            .filter(|i| i.annotations.is_empty() && i.labels.is_empty())
-            .count(),
+        background_images: ds.items.iter().filter(|i| is_background(i)).count(),
         missing_images: ds.items.iter().filter(|i| !i.image_exists).count(),
         labels_without_image: ds
             .issues
@@ -328,6 +379,7 @@ pub fn compute(ds: &Dataset, imgsz: u32) -> Stats {
         splits,
         classes,
         class_balance,
+        masks: masks.then_some(mask_stats),
         boxes_per_image: distribution(&mut per_image),
         box_sizes: sizes,
         image_sizes,
