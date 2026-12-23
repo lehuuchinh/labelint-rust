@@ -72,8 +72,9 @@ const MIN_TURNED_DETAIL: f64 = 0.5;
 /// Images smaller than the `PIX x PIX` thumbnail (e.g. Fashion-MNIST at
 /// `28 x 28`) have no fine detail beyond the thumbnail, and the middle of a
 /// garment or product is often flat, so different products of the same kind
-/// reach 0.92 to 0.97 on the middle check. Compare their whole `PIX x PIX`
-/// thumbnail with this stricter threshold instead.
+/// reach 0.92 to 0.97 on the middle check. Their whole thumbnails must also
+/// correlate this well. On its own that would not do: it is mostly outline
+/// and background, so two shirts of one cut with different prints pass it.
 const MIN_SMALL_CORRELATION: f64 = 0.98;
 /// Frames of one scene taken seconds apart are not copies: what moved changes
 /// their fine detail. They still belong in one split, so `split` keeps two
@@ -425,11 +426,9 @@ fn pixel_match(a: &Fingerprint, b: &Fingerprint, turn: Turn) -> Option<f64> {
     }
     if (a.small || b.small)
         && let (Some(ta), Some(tb)) = (&a.thumb, &b.thumb)
+        && whole_grey_correlation(ta, tb, turn) < MIN_SMALL_CORRELATION
     {
-        let grey = whole_grey_correlation(ta, tb, turn);
-        let fits = grey >= MIN_SMALL_CORRELATION
-            && detail_correlation(&a.detail, &b.detail, turn) >= min_detail;
-        return fits.then_some(grey);
+        return None;
     }
     let grey = grey_correlation(a, b, turn);
     let fits = grey >= min_grey && detail_correlation(&a.detail, &b.detail, turn) >= min_detail;
@@ -2315,6 +2314,31 @@ mod tests {
         for turn in TURNS {
             assert_eq!(pixel_match(&a, &b, turn), None, "{turn:?}");
         }
+    }
+
+    #[test]
+    fn small_products_of_one_shape_with_other_prints_are_not_copies() {
+        // One cut, two prints on the chest: the outlines agree, so the whole
+        // thumbnails correlate, and only the middles tell them apart.
+        let print_on = |shade: fn(i32, i32) -> i32| {
+            let plain = small_garment(5, 25);
+            GrayImage::from_fn(28, 28, |x, y| {
+                let (ix, iy) = (x as i32, y as i32);
+                let on_chest = (10..18).contains(&ix) && (9..17).contains(&iy);
+                let v = i32::from(plain.get_pixel(x, y)[0]);
+                let v = if on_chest { v + shade(ix, iy) } else { v };
+                image::Luma([v.clamp(0, 255) as u8])
+            })
+        };
+        let a = print(&print_on(|x, _| if x < 14 { 22 } else { -22 }));
+        let b = print(&print_on(|_, y| if y < 13 { 22 } else { -22 }));
+        assert!(a.small && b.small && a.even.is_none() && b.even.is_none());
+        let (ta, tb) = (a.thumb.as_deref().unwrap(), b.thumb.as_deref().unwrap());
+        let whole = whole_grey_correlation(ta, tb, Turn::Same);
+        let middle = grey_correlation(&a, &b, Turn::Same);
+        assert!(whole >= MIN_SMALL_CORRELATION, "{whole}");
+        assert!(middle < MIN_CORRELATION, "{middle}");
+        assert_eq!(pixel_match(&a, &b, Turn::Same), None);
     }
 
     #[test]
