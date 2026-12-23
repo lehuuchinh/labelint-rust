@@ -1145,9 +1145,17 @@ fn convert(args: ConvertArgs) -> Result<ExitCode> {
         )?;
     }
     if r.renamed > 0 {
+        let why = match args.to {
+            TargetArg::Voc => {
+                "Pascal VOC keeps all images in one folder, under names without spaces"
+            }
+            _ => {
+                "Ultralytics does not find the label of an image in another folder named `images`, and `a.jpg` and `a.png` would share one"
+            }
+        };
         writeln!(
             out,
-            "  {} images were given a new name, because Pascal VOC keeps all images in one folder, under names without spaces",
+            "  {} images were given a new name, because {why}",
             group_digits(r.renamed)
         )?;
     }
