@@ -11,11 +11,12 @@ vary); the scripts work on any copy you download.
 | [`roboflow.py`](roboflow.py) | Roboflow file names, which name the photo each image comes from | leakage of heavily augmented copies, with and without the names |
 | [`cifair.py`](cifair.py) | ciFAIR, the CIFAR test images that people found to have a copy in train | leakage in classification datasets: copies moved, cropped, zoomed or mirrored |
 | [`planted_classes.py`](planted_classes.py) | problems planted in a copy of a class-folder dataset | the checks of class folders, and leakage of copies resized or saved again |
+| [`planted_masks.py`](planted_masks.py) | mistakes planted in a copy of a dataset of masks | the checks of masks for semantic segmentation |
 | [`tracks.py`](tracks.py) | mistakes planted in a copy of MOT ground truth | the track rules: swapped ids, boxes out of place or of the wrong size, ids given twice, class changes |
 
-All need Python 3 and a labelint binary. `planted.py`, `planted_classes.py`,
-`roboflow.py` and `cifair.py` also need Pillow (`pip install pillow`); `cifair.py` also needs
-numpy and pyarrow.
+All need Python 3 and a labelint binary. All but `tracks.py` also need Pillow
+(`pip install pillow`), `planted_masks.py` and `cifair.py` numpy, and
+`cifair.py` pyarrow.
 
 ## Planted problems
 
@@ -126,6 +127,37 @@ pairs of tracks do, in 20 frames: 32 and 33, 176 and 177 in MOT20-02, and
 132 and 233, 544 and 552, 460 and 726 (15 frames between 2501 and 2616) in
 MOT20-05. In MOT17, track 45 goes on for two frames after it has left the
 picture, and an `occluder_on_ground` lies outside it.
+
+## Mistakes in masks
+
+```sh
+python bench/planted_masks.py --labelint target/release/labelint \
+    --images Kvasir-SEG/images --masks Kvasir-SEG/masks \
+    --out bench-work/kvasir --per-kind 20 --seed 0
+```
+
+[Kvasir-SEG](https://datasets.simula.no/kvasir-seg/) (46 MB) has 1,000 images of
+polyps, each with a mask. The script writes the masks as PNG files of 0 and 1,
+with a `data.yaml` for Ultralytics, lints that copy, and plants mistakes, each in
+the mask of another image.
+
+20 of each kind, seeds 0, 1 and 2 added up:
+
+| Planted mistake | Rule | Found |
+| --- | --- | ---: |
+| the mask is deleted | `missing-label` | 60/60 |
+| a mask that no image has | `missing-image` | 60/60 |
+| the mask has half the size of the image | `size-mismatch` | 60/60 |
+| the mask is turned by 90 degrees | `size-mismatch` | 60/60 |
+| the object is 2, where the only class is 1 | `class-out-of-range` | 60/60 |
+| the mask was resized with smoothing | `class-out-of-range` | 60/60 |
+| the object is 255 | `binary-mask-255` | 60/60 |
+| the mask is a JPEG file | `lossy-mask` | 60/60 |
+| the mask is a red and black picture | `color-mask` | 60/60 |
+| the second half of the file is missing | `parse-error` | 60/60 |
+| **False alarms** | | **0** |
+
+Before planting, labelint reports nothing in the 1,000 clean masks.
 
 ## Augmented copies in a Roboflow export
 

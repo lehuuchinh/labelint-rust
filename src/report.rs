@@ -303,10 +303,13 @@ pub fn write_text(
 
 /// What a report covers: `1,200 images and 3 boxes (yolo)`.
 fn checked(summary: &Summary) -> String {
-    let contents = if summary.format.is_classification() {
-        format!("in {}", plural(summary.classes, "class", "classes"))
-    } else {
-        format!("and {}", plural(summary.annotations, "box", "boxes"))
+    let contents = match summary.format {
+        Format::Masks if summary.images == 1 => String::from("and its mask"),
+        Format::Masks => String::from("and their masks"),
+        f if f.is_classification() => {
+            format!("in {}", plural(summary.classes, "class", "classes"))
+        }
+        _ => format!("and {}", plural(summary.annotations, "box", "boxes")),
     };
     format!(
         "{} {contents} ({})",

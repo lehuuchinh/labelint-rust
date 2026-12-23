@@ -4,19 +4,24 @@
 //! trainer would: the label of `.../images/.../x.jpg` is
 //! `.../labels/.../x.txt` (last `images` directory replaced), and a split may
 //! be a directory, a `.txt` list of images, or a list of either.
+//!
+//! The semantic segmentation task has masks instead of label files, and
+//! otherwise the same layout, so they are read here too.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 use rayon::prelude::*;
 use yaml_rust2::{Yaml, YamlLoader};
 
+use super::folder::SPLIT_NAMES;
 use super::{LoadOptions, extension, parent_dir, read_class_names};
 use crate::error::{Error, Result};
 use crate::fsutil::walk_files;
 use crate::model::{
-    Annotation, BBox, Class, Dataset, Format, Geometry, Item, Shape, Space, display_path, is_image,
+    Annotation, BBox, Class, Dataset, Format, Geometry, IMAGE_EXTENSIONS, Item, Shape, Space,
+    display_path, is_image,
 };
 use crate::rules::{Issue, Rule};
 
@@ -26,15 +31,130 @@ const SPLIT_KEYS: [&str; 3] = ["train", "val", "test"];
 /// Default class-list file names for YOLO datasets without `data.yaml`.
 const CLASS_FILES: [&str; 3] = ["classes.txt", "labels/classes.txt", "obj.names"];
 
+/// Folders of images and of their masks, in datasets without a `data.yaml`.
+const MASK_FOLDERS: [(&str, &str); 4] = [
+    ("images", "masks"),
+    // ADE20K, and other datasets whose masks are the annotations or labels.
+    ("images", "annotations"),
+    ("images", "labels"),
+    // MMSegmentation's own example.
+    ("img_dir", "ann_dir"),
+];
+
+/// Names of class lists next to masks, besides [`CLASS_FILES`].
+const MASK_CLASS_FILES: [&str; 2] = ["labels.txt", "codes.txt"];
+
 pub(crate) fn load(path: &Path, opts: &LoadOptions) -> Result<Dataset> {
     let mut ds = if path.is_file() {
-        load_yaml(path, opts)?
+        load_yaml(path, opts, false)?
     } else if let Some(yaml) = find_data_yaml(path) {
-        load_yaml(&yaml, opts)?
+        load_yaml(&yaml, opts, false)?
     } else {
         load_dir(path, opts)?
     };
     find_oriented_boxes(&mut ds, opts.geometry);
+    Ok(ds)
+}
+
+/// Loads a dataset whose labels are masks: a `data.yaml` for Ultralytics'
+/// semantic task, or a folder of images and one of masks.
+pub(crate) fn load_masks(path: &Path, opts: &LoadOptions) -> Result<Dataset> {
+    if path.is_file() {
+        return load_yaml(path, opts, true);
+    }
+    match find_data_yaml(path) {
+        Some(yaml) => load_yaml(&yaml, opts, true),
+        None => load_mask_dir(path, opts),
+    }
+}
+
+/// Whether Ultralytics' semantic task reads masks with this `data.yaml`: it
+/// names a `masks_dir`, or there is a folder `masks`. That folder alone can
+/// also lie next to the label files of another task, which go first here.
+pub(crate) fn has_masks(yaml: &Path) -> bool {
+    let Ok((doc, root)) = read_yaml(yaml) else {
+        return false;
+    };
+    if let Some(dir) = doc["masks_dir"].as_str() {
+        return !dir.is_empty();
+    }
+    let has_labels = SPLIT_KEYS
+        .iter()
+        .flat_map(|key| entries(&doc[*key]))
+        .any(|e| {
+            let source = resolve_split_path(&root, &e);
+            let labels = swap_images_dir(&source, true);
+            labels != source && labels.is_dir()
+        });
+    root.join("masks").is_dir() && !root.join("labels").is_dir() && !has_labels
+}
+
+/// The splits of a dataset of masks without a `data.yaml`.
+struct MaskFolders {
+    /// The name of each split and its folder of images.
+    splits: Vec<(String, PathBuf)>,
+    /// How to get from an image to its mask.
+    labels: Labels,
+}
+
+/// Finds folders of images whose masks are next to them, as `images/train`
+/// and `masks/train` or as `train/images` and `train/masks`.
+fn mask_folders(dir: &Path) -> Option<MaskFolders> {
+    for (images, masks) in MASK_FOLDERS {
+        let labels = Labels::Masks {
+            images: images.to_string(),
+            masks: masks.to_string(),
+        };
+        let mut splits = split_folders(&dir.join(images)).unwrap_or_default();
+        if splits.is_empty() {
+            let names = SPLIT_NAMES
+                .iter()
+                .map(|s| (s.to_string(), dir.join(s).join(images)));
+            splits = names.filter(|(_, d)| d.is_dir()).collect();
+        }
+        // Looking at some images is enough: other folders have no such file.
+        let some = |d: &PathBuf| {
+            let files = fs::read_dir(d).into_iter().flatten().flatten();
+            let images = files.map(|e| e.path()).filter(|p| is_image(p));
+            images
+                .take(20)
+                .any(|image| labels.find_mask(&image).is_some())
+        };
+        if splits.iter().any(|(_, d)| some(d)) {
+            return Some(MaskFolders { splits, labels });
+        }
+    }
+    None
+}
+
+/// Whether `dir` holds images and masks, without a `data.yaml`.
+pub(crate) fn looks_like_masks(dir: &Path) -> bool {
+    mask_folders(dir).is_some()
+}
+
+fn load_mask_dir(dir: &Path, opts: &LoadOptions) -> Result<Dataset> {
+    let Some(MaskFolders { splits, labels }) = mask_folders(dir) else {
+        return Err(Error::Invalid(format!(
+            "`{}` has no folder of images with masks next to it, such as `images` and `masks` with files of the same names",
+            dir.display()
+        )));
+    };
+    let mut ds = Dataset::new(Format::Masks, dir.to_path_buf());
+    for (name, images) in splits {
+        add_source(&mut ds, &labels, &name, &images, None)?;
+    }
+    let files = CLASS_FILES.iter().chain(&MASK_CLASS_FILES);
+    let class_file = opts
+        .classes_file
+        .clone()
+        .or_else(|| files.map(|f| dir.join(f)).find(|p| p.is_file()));
+    if let Some(file) = &class_file {
+        set_class_names(&mut ds, read_class_names(file)?);
+    }
+    crate::masks::find_classes(&mut ds);
+    if class_file.is_none() {
+        no_class_names(&mut ds);
+    }
     Ok(ds)
 }
 
@@ -86,7 +206,8 @@ pub(crate) fn find_data_yaml(dir: &Path) -> Option<PathBuf> {
     })
 }
 
-fn load_yaml(yaml_path: &Path, opts: &LoadOptions) -> Result<Dataset> {
+/// Reads a `data.yaml`; gives it with the folder of the dataset.
+fn read_yaml(yaml_path: &Path) -> Result<(Yaml, PathBuf)> {
     let text = fs::read_to_string(yaml_path).map_err(|e| Error::io(yaml_path, e))?;
     let docs = YamlLoader::load_from_str(&text).map_err(|e| Error::Yaml {
         path: yaml_path.to_path_buf(),
@@ -115,9 +236,28 @@ fn load_yaml(yaml_path: &Path, opts: &LoadOptions) -> Result<Dataset> {
             yaml_path.display()
         )));
     }
+    Ok((doc, root))
+}
 
+/// The value of `train`, `val` or `test`: a path or a list of them.
+fn entries(v: &Yaml) -> Vec<String> {
+    match v {
+        Yaml::String(s) => vec![s.clone()],
+        Yaml::Array(a) => a
+            .iter()
+            .filter_map(|v| v.as_str().map(str::to_string))
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Loads a dataset with a `data.yaml`, whose labels are text files or, for
+/// the semantic task, `masks`.
+fn load_yaml(yaml_path: &Path, opts: &LoadOptions, masks: bool) -> Result<Dataset> {
+    let (doc, root) = read_yaml(yaml_path)?;
     let yaml_disp = display_path(yaml_path);
-    let mut ds = Dataset::new(Format::Yolo, root.clone());
+    let format = if masks { Format::Masks } else { Format::Yolo };
+    let mut ds = Dataset::new(format, root.clone());
     ds.kpt_shape = parse_kpt_shape(&doc["kpt_shape"]);
     let kpt_names = parse_kpt_names(&doc["kpt_names"]);
     if let [first, rest @ ..] = kpt_names.as_slice()
@@ -143,19 +283,30 @@ fn load_yaml(yaml_path: &Path, opts: &LoadOptions) -> Result<Dataset> {
         ds.classes_known = true;
     }
 
+    let labels = if masks {
+        ds.mask_values.ultralytics = true;
+        ds.mask_values.mapping = parse_label_mapping(
+            &doc["label_mapping"],
+            &ds.classes,
+            &yaml_disp,
+            &mut ds.issues,
+        );
+        Labels::Masks {
+            images: String::from("images"),
+            masks: doc["masks_dir"].as_str().unwrap_or("masks").to_string(),
+        }
+    } else {
+        Labels::Rows(LineFormat {
+            kpt_shape: ds.kpt_shape,
+            geometry: opts.geometry,
+        })
+    };
+
     let mut found_split = false;
     // Each source once: the split that read it first and its image count.
     let mut seen: HashMap<PathBuf, (&str, usize)> = HashMap::new();
     for key in SPLIT_KEYS {
-        let entries: Vec<String> = match &doc[key] {
-            Yaml::String(s) => vec![s.clone()],
-            Yaml::Array(a) => a
-                .iter()
-                .filter_map(|v| v.as_str().map(str::to_string))
-                .collect(),
-            _ => Vec::new(),
-        };
-        for entry in entries {
+        for entry in entries(&doc[key]) {
             found_split = true;
             let source = resolve_split_path(&root, &entry);
             let id = fs::canonicalize(&source).unwrap_or_else(|_| source.clone());
@@ -176,7 +327,7 @@ fn load_yaml(yaml_path: &Path, opts: &LoadOptions) -> Result<Dataset> {
                 continue;
             }
             let before = ds.items.len();
-            add_source(&mut ds, opts.geometry, key, &source, Some(&yaml_disp))?;
+            add_source(&mut ds, &labels, key, &source, Some(&yaml_disp))?;
             seen.insert(id, (key, ds.items.len() - before));
         }
     }
@@ -186,41 +337,53 @@ fn load_yaml(yaml_path: &Path, opts: &LoadOptions) -> Result<Dataset> {
             yaml_path.display()
         )));
     }
+    if masks {
+        crate::masks::find_classes(&mut ds);
+    }
     if !ds.classes_known {
         no_class_names(&mut ds);
     }
     Ok(ds)
 }
 
+/// The folders in a folder of images, which are the splits, or the folder
+/// itself when it holds images.
+fn split_folders(images_dir: &Path) -> Result<Vec<(String, PathBuf)>> {
+    let mut subdirs = Vec::new();
+    let mut direct_images = false;
+    for entry in fs::read_dir(images_dir).map_err(|e| Error::io(images_dir, e))? {
+        let p = entry.map_err(|e| Error::io(images_dir, e))?.path();
+        if p.is_dir() {
+            subdirs.push(p);
+        } else if is_image(&p) {
+            direct_images = true;
+        }
+    }
+    if subdirs.is_empty() || direct_images {
+        return Ok(vec![(String::new(), images_dir.to_path_buf())]);
+    }
+    subdirs.sort();
+    let named = subdirs.into_iter().map(|sub| {
+        let name = sub.file_name().map(|n| n.to_string_lossy().into_owned());
+        (name.unwrap_or_default(), sub)
+    });
+    Ok(named.collect())
+}
+
 /// Loads a YOLO directory without `data.yaml`.
 fn load_dir(dir: &Path, opts: &LoadOptions) -> Result<Dataset> {
     let mut ds = Dataset::new(Format::Yolo, dir.to_path_buf());
+    let labels = Labels::Rows(LineFormat {
+        kpt_shape: None,
+        geometry: opts.geometry,
+    });
     let images_dir = dir.join("images");
     if images_dir.is_dir() {
-        let mut subdirs = Vec::new();
-        let mut direct_images = false;
-        for entry in fs::read_dir(&images_dir).map_err(|e| Error::io(&images_dir, e))? {
-            let p = entry.map_err(|e| Error::io(&images_dir, e))?.path();
-            if p.is_dir() {
-                subdirs.push(p);
-            } else if is_image(&p) {
-                direct_images = true;
-            }
-        }
-        subdirs.sort();
-        if subdirs.is_empty() || direct_images {
-            add_source(&mut ds, opts.geometry, "", &images_dir, None)?;
-        } else {
-            for sub in subdirs {
-                let name = sub
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default();
-                add_source(&mut ds, opts.geometry, &name, &sub, None)?;
-            }
+        for (name, images) in split_folders(&images_dir)? {
+            add_source(&mut ds, &labels, &name, &images, None)?;
         }
     } else {
-        add_source(&mut ds, opts.geometry, "", dir, None)?;
+        add_source(&mut ds, &labels, "", dir, None)?;
     }
 
     let class_file = opts.classes_file.clone().or_else(|| {
@@ -250,7 +413,10 @@ fn no_class_names(ds: &mut Dataset) {
     let mut ids: Vec<i64> = ds
         .items
         .iter()
-        .flat_map(|i| i.annotations.iter().map(|a| a.class_id))
+        .flat_map(|i| {
+            let objects = i.annotations.iter().map(|a| a.class_id);
+            objects.chain(i.labels.iter().copied())
+        })
         .filter(|id| *id >= 0)
         .collect();
     ids.sort_unstable();
@@ -549,15 +715,11 @@ fn push_item(ds: &mut Dataset, item: Item, issues: Vec<Issue>) {
 /// Adds all images of one split source (a directory or a `.txt` list).
 fn add_source(
     ds: &mut Dataset,
-    geometry: bool,
+    how: &Labels,
     split: &str,
     source: &Path,
     yaml: Option<&str>,
 ) -> Result<()> {
-    let fmt = LineFormat {
-        kpt_shape: ds.kpt_shape,
-        geometry,
-    };
     if source.is_dir() {
         let images: Vec<PathBuf> = walk_files(source)
             .into_iter()
@@ -567,7 +729,7 @@ fn add_source(
             .into_par_iter()
             .map(|image| {
                 let rel = image.strip_prefix(source).unwrap_or(&image).to_path_buf();
-                load_item(split, &rel, image, true, fmt)
+                load_item(split, &rel, image, true, how)
             })
             .collect();
         let mut labels = HashSet::new();
@@ -577,7 +739,12 @@ fn add_source(
             }
             push_item(ds, item, issues);
         }
-        report_orphan_labels(ds, source, &labels);
+        match how {
+            Labels::Rows(_) => report_orphan_labels(ds, source, &labels),
+            Labels::Masks { images, masks } => {
+                report_orphan_masks(ds, source, (images, masks), &labels);
+            }
+        }
     } else if source.is_file() && extension(source).as_deref() == Some("txt") {
         let text = fs::read_to_string(source).map_err(|e| Error::io(source, e))?;
         let list_dir = parent_dir(source);
@@ -596,7 +763,7 @@ fn add_source(
                     .map(Path::to_path_buf)
                     .unwrap_or_else(|_| PathBuf::from(image.file_name().unwrap_or_default()));
                 let exists = image.is_file();
-                load_item(split, &rel, image, exists, fmt)
+                load_item(split, &rel, image, exists, how)
             })
             .collect();
         for (item, issues) in loaded {
@@ -643,15 +810,40 @@ struct LineFormat {
     geometry: bool,
 }
 
-/// Builds the item of one image and parses its label file, if any.
+/// What the labels of the images are, and where.
+#[derive(Debug, Clone)]
+enum Labels {
+    /// Text files in the folder `labels`.
+    Rows(LineFormat),
+    /// Masks, in the folder `masks` that stands for the folder `images`.
+    Masks { images: String, masks: String },
+}
+
+impl Labels {
+    /// The mask of an image, for a dataset of masks: a PNG, or else another
+    /// image, with the name of the image. `None` when there is none, or the
+    /// image is in no folder that has one of masks.
+    fn find_mask(&self, image: &Path) -> Option<PathBuf> {
+        let Labels::Masks { images, masks } = self else {
+            return None;
+        };
+        let mask = swap_dir(image, images, masks, false)?;
+        let others = IMAGE_EXTENSIONS.iter().filter(|ext| **ext != "png");
+        std::iter::once(&"png")
+            .chain(others)
+            .map(|ext| mask.with_extension(ext))
+            .find(|p| p.is_file())
+    }
+}
+
+/// Builds the item of one image and reads its label file or mask, if any.
 fn load_item(
     split: &str,
     rel: &Path,
     image: PathBuf,
     image_exists: bool,
-    fmt: LineFormat,
+    how: &Labels,
 ) -> (Item, Vec<Issue>) {
-    let label = img2label(&image);
     let mut item = Item {
         split: split.to_string(),
         rel_name: display_path(rel),
@@ -660,6 +852,27 @@ fn load_item(
         ..Item::default()
     };
     let mut issues = Vec::new();
+    let fmt = match how {
+        Labels::Rows(fmt) => *fmt,
+        Labels::Masks { .. } => {
+            let Some(file) = how.find_mask(&item.image_path) else {
+                item.label_missing = true;
+                return (item, issues);
+            };
+            match crate::masks::read(&file) {
+                Ok(mask) => {
+                    item.declared_size = Some(mask.size);
+                    item.mask = Some(mask);
+                }
+                Err(why) => {
+                    issues.push(Issue::new(Rule::ParseError, why).file(display_path(&file)));
+                }
+            }
+            item.label_path = Some(file);
+            return (item, issues);
+        }
+    };
+    let label = img2label(&item.image_path);
     match fs::read(&label) {
         Ok(bytes) => {
             parse_label_bytes(&mut item, &label, bytes, fmt, &mut issues);
@@ -698,6 +911,103 @@ fn report_orphan_labels(ds: &mut Dataset, image_dir: &Path, known: &HashSet<Path
             );
         }
     }
+}
+
+/// Reports masks that no image has.
+fn report_orphan_masks(
+    ds: &mut Dataset,
+    image_dir: &Path,
+    (images, masks): (&str, &str),
+    known: &HashSet<PathBuf>,
+) {
+    let Some(mask_dir) = swap_dir(image_dir, images, masks, true) else {
+        return;
+    };
+    // An image has one mask, whatever its extension.
+    let known: HashSet<PathBuf> = known.iter().map(|p| p.with_extension("")).collect();
+    let source = display_path(image_dir);
+    for p in walk_files(&mask_dir) {
+        if is_image(&p) && !known.contains(&p.with_extension("")) {
+            ds.issues.push(
+                Issue::new(
+                    Rule::MissingImage,
+                    format!("mask has no matching image in `{source}`"),
+                )
+                .file(display_path(&p)),
+            );
+        }
+    }
+}
+
+/// Reads the `label_mapping` of data.yaml, which turns the values of masks
+/// into class ids or, with `ignore_label`, into 255. Values outside 0 to 255
+/// are left out, as no pixel has them (Cityscapes maps -1).
+fn parse_label_mapping(
+    v: &Yaml,
+    classes: &[Class],
+    yaml_disp: &str,
+    issues: &mut Vec<Issue>,
+) -> BTreeMap<u16, u16> {
+    let mut mapping = BTreeMap::new();
+    let mut bad = |rule: Rule, message: String| {
+        issues.push(Issue::new(rule, message).file(yaml_disp));
+    };
+    let pairs = match v {
+        Yaml::BadValue | Yaml::Null => return mapping,
+        Yaml::Hash(h) => h,
+        _ => {
+            bad(
+                Rule::ParseError,
+                String::from(
+                    "`label_mapping` is not a mapping of mask values to class ids; Ultralytics refuses this file",
+                ),
+            );
+            return mapping;
+        }
+    };
+    let number = |v: &Yaml| match v {
+        Yaml::Integer(i) => Some(*i),
+        Yaml::String(s) => s.trim().parse().ok(),
+        _ => None,
+    };
+    // With one class, 0 is the background and 1 the class.
+    let top = (classes.len() as i64 - 1).max(1);
+    let mut undefined = Vec::new();
+    for (from, to) in pairs {
+        let to = match to {
+            Yaml::Null => Some(255),
+            Yaml::String(s) if s.trim() == "ignore_label" => Some(255),
+            to => number(to),
+        };
+        let (Some(from), Some(to)) = (number(from), to) else {
+            bad(
+                Rule::ParseError,
+                String::from(
+                    "`label_mapping` has an entry that is not a number, or `ignore_label` as what it stands for; Ultralytics refuses this file",
+                ),
+            );
+            continue;
+        };
+        let Ok(from) = u8::try_from(from) else {
+            continue;
+        };
+        if to != 255 && !(0..=top).contains(&to) && !classes.is_empty() {
+            undefined.push(format!("{from} to {to}"));
+        }
+        // No class has the highest value, so it stands for an undefined one.
+        let to = u16::try_from(to).unwrap_or(u16::MAX);
+        mapping.insert(u16::from(from), to);
+    }
+    if !undefined.is_empty() {
+        bad(
+            Rule::ClassOutOfRange,
+            format!(
+                "`label_mapping` turns {}, and the class ids are 0 to {top}; Ultralytics skips images with such pixels",
+                undefined.join(", ")
+            ),
+        );
+    }
+    mapping
 }
 
 fn parse_label_bytes(
@@ -1022,6 +1332,12 @@ pub fn img2label(image: &Path) -> PathBuf {
 /// Replaces the last `images` component with `labels`. The final component is
 /// only considered when `include_last` is set (it is a file name otherwise).
 fn swap_images_dir(path: &Path, include_last: bool) -> PathBuf {
+    swap_dir(path, "images", "labels", include_last).unwrap_or_else(|| path.to_path_buf())
+}
+
+/// The path with `to` instead of its last folder named `from`, or `None`
+/// when it has none.
+fn swap_dir(path: &Path, from: &str, to: &str, include_last: bool) -> Option<PathBuf> {
     let comps: Vec<Component> = path.components().collect();
     let searchable = if include_last {
         comps.len()
@@ -1030,16 +1346,12 @@ fn swap_images_dir(path: &Path, include_last: bool) -> PathBuf {
     };
     let idx = comps[..searchable]
         .iter()
-        .rposition(|c| c.as_os_str() == "images");
+        .rposition(|c| c.as_os_str() == from)?;
     let mut out = PathBuf::new();
     for (i, c) in comps.iter().enumerate() {
-        if Some(i) == idx {
-            out.push("labels");
-        } else {
-            out.push(c.as_os_str());
-        }
+        out.push(if i == idx { to.as_ref() } else { c.as_os_str() });
     }
-    out
+    Some(out)
 }
 
 #[cfg(test)]

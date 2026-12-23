@@ -55,9 +55,9 @@ raises `schema` and is listed in the changelog. Rule codes never change.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `format` | string | `yolo`, `coco`, `voc`, `cvat`, `labelstudio`, `labelme`, `mot` (tracking videos), `imagefolder` (classification, one folder per class) or `csv` (classification, classes in a CSV file). |
+| `format` | string | `yolo`, `coco`, `voc`, `cvat`, `labelstudio`, `labelme`, `mot` (tracking videos), `masks` (semantic segmentation), `imagefolder` (classification, one folder per class) or `csv` (classification, classes in a CSV file). |
 | `images` | integer | Images checked. |
-| `annotations` | integer | Objects checked (0 for classification). |
+| `annotations` | integer | Objects checked (0 for classification and masks). |
 | `classes` | integer | Classes in the class list. |
 | `errors`, `warnings`, `notes` | integer | Issues of each severity in `issues`. |
 | `elapsed_ms` | integer | Wall time. |
@@ -106,6 +106,12 @@ For a pose dataset, `keypoints` lists each split with keypoint annotations
 `kpt_names` or COCO `keypoints`, or its index — and `labelled`, the number of
 objects where its visibility is above 0). Datasets without keypoints have no
 `keypoints`.
+For a dataset of masks, each entry of `classes` has `pixels`, the pixels of the
+class in all masks, and `images` is the number of masks that hold it. `masks`
+gives the number of `masks` that could be read, those `not_counted` because they
+are JPEG files or colour pictures, and the pixels that are no class:
+`ignored_pixels` (255), `background_pixels` (0 in a dataset with one class) and
+`undefined_pixels`. Other datasets have neither.
 
 ## `labelint fix --output json`
 

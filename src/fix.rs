@@ -244,8 +244,8 @@ pub fn plan(ds: &Dataset, issues: &[Issue], rules: &[Rule]) -> Plan {
             }
             Format::Coco => coco_change(item, ann, issue),
             Format::Voc => voc_change(item, ann, issue),
-            // Classification datasets have no objects, so no box issues.
-            Format::ImageFolder | Format::Csv => Ok(None),
+            // Classification and mask datasets have no boxes.
+            Format::ImageFolder | Format::Csv | Format::Masks => Ok(None),
             Format::Cvat | Format::LabelStudio | Format::LabelMe => Err(String::from(
                 "labelint does not change the files of annotation tools; correct it there and export again",
             )),
@@ -651,6 +651,7 @@ fn rewrite_file(f: &FileFix) -> Result<(String, String, usize, Vec<Skipped>)> {
         Format::Voc => rewrite_voc(&text, f, &mut skipped)?,
         Format::ImageFolder
         | Format::Csv
+        | Format::Masks
         | Format::Cvat
         | Format::LabelStudio
         | Format::LabelMe

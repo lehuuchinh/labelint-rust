@@ -88,6 +88,7 @@ pub fn lint(ds: &mut Dataset, opts: &LintOptions) -> Vec<Issue> {
     issues.extend(check_classes_in_splits(ds));
     issues.extend(check_repeated_images(ds));
     issues.extend(crate::track::check_tracks(ds));
+    issues.extend(crate::masks::check(ds));
     if opts.deep {
         issues.extend(crate::phash::find_duplicates(
             ds,
@@ -437,6 +438,7 @@ pub(crate) fn locate(format: Format, item: &Item, ann: &Annotation) -> Where {
             }
         }
         Format::Yolo
+        | Format::Masks
         | Format::Voc
         | Format::Cvat
         | Format::ImageFolder
@@ -532,11 +534,21 @@ fn check_item(ctx: &Ctx<'_>, item: &Item) -> Vec<Issue> {
         } else {
             ""
         };
+        let says = if ctx.ds.format == Format::Masks {
+            "mask is"
+        } else {
+            "annotation says"
+        };
+        let skipped = if ctx.ds.mask_values.ultralytics {
+            "; Ultralytics skips the image"
+        } else {
+            ""
+        };
         out.push(
             Issue::new(
                 Rule::SizeMismatch,
                 format!(
-                    "annotation says {}x{} but image `{}` is {}x{}{hint}",
+                    "{says} {}x{} but image `{}` is {}x{}{hint}{skipped}",
                     d.0, d.1, item.rel_name, a.0, a.1
                 ),
             )
@@ -547,6 +559,10 @@ fn check_item(ctx: &Ctx<'_>, item: &Item) -> Vec<Issue> {
         let msg = match ctx.ds.format {
             Format::ImageFolder => "image is not in a class folder, so it has no class",
             Format::Csv => "image is not listed in the CSV file, so it has no class",
+            Format::Masks if ctx.ds.mask_values.ultralytics => {
+                "image has no mask, so Ultralytics skips it"
+            }
+            Format::Masks => "image has no mask",
             Format::LabelStudio => {
                 "task has no annotation; a YOLO export writes an empty label file for it, so it trains as an image without objects"
             }
@@ -1008,7 +1024,7 @@ fn check_keypoints_never_labelled(ds: &Dataset) -> Vec<Issue> {
 }
 
 fn check_classes(ds: &Dataset) -> Vec<Issue> {
-    if !ds.classes_known {
+    if !ds.classes_known || !crate::masks::classes_are_clear(ds) {
         return Vec::new();
     }
     let used: BTreeSet<i64> = ds
@@ -1021,10 +1037,10 @@ fn check_classes(ds: &Dataset) -> Vec<Issue> {
                 .chain(i.labels.iter().copied())
         })
         .collect();
-    let what = if ds.format.is_classification() {
-        "no images"
-    } else {
-        "no annotations"
+    let what = match ds.format {
+        Format::Masks => "no pixels",
+        f if f.is_classification() => "no images",
+        _ => "no annotations",
     };
     let unused: Vec<&Class> = ds
         .classes
@@ -1084,24 +1100,39 @@ fn check_duplicate_class_names(ds: &Dataset) -> Vec<Issue> {
 }
 
 /// Classes with boxes in some split but none in an evaluation split (any
-/// split whose name does not contain `train`, in any case). A class with no
+/// split whose name does not contain `train`, in any case). Masks and the
+/// images of a CSV file are checked in the same way; the splits of class
+/// folders have a check of their own (`class-folders-differ`). A class with no
 /// boxes at all is `unused-class`, not this. A split where no image has a
 /// label file is unlabelled (a test split shipped as images only, already
 /// reported as `missing-label`) and is skipped; a split whose label files are
 /// all empty is labelled and checked.
 fn check_classes_in_splits(ds: &Dataset) -> Vec<Issue> {
     let splits = ds.splits();
-    if splits.len() < 2 {
+    if splits.len() < 2 || !crate::masks::classes_are_clear(ds) {
         return Vec::new();
     }
+    let (what, by_image) = match ds.format {
+        Format::Masks => ("pixels", true),
+        Format::Csv => ("images", true),
+        _ => ("boxes", false),
+    };
     let mut per_split: BTreeMap<&str, BTreeSet<i64>> = BTreeMap::new();
     let mut labelled: BTreeSet<&str> = BTreeSet::new();
     for item in &ds.items {
-        per_split
-            .entry(&item.split)
-            .or_default()
-            .extend(item.annotations.iter().map(|a| a.class_id));
-        if item.label_path.is_some() {
+        let classes = per_split.entry(&item.split).or_default();
+        classes.extend(item.annotations.iter().map(|a| a.class_id));
+        if by_image {
+            classes.extend(item.labels.iter().copied());
+        }
+        // The masks of a test split can be all 255, and its rows in a CSV file
+        // without a class, to keep the labels secret.
+        let is_labelled = match ds.format {
+            Format::Masks => crate::masks::is_labelled(ds, item),
+            Format::Csv => !item.labels.is_empty(),
+            _ => item.label_path.is_some(),
+        };
+        if is_labelled {
             labelled.insert(&item.split);
         }
     }
@@ -1139,7 +1170,7 @@ fn check_classes_in_splits(ds: &Dataset) -> Vec<Issue> {
             Some(Issue::new(
                 Rule::ClassMissingInSplit,
                 format!(
-                    "split `{split}` has no boxes of {noun} {}",
+                    "split `{split}` has no {what} of {noun} {}",
                     missing.join(", ")
                 ),
             ))

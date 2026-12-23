@@ -4,11 +4,12 @@ English | [Tiếng Việt](https://github.com/lehuuchinh/labelint-rust/blob/main
 
 **A fast linter for computer-vision datasets.** labelint checks YOLO, COCO and
 Pascal VOC detection datasets, the files of CVAT, Label Studio and LabelMe,
-tracking videos in the MOT format, and image classification datasets in class
-folders or with a CSV file, for the problems that silently hurt training:
-labels your trainer throws away, boxes outside the image, duplicate and
-conflicting boxes, missing files, track ids that jump to another object, and
-the same picture in both the training and the validation split.
+masks for semantic segmentation, tracking videos in the MOT format, and image
+classification datasets in class folders or with a CSV file, for the problems
+that silently hurt training: labels your trainer throws away, boxes outside the
+image, duplicate and conflicting boxes, masks that teach nothing, missing files,
+track ids that jump to another object, and the same picture in both the training
+and the validation split.
 
 **Contributors wanted:** [this list](https://github.com/lehuuchinh/labelint-rust/issues/173) shows what is free, for Python,
 TypeScript, YAML and Rust, and some of it needs no code.
@@ -94,6 +95,11 @@ make your metrics look better than they are:
   model that rhinos are zebras. With `--embed`, labelint compares the objects
   with each other and reports those that look like another class
   (`suspect-class`). You do not have to train a model first.
+- **Masks of 0 and 255 teach nothing.** Trainers for semantic segmentation
+  leave out pixels of 255, so a model trained on such masks never sees the
+  object, and its loss still goes down. Ultralytics skips images whose mask has
+  another size or an unknown id, with one line in the log (`binary-mask-255`,
+  `size-mismatch`, `class-out-of-range`).
 - **COCO files that do not match the images**: wrong `width`/`height` (often
   EXIF rotation), annotations pointing at deleted images, duplicate ids
   (`size-mismatch`, `invalid-reference`, `missing-image`).
@@ -436,13 +442,14 @@ The format is detected from the path. You can force it with `--format`.
 | **Label Studio** | The JSON or JSON-MIN export of an image project. It has only the addresses of the images, so give their directory with `--images`; the eight digits that Label Studio puts before the name of an upload may be missing. Boxes (also turned), polygons and ellipses are checked, and `not-checked` counts brush masks, keypoints and the rest. Of several annotations of a task, the oldest is checked, the one that Label Studio's YOLO export keeps. Classes are the labels in use, sorted by name, or the ones from `--classes`. |
 | **LabelMe** (also X-AnyLabeling) | One `.json` file per image, next to the images or in a folder of their own. Rectangles, polygons, circles, rotated boxes, and masks by their box, are checked; `not-checked` counts lines, points and regions labelled `__ignore__`. The image is found by `imagePath`, or by its name when that path is from another computer. Folders named `train`, `val` or `test` are the splits. Classes are the labels in use, sorted by name, or the ones from `labels.txt`, `classes.txt` or `--classes`. |
 | **MOT** (tracking: MOT15 to MOT20, DanceTrack, SportsMOT, CVAT's "MOT 1.1" export) | One folder per video with `gt/gt.txt` and its frames in `img1/`, given as the video folder, a folder of videos, or a folder of splits of videos (`MOT17/` reads `train/` and leaves out the test videos, which have no `gt.txt`). `seqinfo.ini` gives the image size, the number of frames and where they are, and `gt/labels.txt` the classes; without it, the classes are MOT's own (1 `pedestrian` to 13 `crowd`). A box that evaluation ignores (flag 0), such as a pole or a crowd, counts as a crowd region. Every check works on the frames, and the track rules check the objects through each video, as they do for CVAT for video. MOT17 draws the whole of a person who is partly out of the picture, so `box-out-of-bounds` reports only boxes that miss the picture altogether, and a sliver at the border is someone walking out, not a `tiny-box`. `split` keeps each video in one split. `fix` leaves the files alone. |
+| **[Masks](docs/semantic-segmentation.md)** (semantic segmentation: Ultralytics semantic, ADE20K, MMSegmentation) | A `data.yaml` with `masks_dir` and, when needed, `label_mapping`, or a folder of images and one of masks with the same names (`images/` and `masks/`, with or without folders for the splits). A mask is a PNG with one class id per pixel; 255 is left out of training. `stats` counts the pixels of each class. `convert` and `fix` leave masks alone. |
 | **[Class folders](docs/classification.md)** (classification: torchvision `ImageFolder`, Ultralytics classify) | `<split>/<class>/<image>` with splits `train`, `val`, `valid`, `validation` and `test`, or `<class>/<image>` without splits. Each class folder is read with its subfolders, and class ids follow the sorted folder names. An image outside a class folder is reported as `missing-label`. `stats` counts the images of each class in each split, and `split --out NEW_DIR` copies the images into new splits. `convert` and `fix` work on detection datasets only. |
 | **[CSV](docs/classification.md#labels-in-a-csv-file)** (classification: the layout of many Kaggle competitions) | `train.csv` with a column of images (`image`, `filename`, `id`, ...) and one of classes (`label`, `class`, ..., or `labels` for several, separated by spaces), and the images in `train/`, `train_images/`, `images/` or the folder given with `--images`. `val.csv` and `test.csv` next to it, or a `split` column, give the splits. |
 
 Pose datasets (YOLO pose, COCO keypoints, CVAT skeletons) have their own
 guide: [docs/pose.md](docs/pose.md) lists the checks, what they found in
 Ultralytics' dog-pose, and how to turn a CVAT pose task into a YOLO pose
-dataset.
+dataset. So have [datasets of masks](docs/semantic-segmentation.md).
 
 ### Rules
 
@@ -454,8 +461,11 @@ dataset.
 | `class-count-mismatch` | error | `nc` in `data.yaml` does not match the number of `names`; Ultralytics refuses the file. |
 | `class-id-gap` | error | Class ids in `data.yaml` `names` do not run from 0 to n-1; Ultralytics refuses the file. |
 | `wrong-flip-idx` | error | `flip_idx` in `data.yaml` does not pair each keypoint with its mirror twin. Ultralytics refuses a wrong length, stops at an entry that is not a keypoint, and trains flipped images with the keypoints in the wrong places when the pairs are wrong. When the keypoint names (`kpt_names`) say left and right, the message gives the right list. |
-| `class-out-of-range` | error | Class id is negative or not defined in the class list. |
+| `class-out-of-range` | error | Class id is negative or not defined in the class list, also in the pixels of a mask. |
 | `not-normalized` | error | YOLO coordinate outside `[-0.01, 1.01]`; Ultralytics skips the whole image. |
+| `binary-mask-255` | error | All masks hold only 0 and 255. Trainers ignore 255, so the object is never learned. A warning without a `data.yaml`, and for a few such masks among others. |
+| `color-mask` | error | Mask is a colour picture instead of one class id per pixel. A warning without a `data.yaml`. |
+| `lossy-mask` | error | Mask is a JPEG or lossy WebP file, which changes class ids near edges. A warning without a `data.yaml`. |
 | `degenerate-box` | error | Box has zero or negative width or height. |
 | `missing-image` | error | Annotation refers to an image file that does not exist. |
 | `images-not-found` | error | A split or annotation file points to images that cannot be found. |
@@ -472,7 +482,7 @@ dataset.
 | `duplicate-box` | warning | Two boxes of the same class cover the same object (IoU ≥ 0.95). |
 | `conflicting-labels` | warning | Two boxes of different classes cover the same object, or copies of an image are in different classes (`--deep`). |
 | `tiny-box` | warning | Box is smaller than `--min-box` pixels (default 2) in width or height. |
-| `vanishing-box` | warning | YOLO box that shrinks to 2 px or less at the size Ultralytics trains at (`--imgsz`, default 640): its augmentation drops such boxes, so the object is trained on rarely or never. |
+| `vanishing-box` | warning | YOLO box that shrinks to 2 px or less at the size Ultralytics trains at (`--imgsz`, default 640): its augmentation drops such boxes, so the object is trained on rarely or never. In the 548 validation photos of VisDrone, taken from drones, that is 609 of 38,759 boxes at 640, and 48 at 960. |
 | `extreme-aspect-ratio` | warning | Box aspect ratio is above `--max-aspect` (default 20). |
 | `area-mismatch` | warning | COCO `area` of a box differs from its width x height by more than half; COCO evaluation sorts objects into small, medium and large by `area`. |
 | `no-flip-idx` | warning | YOLO pose dataset without `flip_idx` in `data.yaml`: Ultralytics turns off left-right flips, with a warning that is easy to miss. When the keypoint names say left and right, the message gives the list. |
@@ -483,7 +493,7 @@ dataset.
 | `duplicate-class-name` | warning | Two classes share the same name (ignoring case and outer spaces). |
 | `hidden-class-folder` | warning | Hidden folder in a split is a class for torchvision's ImageFolder. |
 | `ignored-image-file` | warning | Picture file in a class folder has an extension torchvision's ImageFolder skips. |
-| `class-missing-in-split` | warning | Class has boxes in training but none in a validation or test split. |
+| `class-missing-in-split` | warning | Class has boxes (or pixels in masks, or images in a CSV file) in training but none in a validation or test split. |
 | `repeated-track-id` | error | A track id is on two boxes of one video frame (MOT, CVAT for video). TrackEval stops with "Ground-truth has the same ID more than once in a single timestep". |
 | `track-class-change` | warning | A track changes class from one frame to another: one id is one object. |
 | `track-jump` | warning | A track's box lands far from where the track was going, or changes size at once, compared with its steps just before and after: often another object took the id, or a number has a typo. Smooth fast motion is not reported, and a track may come back anywhere after more than 10 frames. |
@@ -740,6 +750,11 @@ rules report there, two tracks on one person (2 frames in MOT17, 20 in MOT20)
 and three boxes outside the picture are mistakes in the ground truth
 ([bench/README.md](bench/README.md#mistakes-in-tracks)).
 
+In clean masks of 1,000 images of Kvasir-SEG, labelint reports nothing, and it
+finds all 600 mistakes planted there: masks that are missing, of another size,
+turned, smoothed, in colour, saved as JPEG, cut short, or with the wrong ids
+([bench/README.md](bench/README.md#mistakes-in-masks)).
+
 On carparts-seg, whose val and test images are cropped, turned and recoloured
 copies of training photos, it reports all of them with the help of Roboflow's
 file names (59% in 0.10.0), and 14% from the pixels alone. `labelint split`
@@ -808,7 +823,7 @@ fn main() -> Result<(), labelint::Error> {
   API, on the labels the other checks doubt.
 - Video and tracking datasets: track ids that jump, labels that flicker between
   frames, and splits by video.
-- Polygon and mask checks (self-intersection, tiny areas) and keypoint checks.
+- Polygon checks: self-intersection and tiny areas.
 
 Ideas and bug reports are welcome, especially false positives. If a rule fires
 on something that is fine, please open an issue with a small example.

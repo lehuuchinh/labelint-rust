@@ -14,9 +14,10 @@ opening the images, and each report links to the full lists of files.
 | Ultralytics [signature](https://docs.ultralytics.com/datasets/detect/signature/) | 34 val images are frames a few frames away from a train frame | same issue | Fixed in the new release, 2026-12-08 |
 | Ultralytics [medical-pills](https://docs.ultralytics.com/datasets/detect/medical-pills/) | 18 val images are frames a few frames away from a train frame | same issue | Fixed in the new release, 2026-12-08 |
 | Ultralytics [tiger-pose](https://docs.ultralytics.com/datasets/pose/tiger-pose/) | 52 of the 53 val images are one or two frames from a train frame of the same walk | [#105](https://github.com/lehuuchinh/labelint-rust/issues/105#issuecomment-7643123228), 2026-12-12 | Not reported upstream yet |
+| Simula [Kvasir-SEG](https://datasets.simula.no/kvasir-seg/) | All 1,000 masks are JPEG files of 0 and 255 with 13 to 18 values each, and four pairs of images show one polyp seconds apart | [below](#kvasir-seg), 2026-12-23 | Not reported upstream yet |
 
-All of these make validation and test scores look better than they are: the
-model is scored on images it was trained on.
+All but the masks of Kvasir-SEG make validation and test scores look better than
+they are: the model is scored on images it was trained on.
 
 ## Fixed by Ultralytics
 
@@ -99,6 +100,47 @@ the least similar ones were opened side by side, including val `Frame_61.jpg`
 with train `Frame_62.jpg`. They all show the same tiger a step apart, so none is
 a false alarm, and no other rule fired. The findings are in
 [#105](https://github.com/lehuuchinh/labelint-rust/issues/105#issuecomment-7643123228).
+
+## Kvasir-SEG
+
+[Kvasir-SEG](https://datasets.simula.no/kvasir-seg/) has 1,000 pictures of
+polyps from colonoscopies, each with a mask, and is used to train and compare
+models for medical segmentation. `labelint lint Kvasir-SEG --deep` reports:
+
+- **Every mask is a JPEG file** (`lossy-mask`). The object should be 255 and
+  the rest 0, but each mask holds 13 to 18 different values, such as 3 or 251
+  along the edge of the polyp. All of them are within 15 of 0 or 255, so
+  `mask > 127` gives the mask that was meant.
+- **The object is 255** (`binary-mask-255`), which trainers of semantic
+  segmentation leave out. Many training scripts for this dataset make the masks
+  binary themselves. Ultralytics' semantic task does not, and would skip all
+  1,000 images because of the other values.
+- **Four pairs of images show the same polyp 1 to 3 seconds apart**, by the
+  clock in the picture (`duplicate-image`). The download has no split, so a
+  random one can put the two on both sides. In one of the pairs, the masks
+  differ a lot as well: 52% and 34% of the picture (IoU 0.65).
+
+| Image | The other | Mask, share of the picture | IoU of the masks |
+| --- | --- | --- | ---: |
+| `cju772304yw5t0818vbw8kkjf` | `cju76lsehyia10987u54vn8rb` | 5.9% and 5.5% | 0.93 |
+| `cju77k828z46w0871r0avuoo9` | `cju30bmab08bi0835mvlr6e0r` | 9.7% and 9.8% | 0.96 |
+| `cju7avvi51iox0817ym55y6tt` | `cju5fydrud94708507vo6oy21` | 51.7% and 33.9% | 0.65 |
+| `cju8amfdtqi4x09871tygrgqe` | `cju886ryxnsl50801r93jai7q` | 13.4% and 12.8% | 0.94 |
+
+To train on it with Ultralytics, write the masks as PNG files of 0 and 1:
+
+```python
+from pathlib import Path
+
+import numpy as np
+from PIL import Image
+
+out = Path("Kvasir-SEG/masks_png")
+out.mkdir(exist_ok=True)
+for mask in Path("Kvasir-SEG/masks").glob("*.jpg"):
+    grey = np.asarray(Image.open(mask).convert("L"))
+    Image.fromarray((grey > 127).astype(np.uint8)).save(out / f"{mask.stem}.png")
+```
 
 ## Checked, no copies across splits
 

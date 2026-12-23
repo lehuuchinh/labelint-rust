@@ -1,14 +1,17 @@
 //! A format-independent view of a dataset.
 //!
-//! Every loader (YOLO, COCO, Pascal VOC, CVAT, ...) produces a [`Dataset`]; every check, statistic and converter works on this model only.
-//! Detection datasets have objects ([`Item::annotations`]); classification
-//! datasets have classes for the whole image ([`Item::labels`]).
+//! Every loader (YOLO, COCO, Pascal VOC, CVAT, ...) produces a [`Dataset`];
+//! every check, statistic and converter works on this model only. Detection
+//! datasets have objects ([`Item::annotations`]), classification datasets
+//! have classes for the whole image ([`Item::labels`]), and semantic
+//! segmentation datasets have a mask for each image ([`Item::mask`]).
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
+use crate::masks::{Mask, MaskValues};
 use crate::rules::Issue;
 
 /// The on-disk annotation format.
@@ -21,6 +24,9 @@ pub enum Format {
     Coco,
     /// Pascal VOC `.xml` files, one per image.
     Voc,
+    /// Semantic segmentation: an image of class ids for every image, as
+    /// Ultralytics' semantic task and MMSegmentation read them.
+    Masks,
     /// Image classification with one folder per class
     /// (`train/<class>/x.jpg`), as read by torchvision's `ImageFolder` and
     /// Ultralytics' classify task.
@@ -47,6 +53,7 @@ impl Format {
             Format::Yolo => "yolo",
             Format::Coco => "coco",
             Format::Voc => "voc",
+            Format::Masks => "masks",
             Format::ImageFolder => "imagefolder",
             Format::Csv => "csv",
             Format::Cvat => "cvat",
@@ -272,9 +279,13 @@ pub struct Item {
     /// The objects in the image.
     pub annotations: Vec<Annotation>,
     /// Classification: the classes of the whole image (one for single-label
-    /// datasets). Empty for detection datasets.
+    /// datasets). Semantic segmentation: the classes in the mask. Empty for
+    /// detection datasets.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub labels: Vec<i64>,
+    /// Semantic segmentation: what the mask of the image holds.
+    #[serde(skip)]
+    pub mask: Option<Mask>,
     /// The video and frame number, for a frame of a video (MOT, CVAT for
     /// video).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -329,6 +340,8 @@ pub struct Dataset {
     pub flip_idx: Vec<usize>,
     /// Keypoint connections as 1-based index pairs (COCO `skeleton`).
     pub kpt_skeleton: Vec<[i64; 2]>,
+    /// Semantic segmentation: how the values of masks become class ids.
+    pub mask_values: MaskValues,
     /// All images.
     pub items: Vec<Item>,
     /// Frames where CVAT marked a track `outside="1"` (`(sequence, track_id, frame)`),
@@ -350,6 +363,7 @@ impl Dataset {
             kpt_names: Vec::new(),
             flip_idx: Vec::new(),
             kpt_skeleton: Vec::new(),
+            mask_values: MaskValues::default(),
             items: Vec::new(),
             track_outside: HashSet::new(),
             issues: Vec::new(),
