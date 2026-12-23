@@ -77,105 +77,97 @@ pub(crate) fn is_tiny_imagenet(root: &Path) -> bool {
     classes >= 2
 }
 
-/// Loads Tiny ImageNet: `train/` as class folders, and the class of each image
-/// of `val/` from the second column of `val/val_annotations.txt`. `test/` has no
-/// known classes and is left out.
-fn load_tiny_imagenet(root: &Path) -> Result<Dataset> {
-    let train = root.join("train");
+/// Adds the images of `val/` of a Tiny ImageNet dataset: the class of each one
+/// is the second column of `val/val_annotations.txt`, and the classes are the
+/// folders of `train/`. A row whose image does not exist or whose class is not
+/// one of them is reported on its line, and an image of `val/images/` that no
+/// row names is an image without a class.
+fn add_tiny_imagenet_val(root: &Path, ds: &mut Dataset, names: &BTreeSet<String>) -> Result<()> {
     let val = root.join("val");
+    let images_dir = val.join("images");
     let annotations = val.join("val_annotations.txt");
     let text = fs::read_to_string(&annotations).map_err(|e| Error::io(&annotations, e))?;
-    // (image file name, class, line number)
-    let mut rows: Vec<(String, String, usize)> = Vec::new();
+    let disp = display_path(&annotations);
+    let mut listed = BTreeSet::new();
     for (i, line) in text.lines().enumerate() {
         let mut cols = line.split('\t');
-        if let (Some(image), Some(class)) = (cols.next(), cols.next())
-            && !image.trim().is_empty()
-            && !class.trim().is_empty()
-        {
-            rows.push((image.trim().to_owned(), class.trim().to_owned(), i + 1));
+        let (Some(image), Some(class)) = (cols.next(), cols.next()) else {
+            continue;
+        };
+        let (image, class) = (image.trim(), class.trim());
+        if image.is_empty() {
+            continue;
         }
-    }
-
-    let train_classes = subdirs(&train);
-    let mut names: BTreeSet<String> = train_classes.iter().map(|d| dir_name(d)).collect();
-    names.extend(rows.iter().map(|(_, class, _)| class.clone()));
-    let mut ds = Dataset::new(Format::ImageFolder, root.to_path_buf());
-    ds.classes = names
-        .iter()
-        .enumerate()
-        .map(|(i, name)| Class {
-            id: i as i64,
-            name: name.clone(),
-        })
-        .collect();
-    ds.classes_known = true;
-    let id_of = |name: &str| names.iter().position(|n| n == name).map(|i| i as i64);
-
-    for class_dir in &train_classes {
-        let id = id_of(&dir_name(class_dir));
-        let files = walk_files(class_dir);
-        for path in &files {
-            if let Some(ext) = ignored_picture_ext(path) {
-                ds.issues.push(
-                    Issue::new(
-                        Rule::IgnoredImageFile,
-                        format!(
-                            "torchvision's ImageFolder skips `.{ext}` files; convert it to JPEG or PNG"
-                        ),
-                    )
-                    .file(display_path(path)),
-                );
-            }
-        }
-        for path in files.into_iter().filter(|p| is_image(p)) {
-            let rel = path.strip_prefix(&train).unwrap_or(&path);
-            ds.items.push(Item {
-                split: String::from("train"),
-                rel_name: display_path(rel),
-                image_path: path,
-                image_exists: true,
-                labels: id.into_iter().collect(),
-                ..Item::default()
-            });
-        }
-    }
-
-    for (image, class, line) in rows {
-        let in_images = val.join("images").join(&image);
+        let line = Some(i + 1);
+        let in_images = images_dir.join(image);
         let path = if in_images.is_file() {
             in_images
         } else {
-            val.join(&image)
+            val.join(image)
         };
         let exists = path.is_file();
-        if !exists {
+        if exists {
+            listed.insert(path.clone());
+        } else {
             ds.issues.push(
                 Issue::new(
                     Rule::MissingImage,
                     format!("image `{}` does not exist", display_path(&path)),
                 )
-                .at(display_path(&annotations), Some(line)),
+                .at(&disp, line),
             );
         }
-        let rel = path.strip_prefix(&val).unwrap_or(&path);
+        let id = names.iter().position(|n| n == class).map(|i| i as i64);
+        if class.is_empty() {
+            ds.issues.push(
+                Issue::new(Rule::MissingLabel, format!("image `{image}` has no class"))
+                    .at(&disp, line),
+            );
+        } else if id.is_none() {
+            ds.issues.push(
+                Issue::new(
+                    Rule::ClassOutOfRange,
+                    format!("class `{class}` is not a class folder of `train/`"),
+                )
+                .at(&disp, line),
+            );
+        }
+        // split --out copies an image of a class-folder dataset to its
+        // rel_name, so name the class folder it belongs in.
+        let file = path.file_name().map(PathBuf::from).unwrap_or_default();
+        let rel_name = if class.is_empty() {
+            display_path(&file)
+        } else {
+            format!("{class}/{}", display_path(&file))
+        };
         ds.items.push(Item {
             split: String::from("val"),
-            rel_name: display_path(rel),
+            rel_name,
             image_path: path,
             image_exists: exists,
+            // Reported above, with the line.
+            image_unresolved: !exists,
             label_path: Some(annotations.clone()),
-            labels: id_of(&class).into_iter().collect(),
+            label_missing: class.is_empty(),
+            labels: id.into_iter().collect(),
             ..Item::default()
         });
     }
-    if ds.items.iter().all(|i| i.labels.is_empty()) {
-        return Err(Error::Invalid(format!(
-            "no labelled images in the Tiny ImageNet dataset `{}`",
-            root.display()
-        )));
+    for path in walk_files(&images_dir) {
+        if is_image(&path) && !listed.contains(&path) {
+            let rel = path.strip_prefix(&val).unwrap_or(&path);
+            ds.items.push(Item {
+                split: String::from("val"),
+                rel_name: display_path(rel),
+                image_path: path,
+                image_exists: true,
+                label_path: Some(annotations.clone()),
+                label_missing: true,
+                ..Item::default()
+            });
+        }
     }
-    Ok(ds)
+    Ok(())
 }
 
 pub(crate) fn load(root: &Path, opts: &LoadOptions) -> Result<Dataset> {
@@ -184,16 +176,20 @@ pub(crate) fn load(root: &Path, opts: &LoadOptions) -> Result<Dataset> {
             "--classes is not used with class folders: the class names are the folder names",
         )));
     }
-    if is_tiny_imagenet(root) {
-        return load_tiny_imagenet(root);
-    }
     if !root.is_dir() {
         return Err(Error::Invalid(format!(
             "`{}` is not a directory; a classification dataset is a folder of class folders",
             root.display()
         )));
     }
-    let splits = split_dirs(root);
+    let tiny = is_tiny_imagenet(root);
+    // Tiny ImageNet: `train/` holds the class folders; the classes of `val/`
+    // are in `val/val_annotations.txt`, and `test/` has no known classes.
+    let splits = if tiny {
+        vec![(String::from("train"), root.join("train"))]
+    } else {
+        split_dirs(root)
+    };
     let mut names = BTreeSet::new();
     let mut per_split: Vec<(String, PathBuf, BTreeSet<String>)> = Vec::new();
     for (split, dir) in &splits {
@@ -365,6 +361,9 @@ pub(crate) fn load(root: &Path, opts: &LoadOptions) -> Result<Dataset> {
                 });
             }
         }
+    }
+    if tiny {
+        add_tiny_imagenet_val(root, &mut ds, &names)?;
     }
     if ds.items.iter().all(|i| i.labels.is_empty()) {
         return Err(Error::Invalid(format!(
@@ -677,12 +676,75 @@ mod tests {
             [
                 ("train".into(), "n01/images/n01_0.JPEG".into(), vec![0]),
                 ("train".into(), "n02/images/n02_0.JPEG".into(), vec![1]),
-                ("val".into(), "images/val_0.JPEG".into(), vec![1]),
-                ("val".into(), "images/val_1.JPEG".into(), vec![0]),
+                ("val".into(), "n01/val_1.JPEG".into(), vec![0]),
+                ("val".into(), "n02/val_0.JPEG".into(), vec![1]),
             ]
         );
     }
 
+    #[test]
+    fn tiny_imagenet_val_mistakes_are_reported_on_their_lines() {
+        let t = Tmp::new("tiny-imagenet-mistakes");
+        t.touch("train/n01/images/n01_0.JPEG");
+        t.touch("train/n02/images/n02_0.JPEG");
+        t.touch("train/.ipynb_checkpoints/x.JPEG");
+        fs::create_dir_all(t.0.join("train/n03")).unwrap();
+        t.touch("val/images/val_0.JPEG");
+        t.touch("val/images/val_1.JPEG");
+        t.touch("val/images/val_2.JPEG");
+        fs::write(
+            t.0.join("val/val_annotations.txt"),
+            "val_0.JPEG\tn02\t0\t1\t2\t3\nval_1.JPEG\tn09\t4\t5\t6\t7\nval_9.JPEG\tn01\t0\t0\t1\t1\n",
+        )
+        .unwrap();
+
+        let ds = load(&t.0, &LoadOptions::default()).unwrap();
+        let names: Vec<&str> = ds.classes.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["n01", "n02", "n03"]);
+        let mut found: Vec<(Rule, Option<usize>, Option<String>)> = ds
+            .issues
+            .iter()
+            .map(|i| (i.rule, i.line, i.file.clone()))
+            .collect();
+        found.sort_by_key(|f| format!("{f:?}"));
+        let rules: Vec<Rule> = found.iter().map(|f| f.0).collect();
+        assert!(rules.contains(&Rule::HiddenClassFolder), "{found:?}");
+        assert!(rules.contains(&Rule::EmptyClassFolder), "{found:?}");
+        let lines: Vec<(Rule, Option<usize>)> = ds
+            .issues
+            .iter()
+            .filter(|i| matches!(i.rule, Rule::ClassOutOfRange | Rule::MissingImage))
+            .map(|i| (i.rule, i.line))
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                (Rule::ClassOutOfRange, Some(2)),
+                (Rule::MissingImage, Some(3))
+            ]
+        );
+        // The missing image is left to the loader, which names its line.
+        let missing = ds
+            .items
+            .iter()
+            .find(|i| i.rel_name == "n01/val_9.JPEG")
+            .unwrap();
+        assert!(!missing.image_exists && missing.image_unresolved);
+        // val_2.JPEG is in val/images/ but no row names it.
+        let unlisted: Vec<(&str, bool)> = ds
+            .items
+            .iter()
+            .filter(|i| i.label_missing)
+            .map(|i| (i.rel_name.as_str(), i.labels.is_empty()))
+            .collect();
+        assert_eq!(unlisted, [("images/val_2.JPEG", true)]);
+        let unknown = ds
+            .items
+            .iter()
+            .find(|i| i.rel_name == "n09/val_1.JPEG")
+            .unwrap();
+        assert!(unknown.labels.is_empty());
+    }
     #[test]
     fn no_images_in_class_folders_is_an_error() {
         let t = Tmp::new("empty");

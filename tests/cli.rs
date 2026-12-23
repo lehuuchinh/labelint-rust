@@ -5347,3 +5347,58 @@ fn stats_split_and_show_work_on_masks() {
     assert_eq!(code, 2);
     assert!(stderr.contains("this one has masks"), "{stderr}");
 }
+
+#[test]
+fn split_puts_tiny_imagenet_val_images_in_their_class_folders() {
+    let dir = TempDir::new("split-tiny-imagenet");
+    for i in 0..6 {
+        dir.png(&format!("ds/train/n01/images/n01_{i}.JPEG"), 64, 64, i);
+        dir.png(
+            &format!("ds/train/n02/images/n02_{i}.JPEG"),
+            64,
+            64,
+            100 + i,
+        );
+    }
+    dir.png("ds/val/images/val_0.JPEG", 64, 64, 200);
+    dir.png("ds/val/images/val_1.JPEG", 64, 64, 201);
+    dir.png("ds/test/images/test_0.JPEG", 64, 64, 300);
+    dir.write(
+        "ds/val/val_annotations.txt",
+        "val_0.JPEG\tn02\t0\t1\t2\t3\nval_1.JPEG\tn01\t4\t5\t6\t7\n",
+    );
+    let (ds, out) = (dir.path().join("ds"), dir.path().join("out"));
+    let (code, stdout, stderr) = labelint(&["split", s(&ds), "--out", s(&out)]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    let mut files = Vec::new();
+    let mut todo = vec![out.clone()];
+    while let Some(d) = todo.pop() {
+        for e in fs::read_dir(&d).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                todo.push(p);
+            } else {
+                files.push(
+                    p.strip_prefix(&out)
+                        .unwrap()
+                        .to_string_lossy()
+                        .replace('\\', "/"),
+                );
+            }
+        }
+    }
+    // No class folder `images`: each val image is in the folder of its class.
+    assert!(
+        !files.iter().any(|f| f.contains("/images/val_")),
+        "{files:?}"
+    );
+    assert!(
+        files.iter().any(|f| f.ends_with("/n02/val_0.JPEG")),
+        "{files:?}"
+    );
+    assert!(
+        files.iter().any(|f| f.ends_with("/n01/val_1.JPEG")),
+        "{files:?}"
+    );
+    assert_eq!(files.len(), 14, "{files:?}");
+}

@@ -12,7 +12,7 @@ All notable changes to this project are documented here. The format follows
   folders, and the class of each image of `val/` from
   `val/val_annotations.txt`. Before, `labelint lint tiny-imagenet-200` read it
   as a YOLO dataset and reported every image as unlabelled. `test/`, whose
-  classes are not known, is left out. (#246)
+  classes are not known, is left out. By @minutechreview (#249).
 
 ## [0.18.0] - 2026-12-23
 
