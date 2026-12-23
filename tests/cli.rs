@@ -1038,7 +1038,6 @@ fn coco_polygon_parts_join_into_one_yolo_line() {
         "yolo",
         "--out",
         s(out.path()),
-        "--copy-images",
         "--force",
     ]);
     assert_eq!(code, 0, "{stdout}{stderr}");
@@ -1077,7 +1076,6 @@ fn coco_keypoints_convert_to_yolo_pose_with_flip_idx() {
         "yolo",
         "--out",
         s(out.path()),
-        "--copy-images",
         "--force",
     ]);
     assert_eq!(code, 0, "{stdout}{stderr}");
