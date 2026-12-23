@@ -1190,7 +1190,23 @@ pub fn sort_issues(issues: &mut [Issue]) {
     });
 }
 
-/// Formats a number with at most two decimals, without trailing zeros.
+/// Whether box `b` of an image of `size` shrinks to 2 px or less on its
+/// shorter side when Ultralytics resizes the long side to `imgsz`.
+pub(crate) fn vanishes_at_imgsz(b: BBox, size: (u32, u32), imgsz: u32) -> bool {
+    scaled_at_imgsz(b, size, imgsz).is_some_and(|(w, h)| w.min(h) <= 2.0)
+}
+
+/// The size of box `b` once Ultralytics resizes the long side of its image
+/// (`size`) to `imgsz`, or `None` when either is 0.
+fn scaled_at_imgsz(b: BBox, size: (u32, u32), imgsz: u32) -> Option<(f64, f64)> {
+    let long = size.0.max(size.1);
+    if long == 0 || imgsz == 0 {
+        return None;
+    }
+    let r = f64::from(imgsz) / f64::from(long);
+    Some((b.width() * r, b.height() * r))
+}
+
 /// Why Ultralytics' augmentation drops box `b` of an image of `size` when it
 /// trains at `imgsz`, or `None` if it keeps it.
 ///
@@ -1200,12 +1216,7 @@ pub fn sort_issues(issues: &mut [Issue]) {
 /// wide and tall (`RandomPerspective.box_candidates`). The axis-aligned box
 /// is the one measured, for polygons and oriented boxes too.
 fn vanishing(b: BBox, size: (u32, u32), imgsz: u32) -> Option<String> {
-    let long = size.0.max(size.1);
-    if long == 0 {
-        return None;
-    }
-    let r = f64::from(imgsz) / f64::from(long);
-    let (w, h) = (b.width() * r, b.height() * r);
+    let (w, h) = scaled_at_imgsz(b, size, imgsz)?;
     let short = w.min(h);
     if short > 2.0 {
         return None;
@@ -1224,6 +1235,7 @@ fn vanishing(b: BBox, size: (u32, u32), imgsz: u32) -> Option<String> {
     ))
 }
 
+/// Formats a number with at most two decimals, without trailing zeros.
 pub(crate) fn fmt_num(v: f64) -> String {
     let s = format!("{v:.2}");
     let s = s.trim_end_matches('0').trim_end_matches('.');

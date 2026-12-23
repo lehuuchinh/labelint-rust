@@ -1,6 +1,6 @@
 # labelint
 
-English | [Tiếng Việt](https://github.com/lehuuchinh/labelint-rust/blob/main/docs/i18n/README.vi.md) | [add your language](https://github.com/lehuuchinh/labelint-rust/issues/138)
+English | [Tiếng Việt](https://github.com/lehuuchinh/labelint-rust/blob/main/docs/i18n/README.vi.md) | [हिन्दी](https://github.com/lehuuchinh/labelint-rust/blob/main/docs/i18n/README.hi.md) | [add your language](https://github.com/lehuuchinh/labelint-rust/issues/138)
 
 **A fast linter for computer-vision datasets.** labelint checks YOLO, COCO and
 Pascal VOC detection datasets, the exports of CVAT and Label Studio, tracking
@@ -164,7 +164,7 @@ In GitLab CI, clear the image's entry point so the job script runs:
 ```yaml
 labelint:
   image:
-    name: ghcr.io/lehuuchinh/labelint:0.16.0
+    name: ghcr.io/lehuuchinh/labelint:0.17.0
     entrypoint: [""]
   script:
     - labelint lint datasets/pets --deep
@@ -554,7 +554,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - uses: lehuuchinh/labelint-rust@v0.16.0
+      - uses: lehuuchinh/labelint-rust@v0.17.0
         with:
           path: datasets/my-data/data.yaml
           args: --deep
@@ -564,7 +564,7 @@ jobs:
 | --- | --- | --- |
 | `path` | `.` | Dataset directory, `data.yaml` or COCO `.json`, relative to the repository root. |
 | `args` | | More flags for `labelint lint`, separated by spaces: `--deep -D --allow missing-label`. |
-| `version` | `latest` | The labelint release to run, such as `0.16.0`. Set it to keep the binary fixed when a new release comes out. |
+| `version` | `latest` | The labelint release to run, such as `0.17.0`. Set it to keep the binary fixed when a new release comes out. |
 | `summary` | `counts` | What to write to the job summary: `counts` is one line with the number of errors, warnings and notes; `full` is the whole Markdown report, with a table per rule. `full` runs labelint a second time, so with `--deep` it takes about twice as long. A report above 1 MiB, or a labelint before 0.11.0, gets the counts. |
 
 The action works on Linux (x86_64 and ARM64), macOS (Apple silicon) and
@@ -604,6 +604,34 @@ the repository, not from forks:
           gh pr comment ${{ github.event.pull_request.number }} --body-file labelint.md
 ```
 
+`--output sarif` writes [SARIF 2.1.0](https://docs.oasis-open.org/sarif/sarif/v2.1.0/sarif-v2.1.0.html),
+the format GitHub code scanning reads. Uploaded with
+`github/codeql-action/upload-sarif`, every finding becomes an alert in the
+repository's Security tab, not only the first 10 of a step, and an alert that a
+later run no longer finds is closed. Each alert points at the label file and
+line, with the image as a related location; an issue about the whole dataset
+points at the dataset path. Code scanning is free on public repositories.
+Run labelint from the repository root, so that the paths in the report match
+the repository's files:
+
+```yaml
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      # ... the steps above, then:
+      - if: always()
+        run: labelint lint datasets/my-data/data.yaml --deep -o sarif --output-file labelint.sarif || [ $? = 1 ]
+      - if: always()
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: labelint.sarif
+          category: labelint
+```
+
+GitHub takes at most 25,000 results in one run, so a larger report keeps the
+first 25,000, errors first, and says so on standard error.
+
 On other CI systems, download a binary as shown in [Install](#install) and run
 `labelint lint`. It exits with status 1 when it finds errors.
 
@@ -616,7 +644,7 @@ To lint the dataset before each commit that changes it, add a hook for
 # .pre-commit-config.yaml
 repos:
   - repo: https://github.com/lehuuchinh/labelint-rust
-    rev: v0.16.0
+    rev: v0.17.0
     hooks:
       - id: labelint
         args: [datasets/my-data/data.yaml]
@@ -810,8 +838,9 @@ any new rule.
   the Colab notebooks for detection (#119) and classification (#165); then
   fixes to the Pascal VOC writer (#181); then the Python module (#163) and
   the benchmark for class-folder datasets (#164); then keypoint names in the
-  `data.yaml` that `convert` writes (#203), keypoint counts in `stats` (#204)
-  and `degenerate-polygon` (#207).
+  `data.yaml` that `convert` writes (#203), keypoint counts in `stats` (#204),
+  `degenerate-polygon` (#207) and the count of vanishing boxes in `stats`
+  (#226).
 - [@suirindo](https://github.com/suirindo): `stats` counts label files without
   images and versions its JSON (#57).
 - [@Aadithya-kl](https://github.com/Aadithya-kl): `--diff` prints the planned

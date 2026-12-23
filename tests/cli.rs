@@ -1154,6 +1154,60 @@ fn dataset_with_warnings(dir: &TempDir) {
 }
 
 #[test]
+fn sarif_report_for_code_scanning() {
+    let dir = TempDir::new("sarif");
+    dataset_with_warnings(&dir);
+    let out = Command::new(env!("CARGO_BIN_EXE_labelint"))
+        .args(["lint", ".", "--output", "sarif"])
+        .current_dir(dir.path())
+        .env("NO_COLOR", "1")
+        .output()
+        .expect("run labelint");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "{stdout}");
+    let log: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(log["version"], "2.1.0");
+    assert!(log["$schema"].as_str().unwrap().contains("sarif-2.1.0"));
+    let run = &log["runs"][0];
+    let driver = &run["tool"]["driver"];
+    assert_eq!(driver["name"], "labelint");
+    assert_eq!(driver["version"], env!("CARGO_PKG_VERSION"));
+    let rules = driver["rules"].as_array().unwrap();
+    let (_, all, _) = labelint(&["rules", "--output", "json"]);
+    let all: Value = serde_json::from_str(&all).unwrap();
+    assert_eq!(rules.len(), all.as_array().unwrap().len());
+    let base = run["originalUriBaseIds"]["%SRCROOT%"]["uri"]
+        .as_str()
+        .unwrap();
+    assert!(
+        base.starts_with("file:///") && base.ends_with('/'),
+        "{base}"
+    );
+
+    let results = run["results"].as_array().unwrap();
+    for r in results {
+        let index = r["ruleIndex"].as_u64().unwrap() as usize;
+        assert_eq!(rules[index]["id"], r["ruleId"], "{r:#}");
+        assert!(!r["message"]["text"].as_str().unwrap().is_empty());
+        assert_eq!(r["locations"].as_array().unwrap().len(), 1, "{r:#}");
+    }
+    let dup = results
+        .iter()
+        .find(|r| r["ruleId"] == "duplicate-box")
+        .expect("duplicate-box");
+    assert_eq!(dup["level"], "warning");
+    let loc = &dup["locations"][0]["physicalLocation"];
+    assert_eq!(loc["artifactLocation"]["uri"], "labels/train/img0.txt");
+    assert_eq!(loc["artifactLocation"]["uriBaseId"], "%SRCROOT%");
+    assert_eq!(loc["region"]["startLine"], 2);
+    assert_eq!(
+        dup["relatedLocations"][0]["physicalLocation"]["artifactLocation"]["uri"],
+        "images/train/img0.png"
+    );
+    assert_eq!(dup["properties"]["split"], "train");
+}
+
+#[test]
 fn vanishing_boxes_follow_imgsz() {
     let dir = TempDir::new("imgsz");
     clean_yolo(&dir);
@@ -1188,6 +1242,30 @@ fn vanishing_boxes_follow_imgsz() {
     dir.write("labelint.toml", "[lint]\nimgsz = 1280\n");
     let (_, report) = json_lint(&[s(dir.path())]);
     assert!(rules_of(&report).is_empty(), "{report:#}");
+
+    let (code, stdout, _) = labelint(&["stats", s(dir.path())]);
+    assert_eq!(code, 0);
+    assert!(
+        stdout.contains(
+            "At imgsz 640: 1 box of 2 px or less, which Ultralytics drops (vanishing-box)"
+        ),
+        "{stdout}"
+    );
+    let (code, stdout, _) = labelint(&["stats", s(dir.path()), "--output", "json"]);
+    assert_eq!(code, 0);
+    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(report["box_sizes"]["vanishing"], 1);
+
+    for imgsz in ["1280", "0"] {
+        let (code, stdout, _) = labelint(&["stats", s(dir.path()), "--imgsz", imgsz]);
+        assert_eq!(code, 0);
+        assert!(!stdout.contains("vanishing-box"), "{imgsz}: {stdout}");
+        let (code, stdout, _) =
+            labelint(&["stats", s(dir.path()), "--imgsz", imgsz, "--output", "json"]);
+        assert_eq!(code, 0);
+        let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+        assert_eq!(report["box_sizes"]["vanishing"], 0);
+    }
 }
 
 #[test]
