@@ -5,8 +5,9 @@
 //! Masks are read the way Ultralytics reads them, so that a mask it cannot
 //! train on is reported, and one it can train on is not.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
+use std::hash::Hash;
 use std::io::Cursor;
 use std::path::Path;
 
@@ -440,12 +441,52 @@ fn valid_values(ds: &Dataset) -> String {
     format!("{classes} and 255 is ignored{mapped}")
 }
 
+/// The values of a mask, row by row, in as few bytes as they need: masks of
+/// satellite images can have a hundred million pixels.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Values {
+    Narrow(Vec<u8>),
+    Wide(Vec<u16>),
+}
+
+impl Values {
+    fn is_empty(&self) -> bool {
+        match self {
+            Values::Narrow(v) => v.is_empty(),
+            Values::Wide(v) => v.is_empty(),
+        }
+    }
+
+    fn get(&self, i: usize) -> u16 {
+        match self {
+            Values::Narrow(v) => u16::from(v[i]),
+            Values::Wide(v) => v[i],
+        }
+    }
+
+    /// How many pixels have each value.
+    fn counts(&self) -> BTreeMap<u16, u64> {
+        fn count<T: Copy + Into<usize>>(values: &[T], room: usize) -> Vec<u64> {
+            let mut counts = vec![0; room];
+            for &v in values {
+                counts[v.into()] += 1;
+            }
+            counts
+        }
+        let counts = match self {
+            Values::Narrow(v) => count(v, 1 << 8),
+            Values::Wide(v) => count(v, 1 << 16),
+        };
+        (0..=u16::MAX).zip(counts).filter(|(_, n)| *n > 0).collect()
+    }
+}
+
 /// A mask, decoded.
 pub(crate) struct Pixels {
     /// Width and height.
-    pub size: (u32, u32),
-    /// The values, row by row. Empty for a colour picture.
-    pub values: Vec<u16>,
+    size: (u32, u32),
+    /// Empty for a colour picture.
+    values: Values,
     lossy: Option<&'static str>,
     colours: usize,
 }
@@ -453,15 +494,9 @@ pub(crate) struct Pixels {
 /// Reads a mask and counts its values.
 pub(crate) fn read(path: &Path) -> Result<Mask, String> {
     let pixels = decode(path)?;
-    let top = pixels.values.iter().copied().max().unwrap_or(0);
-    let mut counts = vec![0u64; usize::from(top) + 1];
-    for &v in &pixels.values {
-        counts[usize::from(v)] += 1;
-    }
-    let counts = (0..=top).zip(counts).filter(|(_, n)| *n > 0);
     Ok(Mask {
         size: pixels.size,
-        pixels: counts.collect(),
+        pixels: pixels.values.counts(),
         lossy: pixels.lossy,
         colours: pixels.colours,
     })
@@ -489,14 +524,17 @@ pub(crate) fn decode(path: &Path) -> Result<Pixels, String> {
     };
     let picture = reader.decode().map_err(|e| bad(&e))?;
     let size = (picture.width(), picture.height());
-    let wide = |samples: Vec<u8>| samples.into_iter().map(u16::from).collect();
     let (values, colours) = match picture.color() {
-        ColorType::L8 | ColorType::La8 => (wide(picture.to_luma8().into_raw()), 0),
-        ColorType::L16 | ColorType::La16 => (picture.to_luma16().into_raw(), 0),
+        ColorType::L8 | ColorType::La8 => (Values::Narrow(picture.into_luma8().into_raw()), 0),
+        ColorType::L16 | ColorType::La16 => (Values::Wide(picture.into_luma16().into_raw()), 0),
         ColorType::Rgb8 | ColorType::Rgba8 => {
-            grey_or_colours(&wide(picture.to_rgb8().into_raw()), 3)
+            let (values, colours) = grey_or_colours(&picture.into_rgb8(), 3);
+            (Values::Narrow(values), colours)
         }
-        ColorType::Rgb16 | ColorType::Rgba16 => grey_or_colours(&picture.to_rgb16().into_raw(), 3),
+        ColorType::Rgb16 | ColorType::Rgba16 => {
+            let (values, colours) = grey_or_colours(&picture.into_rgb16(), 3);
+            (Values::Wide(values), colours)
+        }
         other => return Err(format!("cannot decode mask: its pixels are {other:?}")),
     };
     Ok(Pixels {
@@ -531,44 +569,44 @@ fn decode_png(bytes: &[u8]) -> Result<Pixels, String> {
     let len = reader.output_buffer_size().ok_or("mask is too large")?;
     let mut buffer = vec![0; len];
     let frame = reader.next_frame(&mut buffer).map_err(bad)?;
-    let width = frame.width as usize;
-    let channels = frame.color_type.samples();
-
-    let bits = frame.bit_depth as usize;
-    let mut samples: Vec<u16> = Vec::with_capacity(width * frame.height as usize * channels);
-    for row in buffer[..frame.buffer_size()].chunks_exact(frame.line_size) {
-        match bits {
-            8 => samples.extend(row.iter().map(|&b| u16::from(b))),
-            16 => samples.extend(
-                row.as_chunks::<2>()
-                    .0
-                    .iter()
-                    .map(|b| u16::from_be_bytes(*b)),
-            ),
-            // Several pixels in a byte, the first in its highest bits.
-            _ => samples.extend((0..width).map(|x| {
-                let shift = 8 - bits - x * bits % 8;
-                u16::from(row[x * bits / 8] >> shift) & ((1 << bits) - 1)
-            })),
+    buffer.truncate(frame.buffer_size());
+    let kind = frame.color_type;
+    let (values, colours) = match frame.bit_depth as usize {
+        16 => {
+            let pairs = buffer.as_chunks::<2>().0.iter();
+            let samples: Vec<u16> = pairs.map(|b| u16::from_be_bytes(*b)).collect();
+            let (values, colours) = one_channel(samples, kind);
+            (Values::Wide(values), colours)
         }
-    }
-    let (values, colours) = match frame.color_type {
-        png::ColorType::Indexed => {
-            let palette = reader.info().palette.as_deref().unwrap_or_default();
-            (palette_values(samples, palette), 0)
+        8 => {
+            let (values, colours) = one_channel(buffer, kind);
+            (Values::Narrow(values), colours)
         }
-        // Grey levels of 2 and 4 bits are spread over 0 to 255 by every
-        // reader. One bit is 0 or 1 in Ultralytics.
-        png::ColorType::Grayscale => {
-            let scale = match bits {
-                2 => 85,
-                4 => 17,
+        // Several pixels in a byte, the first in its highest bits. Every
+        // reader spreads grey levels of 2 and 4 bits over 0 to 255. One bit
+        // is 0 or 1 in Ultralytics.
+        bits => {
+            let scale = match (kind, bits) {
+                (png::ColorType::Grayscale, 2) => 85,
+                (png::ColorType::Grayscale, 4) => 17,
                 _ => 1,
             };
-            (samples.into_iter().map(|v| v * scale).collect(), 0)
+            let unpack = |row: &[u8], x: usize| {
+                let shift = 8 - bits - x * bits % 8;
+                (row[x * bits / 8] >> shift & ((1 << bits) - 1)) * scale
+            };
+            let width = frame.width as usize;
+            let rows = buffer.chunks_exact(frame.line_size);
+            let values = rows.flat_map(|row| (0..width).map(move |x| unpack(row, x)));
+            (Values::Narrow(values.collect()), 0)
         }
-        png::ColorType::GrayscaleAlpha => (samples.into_iter().step_by(2).collect(), 0),
-        png::ColorType::Rgb | png::ColorType::Rgba => grey_or_colours(&samples, channels),
+    };
+    let values = match (kind, values) {
+        (png::ColorType::Indexed, Values::Narrow(indexes)) => {
+            let palette = reader.info().palette.as_deref().unwrap_or_default();
+            Values::Narrow(palette_values(indexes, palette))
+        }
+        (_, values) => values,
     };
     Ok(Pixels {
         size: (frame.width, frame.height),
@@ -578,15 +616,25 @@ fn decode_png(bytes: &[u8]) -> Result<Pixels, String> {
     })
 }
 
+/// The one value of each pixel in the samples of a PNG, or else the number of
+/// its colours.
+fn one_channel<T: Copy + Eq + Hash>(samples: Vec<T>, kind: png::ColorType) -> (Vec<T>, usize) {
+    match kind {
+        png::ColorType::Grayscale | png::ColorType::Indexed => (samples, 0),
+        png::ColorType::GrayscaleAlpha => (samples.into_iter().step_by(2).collect(), 0),
+        png::ColorType::Rgb | png::ColorType::Rgba => grey_or_colours(&samples, kind.samples()),
+    }
+}
+
 /// The values of a palette image, as Ultralytics takes them: the indexes when
 /// the palette has colours, and the grey levels when it has none, unless two
 /// indexes in use have the same one.
-fn palette_values(indexes: Vec<u16>, palette: &[u8]) -> Vec<u16> {
-    let levels: Option<Vec<u16>> = palette
+fn palette_values(indexes: Vec<u8>, palette: &[u8]) -> Vec<u8> {
+    let levels: Option<Vec<u8>> = palette
         .as_chunks::<3>()
         .0
         .iter()
-        .map(|[r, g, b]| (r == g && g == b).then_some(u16::from(*r)))
+        .map(|[r, g, b]| (r == g && g == b).then_some(*r))
         .collect();
     let Some(levels) = levels else {
         return indexes;
@@ -608,7 +656,7 @@ fn palette_values(indexes: Vec<u16>, palette: &[u8]) -> Vec<u16> {
 
 /// The values of a picture whose channels are all the same, or else the
 /// number of its colours.
-fn grey_or_colours(samples: &[u16], channels: usize) -> (Vec<u16>, usize) {
+fn grey_or_colours<T: Copy + Eq + Hash>(samples: &[T], channels: usize) -> (Vec<T>, usize) {
     let pixels = || samples.chunks_exact(channels);
     if pixels().all(|p| p[0] == p[1] && p[1] == p[2]) {
         return (pixels().map(|p| p[0]).collect(), 0);
@@ -636,17 +684,16 @@ pub(crate) fn overlay(
         return;
     }
     let (mw, mh) = pixels.size;
-    let top = pixels.values.iter().copied().max().unwrap_or(0);
-    let colours: Vec<Option<image::Rgb<u8>>> =
-        (0..=top).map(|v| colour_of(meaning(ds, v))).collect();
+    let mut colours: HashMap<u16, Option<image::Rgb<u8>>> = HashMap::new();
     let at = |c: u32, start: f64, image: u32, mask: u32| {
         let share = (start + (f64::from(c) + 0.5) / scale) / f64::from(image.max(1));
         ((share * f64::from(mask)) as u32).min(mask - 1) as usize
     };
     for (x, y, pixel) in canvas.enumerate_pixels_mut() {
         let (mx, my) = (at(x, origin.0, size.0, mw), at(y, origin.1, size.1, mh));
-        let value = pixels.values[my * mw as usize + mx];
-        if let Some(colour) = colours[usize::from(value)] {
+        let value = pixels.values.get(my * mw as usize + mx);
+        let colour = colours.entry(value);
+        if let Some(colour) = colour.or_insert_with(|| colour_of(meaning(ds, value))) {
             for (a, b) in pixel.0.iter_mut().zip(colour.0) {
                 *a = ((u16::from(*a) + u16::from(b)) / 2) as u8;
             }
@@ -684,7 +731,8 @@ mod tests {
     fn values(png: &[u8]) -> Vec<u16> {
         let pixels = decode_png(png).unwrap();
         assert_eq!(pixels.colours, 0);
-        pixels.values
+        let n = (pixels.size.0 * pixels.size.1) as usize;
+        (0..n).map(|i| pixels.values.get(i)).collect()
     }
 
     #[test]
@@ -735,8 +783,20 @@ mod tests {
         let rgb = |data: &[u8]| png((3, 1), Png::Rgb, BitDepth::Eight, None, data);
         assert_eq!(values(&rgb(&same)), [1, 2, 255]);
         let red = decode_png(&rgb(&[0, 0, 0, 128, 0, 0, 128, 0, 0])).unwrap();
-        assert_eq!((red.colours, red.values.len(), red.size), (2, 0, (3, 1)));
+        assert_eq!((red.colours, red.size), (2, (3, 1)));
+        assert!(red.values.is_empty());
         assert!(decode_png(&rgb(&same)[..40]).is_err());
+    }
+
+    #[test]
+    fn values_are_counted() {
+        let narrow = Values::Narrow(vec![0, 255, 0, 3]);
+        assert_eq!(narrow.counts(), BTreeMap::from([(0, 2), (3, 1), (255, 1)]));
+        let wide = Values::Wide(vec![0, 65535, 300, 300]);
+        assert_eq!(
+            wide.counts(),
+            BTreeMap::from([(0, 1), (300, 2), (65535, 1)])
+        );
     }
 
     fn mask(pixels: &[(u16, u64)]) -> Mask {
