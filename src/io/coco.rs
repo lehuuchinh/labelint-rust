@@ -46,6 +46,7 @@ struct CocoAnnotation {
     segmentation: Option<Value>,
     keypoints: Option<Value>,
     num_keypoints: Option<Value>,
+    track_id: Option<CocoId>,
 }
 
 #[derive(Deserialize)]
@@ -547,7 +548,7 @@ fn load_file(
             degenerate_polygon,
             line: None,
             source_id: ann.id.as_ref().and_then(CocoId::as_i64),
-            track: None,
+            track: ann.track_id.as_ref().and_then(CocoId::as_i64),
         });
     }
     if without_count > 0 {

@@ -133,6 +133,14 @@ pub(crate) fn load(path: &Path, opts: &LoadOptions) -> Result<Dataset> {
                 };
                 // Where an object has left the picture.
                 if child.attribute("outside") == Some("1") {
+                    if let Some(track_id) = track {
+                        let seq = if task.is_empty() {
+                            String::new()
+                        } else {
+                            format!("task {task}")
+                        };
+                        ds.track_outside.insert((seq, track_id, frame));
+                    }
                     continue;
                 }
                 let i = *frames.entry((task.to_string(), frame)).or_insert_with(|| {

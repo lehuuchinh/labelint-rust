@@ -1169,6 +1169,13 @@ fn convert(args: ConvertArgs) -> Result<ExitCode> {
             group_digits(r.keypoints_cleared)
         )?;
     }
+    if r.tracks_renumbered > 0 {
+        writeln!(
+            out,
+            "  {} tracks got a new id, because each video counts its tracks from the start again and a COCO track_id is one track of the whole dataset",
+            group_digits(r.tracks_renumbered)
+        )?;
+    }
     if r.clipped > 0 {
         writeln!(
             out,

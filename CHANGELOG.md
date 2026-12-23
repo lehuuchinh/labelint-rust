@@ -6,6 +6,14 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `track-gap`, a warning: a track that vanishes for 1 to 3 labelled frames and
+  comes back, usually a box somebody forgot. A gap that follows a CVAT
+  `outside="1"` frame is not reported, nor are frames that nobody labelled. In
+  MOT17 and MOT20 it finds all 240 planted gaps and reports nothing on the
+  ground truth as it is. By @sumitkhond111-del (#232).
+
 ## [0.17.0] - 2026-12-20
 
 ### Added
