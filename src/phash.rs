@@ -69,6 +69,13 @@ const MIN_DETAIL: f64 = 0.4;
 const MIN_TURNED_CORRELATION: f64 = 0.95;
 /// See [`MIN_TURNED_CORRELATION`].
 const MIN_TURNED_DETAIL: f64 = 0.5;
+/// Images smaller than the `PIX x PIX` thumbnail (e.g. Fashion-MNIST at
+/// `28 x 28`) have no fine detail beyond the thumbnail, and the middle of a
+/// garment or product is often flat, so different products of the same kind
+/// reach 0.92 to 0.97 on the middle check. Their whole thumbnails must also
+/// correlate this well. On its own that would not do: it is mostly outline
+/// and background, so two shirts of one cut with different prints pass it.
+const MIN_SMALL_CORRELATION: f64 = 0.98;
 /// Frames of one scene taken seconds apart are not copies: what moved changes
 /// their fine detail. They still belong in one split, so `split` keeps two
 /// images with close hashes together when the grey levels of their middles
@@ -233,6 +240,8 @@ struct Fingerprint {
     detail: [i8; (DETAIL * DETAIL) as usize],
     /// How many pixels of the PIX x PIX thumbnail are at or below [`DARK`].
     dark: u16,
+    /// Whether the source image is smaller than `PIX` on its shorter side.
+    small: bool,
     /// The same made with a symmetric filter, for mostly dark images and,
     /// on their negative, mostly light ones only (see [`SPARSE_SHARE`] and
     /// [`LIGHT`]).
@@ -307,6 +316,7 @@ fn fingerprint_of(img: &image::DynamicImage, keep_grid: bool) -> Fingerprint {
         thumb: even.is_none().then(|| pixels.into_raw().into_boxed_slice()),
         detail,
         dark,
+        small: img.width().min(img.height()) < PIX,
         even,
         grid: keep_grid.then_some(grid),
     }
@@ -414,6 +424,12 @@ fn pixel_match(a: &Fingerprint, b: &Fingerprint, turn: Turn) -> Option<f64> {
             && detail_correlation(&ea.detail, &eb.detail, turn) >= min_detail;
         return fits.then_some(strokes);
     }
+    if (a.small || b.small)
+        && let (Some(ta), Some(tb)) = (&a.thumb, &b.thumb)
+        && whole_grey_correlation(ta, tb, turn) < MIN_SMALL_CORRELATION
+    {
+        return None;
+    }
     let grey = grey_correlation(a, b, turn);
     let fits = grey >= min_grey && detail_correlation(&a.detail, &b.detail, turn) >= min_detail;
     fits.then_some(grey)
@@ -478,6 +494,16 @@ fn strokes_correlation(a: &[u8], b: &[u8], turn: Turn) -> f64 {
         return 1.0;
     }
     pair_correlation(pairs)
+}
+
+/// Correlation of the grey levels of two whole PIX x PIX thumbnails, `a`
+/// turned `turn` and `b`.
+fn whole_grey_correlation(a: &[u8], b: &[u8], turn: Turn) -> f64 {
+    let from = |i: u32| {
+        let (sx, sy) = turn.source(PIX, PIX, i % PIX, i / PIX);
+        (sy * PIX + sx) as usize
+    };
+    correlation((0..PIX * PIX).map(|i| a[from(i)]), b.iter().copied())
 }
 
 /// Correlation of the grey levels of the middles of `a` turned `turn` and `b`.
@@ -928,7 +954,8 @@ pub fn near_duplicate_links(ds: &Dataset, max_dist: u32, progress: bool) -> Vec<
         }
         let (a, b) = (prints[c.a], prints[c.b]);
         let on_black = |f: &Fingerprint| u32::from(f.dark) * 2 >= PIX * PIX;
-        let linked = if c.turn == Turn::Same && !on_black(a) && !on_black(b) {
+        let linked = if c.turn == Turn::Same && !on_black(a) && !on_black(b) && !a.small && !b.small
+        {
             grey_correlation(a, b, c.turn) >= MIN_SCENE_CORRELATION
         } else {
             confirm_pair(&prints, &c, max_dist).is_some()
@@ -2550,6 +2577,77 @@ mod tests {
         // The first val copy no longer matches the train image, and its other
         // copy comes after it; the second val copy still leaks.
         assert_eq!(found, vec![None, None, m(0, 0, true)]);
+    }
+
+    /// A 28 x 28 product-like garment image (neither mostly dark nor mostly
+    /// light): a textured torso with configurable sleeve/hem shape.
+    fn small_garment(sleeve_width: i32, hem_y: i32) -> GrayImage {
+        GrayImage::from_fn(28, 28, |x, y| {
+            let (ix, iy) = (x as i32, y as i32);
+            let torso = (7..21).contains(&ix) && (5..hem_y).contains(&iy);
+            let left_sleeve = (7 - sleeve_width..7).contains(&ix) && (5..14).contains(&iy);
+            let right_sleeve = (21..21 + sleeve_width).contains(&ix) && (5..14).contains(&iy);
+            let v = if torso || left_sleeve || right_sleeve {
+                160 + ((ix * 7 + iy * 11) % 35)
+            } else {
+                35 + ((ix + iy) % 5)
+            };
+            image::Luma([v as u8])
+        })
+    }
+
+    #[test]
+    fn look_alike_small_products_are_not_copies() {
+        // Two different 28 x 28 garments: their middles are nearly identical,
+        // so the general middle check would match them, but the whole-thumbnail
+        // check with MIN_SMALL_CORRELATION rejects them.
+        let a = print(&small_garment(5, 25));
+        let b = print(&small_garment(2, 22));
+        assert!(a.small && b.small);
+        assert!(a.even.is_none() && b.even.is_none());
+        assert!(grey_correlation(&a, &b, Turn::Same) >= MIN_CORRELATION);
+        assert!(detail_correlation(&a.detail, &b.detail, Turn::Same) >= MIN_DETAIL);
+        for turn in TURNS {
+            assert_eq!(pixel_match(&a, &b, turn), None, "{turn:?}");
+        }
+    }
+
+    #[test]
+    fn small_products_of_one_shape_with_other_prints_are_not_copies() {
+        // One cut, two prints on the chest: the outlines agree, so the whole
+        // thumbnails correlate, and only the middles tell them apart.
+        let print_on = |shade: fn(i32, i32) -> i32| {
+            let plain = small_garment(5, 25);
+            GrayImage::from_fn(28, 28, |x, y| {
+                let (ix, iy) = (x as i32, y as i32);
+                let on_chest = (10..18).contains(&ix) && (9..17).contains(&iy);
+                let v = i32::from(plain.get_pixel(x, y)[0]);
+                let v = if on_chest { v + shade(ix, iy) } else { v };
+                image::Luma([v.clamp(0, 255) as u8])
+            })
+        };
+        let a = print(&print_on(|x, _| if x < 14 { 22 } else { -22 }));
+        let b = print(&print_on(|_, y| if y < 13 { 22 } else { -22 }));
+        assert!(a.small && b.small && a.even.is_none() && b.even.is_none());
+        let (ta, tb) = (a.thumb.as_deref().unwrap(), b.thumb.as_deref().unwrap());
+        let whole = whole_grey_correlation(ta, tb, Turn::Same);
+        let middle = grey_correlation(&a, &b, Turn::Same);
+        assert!(whole >= MIN_SMALL_CORRELATION, "{whole}");
+        assert!(middle < MIN_CORRELATION, "{middle}");
+        assert_eq!(pixel_match(&a, &b, Turn::Same), None);
+    }
+
+    #[test]
+    fn copies_of_small_images_are_found() {
+        let orig = small_garment(4, 24);
+        let brighter = GrayImage::from_fn(28, 28, |x, y| {
+            let p = orig.get_pixel(x, y)[0];
+            image::Luma([p.saturating_add(15)])
+        });
+        let a = print(&orig);
+        let b = print(&brighter);
+        assert!(a.small && b.small);
+        assert!(pixel_match(&a, &b, Turn::Same).is_some());
     }
 
     #[test]
