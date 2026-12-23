@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use rayon::prelude::*;
 use serde::Deserialize;
@@ -391,9 +391,27 @@ fn resolve_image(
         }
     }
     match candidates.iter().find(|c| c.is_file()) {
-        Some(found) => (found.clone(), true),
-        None => (candidates.swap_remove(0), false),
+        Some(found) => {
+            let short = without_parents(found);
+            let found = if short.is_file() { &short } else { found };
+            (found.clone(), true)
+        }
+        None => (without_parents(&candidates[0]), false),
     }
+}
+
+/// `ann/../images/a.png` as `images/a.png`.
+fn without_parents(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        let last = out.components().next_back();
+        if part == Component::ParentDir && matches!(last, Some(Component::Normal(_))) {
+            out.pop();
+        } else {
+            out.push(part);
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -599,8 +617,8 @@ mod tests {
             .iter()
             .map(|i| (i.image_exists, i.rel_name.as_str()))
             .collect();
-        assert_eq!(found[1], (true, "b.jpg"));
-        assert!(found[0].0 && found[0].1.ends_with("a.jpg"), "{found:?}");
+        assert_eq!(found, [(true, "a.jpg"), (true, "b.jpg")]);
+        assert_eq!(ds.items[0].image_path, dir.path().join("images/a.jpg"));
     }
 
     #[test]
