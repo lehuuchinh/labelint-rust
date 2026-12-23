@@ -1021,8 +1021,8 @@ const COCO_PARTS: &str = r#"{
   }]
 }"#;
 
-/// Some COCO files, such as those of older Label Studio versions, name their
-/// images `images/0001.jpg`.
+/// Some COCO files, such as the exports of Label Studio, name their images
+/// `images/0001.jpg`.
 #[test]
 fn coco_names_with_an_images_folder_keep_their_labels_in_yolo() {
     let src = TempDir::new("conv-images-dir");
