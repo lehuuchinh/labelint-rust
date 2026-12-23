@@ -1021,6 +1021,38 @@ const COCO_PARTS: &str = r#"{
   }]
 }"#;
 
+/// Some COCO files, such as the exports of Label Studio, name their images
+/// `images/0001.jpg`.
+#[test]
+fn coco_names_with_an_images_folder_keep_their_labels_in_yolo() {
+    let src = TempDir::new("conv-images-dir");
+    src.png("images/a.png", 100, 100, 1);
+    src.png("images/sub/b.png", 100, 100, 9);
+    src.write(
+        "coco.json",
+        r#"{"images": [{"id": 1, "file_name": "images/a.png", "width": 100, "height": 100},
+                       {"id": 2, "file_name": "images/sub/b.png", "width": 100, "height": 100}],
+            "annotations": [{"id": 1, "image_id": 1, "category_id": 1, "bbox": [10, 10, 50, 40], "area": 2000, "iscrowd": 0},
+                            {"id": 2, "image_id": 2, "category_id": 1, "bbox": [10, 10, 50, 40], "area": 2000, "iscrowd": 0}],
+            "categories": [{"id": 1, "name": "cat"}]}"#,
+    );
+    let out = TempDir::new("conv-images-dir-out");
+    let json = src.path().join("coco.json");
+    let args = ["convert", s(&json), "--to", "yolo", "--copy-images"];
+    let (code, stdout, stderr) = labelint(&[&args[..], &["--out", s(out.path())]].concat());
+    assert_eq!(code, 0, "{stderr}");
+    assert!(
+        stdout.contains("2 images were given a new name"),
+        "{stdout}"
+    );
+    let (_, report) = json_lint(&[s(out.path())]);
+    assert_eq!(report["summary"]["annotations"], 2, "{report:#}");
+    assert!(
+        !rules_of(&report).iter().any(|r| r == "missing-label"),
+        "{report:#}"
+    );
+}
+
 #[test]
 fn coco_polygon_parts_join_into_one_yolo_line() {
     let src = TempDir::new("conv-parts");

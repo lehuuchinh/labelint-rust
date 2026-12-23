@@ -76,8 +76,10 @@ pub struct ConvertReport {
     /// Objects whose keypoints were left out, because Pascal VOC has no
     /// place for them.
     pub keypoints_dropped: usize,
-    /// Images written under another name, because Pascal VOC keeps every
-    /// image in one folder, under a name without spaces.
+    /// Images written under another name. Pascal VOC keeps every image in one
+    /// folder, under a name without spaces. In a YOLO dataset, a folder named
+    /// `images` around an image hides its label, and two images whose names
+    /// differ in the extension only share one.
     pub renamed: usize,
     /// Tracks written to COCO under a new id, because the videos of the
     /// dataset count their tracks from the start again.
@@ -136,11 +138,54 @@ fn create_parent(path: &Path) -> Result<()> {
     }
 }
 
-fn copy_image(item: &Item, out: &Path, report: &mut ConvertReport) -> Result<()> {
-    let dest = out
-        .join("images")
-        .join(split_dir(&item.split))
-        .join(safe_relative(&item.rel_name));
+/// Where each image goes below `images/<split>/` in a YOLO dataset, with its
+/// label at the same place below `labels/<split>/`; and whether that is
+/// another path than its own.
+///
+/// Ultralytics looks for the label where the last folder named `images` in the
+/// path of the image is called `labels`. A COCO `file_name` can hold such a
+/// folder (`images/0001.jpg`), so it is left out here. Images that would then
+/// share a label get a number.
+fn yolo_names(items: &[Item]) -> Vec<(PathBuf, bool)> {
+    let mut names: Vec<(PathBuf, bool)> = items
+        .iter()
+        .map(|item| {
+            let path = safe_relative(&item.rel_name);
+            let dir = path.parent().unwrap_or(Path::new(""));
+            let kept: PathBuf = dir.iter().filter(|d| *d != "images").collect();
+            let short = kept.join(path.file_name().unwrap_or_default());
+            let renamed = short != path;
+            (short, renamed)
+        })
+        .collect();
+    // Those that keep their names go first.
+    let mut order: Vec<usize> = (0..items.len()).collect();
+    order.sort_by_key(|&i| names[i].1);
+    let mut taken: HashSet<(&str, String)> = HashSet::new();
+    for i in order {
+        let (path, renamed) = &mut names[i];
+        let stem = path.with_extension("").to_string_lossy().into_owned();
+        let extension = path.extension().map(|e| e.to_string_lossy().into_owned());
+        let mut free = stem.clone();
+        let mut n = 1;
+        while !taken.insert((items[i].split.as_str(), free.to_lowercase())) {
+            n += 1;
+            free = format!("{stem}_{n}");
+        }
+        if n > 1 {
+            *path = PathBuf::from(match extension {
+                Some(ext) => format!("{free}.{ext}"),
+                None => free,
+            });
+            *renamed = true;
+        }
+    }
+    names
+}
+
+/// Copies an image to `name` below `images/<split>/`.
+fn copy_image(item: &Item, name: &Path, out: &Path, report: &mut ConvertReport) -> Result<()> {
+    let dest = out.join("images").join(split_dir(&item.split)).join(name);
     create_parent(&dest)?;
     fs::copy(&item.image_path, &dest).map_err(|e| Error::io(&item.image_path, e))?;
     report.files_written += 1;
@@ -400,7 +445,7 @@ fn to_yolo(ds: &Dataset, opts: &ConvertOptions) -> Result<ConvertReport> {
     let map = yolo_class_map(ds);
     let kind = yolo_kind(ds);
 
-    for item in &ds.items {
+    for (item, (name, renamed)) in ds.items.iter().zip(yolo_names(&ds.items)) {
         let Some((w, h)) = item.size() else {
             report.skipped_images += 1;
             continue;
@@ -497,17 +542,15 @@ fn to_yolo(ds: &Dataset, opts: &ConvertOptions) -> Result<ConvertReport> {
             lines.push('\n');
             report.annotations += 1;
         }
-        let mut label = out
-            .join("labels")
-            .join(split_dir(&item.split))
-            .join(safe_relative(&item.rel_name));
+        let mut label = out.join("labels").join(split_dir(&item.split)).join(&name);
         label.set_extension("txt");
         create_parent(&label)?;
         fs::write(&label, lines).map_err(|e| Error::io(&label, e))?;
         report.files_written += 1;
         if opts.copy_images && item.image_exists {
-            copy_image(item, out, &mut report)?;
+            copy_image(item, &name, out, &mut report)?;
         }
+        report.renamed += usize::from(renamed);
         report.images += 1;
     }
 
@@ -812,7 +855,7 @@ fn to_coco(ds: &Dataset, opts: &ConvertOptions) -> Result<ConvertReport> {
                 report.annotations += 1;
             }
             if opts.copy_images && item.image_exists {
-                copy_image(item, out, &mut report)?;
+                copy_image(item, &safe_relative(&item.rel_name), out, &mut report)?;
             }
             report.images += 1;
         }
@@ -1106,6 +1149,39 @@ mod tests {
             }
         }
         assert_eq!(join_rings(std::slice::from_ref(&a)), a);
+    }
+
+    #[test]
+    fn yolo_names_hold_no_images_folder_and_are_unique() {
+        let item = |split: &str, name: &str| Item {
+            split: split.to_string(),
+            rel_name: name.to_string(),
+            ..Item::default()
+        };
+        let items = [
+            item("train", "images/a.jpg"),
+            item("train", "a.jpg"),
+            item("val", "images/a.jpg"),
+            item("train", "sub/images/b.c.png"),
+            item("train", "x/b.png"),
+            item("train", "x/B.jpg"),
+            item("train", "images.png"),
+        ];
+        let names: Vec<(String, bool)> = yolo_names(&items)
+            .into_iter()
+            .map(|(p, renamed)| (p.to_string_lossy().replace('\\', "/"), renamed))
+            .collect();
+        let expected = [
+            // `a.jpg` keeps its name, although it comes later.
+            ("a_2.jpg", true),
+            ("a.jpg", false),
+            ("a.jpg", true),
+            ("sub/b.c.png", true),
+            ("x/b.png", false),
+            ("x/B_2.jpg", true),
+            ("images.png", false),
+        ];
+        assert_eq!(names, expected.map(|(n, r)| (n.to_string(), r)));
     }
 
     #[test]
