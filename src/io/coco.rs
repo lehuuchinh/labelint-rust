@@ -277,8 +277,12 @@ fn nested_json(dir: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-pub(crate) fn find_nested_json(dir: &Path) -> Option<PathBuf> {
-    nested_json(dir).into_iter().next()
+/// Whether the JSON file starts like a COCO dataset.
+pub(crate) fn is_coco(path: &Path) -> bool {
+    let keys = ["images", "annotations", "categories", "info", "licenses"];
+    super::file_start(path).is_some_and(|s| {
+        s.trim_start().starts_with('{') && keys.iter().any(|k| s.contains(&format!("\"{k}\"")))
+    })
 }
 
 /// `instances_val2017.json` -> `val2017`; `train/_annotations.coco.json` -> `train`.
