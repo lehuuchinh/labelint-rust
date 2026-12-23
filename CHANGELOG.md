@@ -8,6 +8,15 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Semantic segmentation datasets (`--format masks`): a `data.yaml` with
+  `masks_dir` and `label_mapping`, as Ultralytics' semantic task reads it, or
+  folders of images and masks. Before, labelint said that every image of such a
+  dataset had no label. Three new rules: `binary-mask-255`, masks of 0 and 255,
+  whose object trainers ignore; `lossy-mask`, masks saved as JPEG; and
+  `color-mask`, colour pictures instead of class ids. Masks of another size,
+  with ids that are no class, or without an image are reported too, `stats`
+  counts the pixels of each class, and `show` and the HTML report lay the mask
+  over the image. The guide is docs/semantic-segmentation.md.
 - `track-gap`, a warning: a track that vanishes for 1 to 3 labelled frames and
   comes back, usually a box somebody forgot. A gap that follows a CVAT
   `outside="1"` frame is not reported, nor are frames that nobody labelled. In
@@ -32,6 +41,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- `class-missing-in-split` also checks the images of a CSV file and masks.
 - `lint --deep` and `split` find moved copies about a fifth faster on CIFAR,
   with the same results. By @sumitkhond111-del (#235).
 - Images smaller than 32 px, such as Fashion-MNIST's, must also match as a
