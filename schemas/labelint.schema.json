@@ -255,7 +255,7 @@
           "enum": ["error", "warning", "note", "off"]
         },
         "not-checked": {
-          "description": "CVAT or Label Studio annotations that labelint does not check, such as lines and keypoints.",
+          "description": "CVAT, Label Studio or LabelMe annotations that labelint does not check, such as lines and points.",
           "enum": ["error", "warning", "note", "off"]
         },
         "duplicate-image": {

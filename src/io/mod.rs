@@ -81,13 +81,23 @@ fn detect_format_inner(path: &Path, probe_subfolders: bool) -> Result<Format> {
             Some("xml") if cvat::is_cvat(path) => Ok(Format::Cvat),
             Some("txt") if mot::is_gt_file(path) => Ok(Format::Mot),
             _ => Err(Error::Invalid(format!(
-                "cannot tell the format of `{}`; pass a dataset directory, a data.yaml, a COCO or Label Studio .json, a CVAT .xml or a MOT gt/gt.txt",
+                "cannot tell the format of `{}`; pass a dataset directory, a data.yaml, a COCO, Label Studio or LabelMe .json, a CVAT .xml or a MOT gt/gt.txt",
                 path.display()
             ))),
         };
     }
-    if yolo::find_data_yaml(path).is_some() || path.join("labels").is_dir() {
+    let labels = path.join("labels");
+    let labelme_labels = || {
+        files_one_down(&labels, "txt").next().is_none()
+            && files_one_down(&labels, "json")
+                .take(10)
+                .any(|p| labelme::is_labelme(&p))
+    };
+    if yolo::find_data_yaml(path).is_some() || (labels.is_dir() && !labelme_labels()) {
         return Ok(Format::Yolo);
+    }
+    if labels.is_dir() {
+        return Ok(Format::LabelMe);
     }
     // Decide by content: on case-insensitive file systems `annotations` (COCO)
     // and `Annotations` (VOC) are the same directory.
@@ -117,10 +127,15 @@ fn detect_format_inner(path: &Path, probe_subfolders: bool) -> Result<Format> {
     if any("json", labelstudio::is_label_studio) {
         return Ok(Format::LabelStudio);
     }
-    if any("json", labelme::is_labelme) {
+    // LabelMe's files may lie in a folder of their own, next to some other JSON
+    // file, such as a list of classes, that is no COCO dataset.
+    let nested: Vec<PathBuf> = files_one_down(path, "json").take(10).collect();
+    if any("json", labelme::is_labelme)
+        || (nested.iter().any(|p| labelme::is_labelme(p)) && !any("json", coco::is_coco))
+    {
         return Ok(Format::LabelMe);
     }
-    if has_extension(path, "json") || coco::find_nested_json(path).is_some() {
+    if !nested.is_empty() {
         return Ok(Format::Coco);
     }
     if mot::looks_like(path) {
@@ -211,17 +226,28 @@ pub(crate) fn has_extension(dir: &Path, ext: &str) -> bool {
     files_with_extension(dir, ext).next().is_some()
 }
 
+/// Files with extension `ext` in `dir`, then those in the folders in it.
+fn files_one_down<'a>(dir: &Path, ext: &'a str) -> impl Iterator<Item = PathBuf> + use<'a> {
+    let folders = fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_dir());
+    files_with_extension(dir, ext).chain(folders.flat_map(move |d| files_with_extension(&d, ext)))
+}
+
 /// Files directly inside `dir` with extension `ext`, in no particular order.
 pub(crate) fn files_with_extension<'a>(
     dir: &Path,
     ext: &'a str,
-) -> impl Iterator<Item = PathBuf> + 'a {
+) -> impl Iterator<Item = PathBuf> + use<'a> {
     fs::read_dir(dir)
         .into_iter()
         .flatten()
         .flatten()
         .map(|e| e.path())
-        .filter(move |p| p.is_file() && extension(p).as_deref() == Some(ext))
+        .filter(move |p| extension(p).as_deref() == Some(ext) && p.is_file())
 }
 
 /// The directory containing `path`, or `.` when it has none.
