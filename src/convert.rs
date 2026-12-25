@@ -33,6 +33,8 @@ pub enum Target {
     Coco,
     /// Pascal VOC: `Annotations/<name>.xml` and `ImageSets/Main/<split>.txt`.
     Voc,
+    /// MOT Challenge: `<sequence>/gt/gt.txt`, `seqinfo.ini` and `gt/labels.txt`.
+    Mot,
 }
 
 /// Conversion settings.
@@ -112,6 +114,7 @@ pub fn convert(ds: &Dataset, opts: &ConvertOptions) -> Result<ConvertReport> {
         Target::Yolo => to_yolo(ds, opts),
         Target::Coco => to_coco(ds, opts),
         Target::Voc => to_voc(ds, opts),
+        Target::Mot => to_mot(ds, opts),
     }
 }
 
@@ -1096,6 +1099,176 @@ fn to_voc(ds: &Dataset, opts: &ConvertOptions) -> Result<ConvertReport> {
     Ok(report)
 }
 
+/// Relative output directory for the sequence of `item`: `<split>/<seq>`
+/// when `item.split` is non-empty, else `<seq>`.
+fn mot_sequence_dir(item: &Item) -> PathBuf {
+    let raw_seq = video_of(item);
+    let seq_rel = if item.split.is_empty() {
+        safe_relative(raw_seq)
+    } else {
+        let trimmed = raw_seq
+            .strip_prefix(&item.split)
+            .and_then(|s| s.strip_prefix('/'))
+            .unwrap_or(raw_seq);
+        safe_relative(trimmed)
+    };
+    let seq_part = if seq_rel.as_os_str().is_empty() {
+        PathBuf::from("seq")
+    } else {
+        seq_rel
+    };
+    if item.split.is_empty() {
+        seq_part
+    } else {
+        let split_part = safe_relative(split_dir(&item.split));
+        if split_part.as_os_str().is_empty() {
+            seq_part
+        } else {
+            split_part.join(seq_part)
+        }
+    }
+}
+
+/// Writes one folder per video sequence with `gt/gt.txt`, `seqinfo.ini` and
+/// `gt/labels.txt`, keeping each object's track id.
+fn to_mot(ds: &Dataset, opts: &ConvertOptions) -> Result<ConvertReport> {
+    let out = &opts.out_dir;
+    let mut report = ConvertReport::default();
+
+    let mut classes: Vec<_> = ds.classes.iter().collect();
+    classes.sort_by_key(|c| c.id);
+    // MOT `gt/labels.txt` numbers classes from 1 in line order.
+    let class_to_mot: HashMap<i64, i64> = classes
+        .iter()
+        .enumerate()
+        .map(|(i, c)| (c.id, i as i64 + 1))
+        .collect();
+    let labels_txt: String = classes.iter().map(|c| format!("{}\n", c.name)).collect();
+
+    let mut sequences: BTreeMap<PathBuf, Vec<&Item>> = BTreeMap::new();
+    for item in &ds.items {
+        sequences
+            .entry(mot_sequence_dir(item))
+            .or_default()
+            .push(item);
+    }
+
+    for (seq_rel, items) in sequences {
+        let seq_dir = out.join(&seq_rel);
+        let seq_name = seq_rel
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| String::from("seq"));
+        let ext = items
+            .iter()
+            .find_map(|item| {
+                Path::new(&item.rel_name)
+                    .extension()
+                    .or_else(|| item.image_path.extension())
+                    .map(|e| format!(".{}", e.to_string_lossy()))
+            })
+            .unwrap_or_else(|| String::from(".jpg"));
+        let seq_size = items.iter().find_map(|item| item.size());
+
+        let mut rows: Vec<(u64, i64, String)> = Vec::new();
+        let mut max_frame: u64 = 0;
+
+        for (idx, item) in items.iter().enumerate() {
+            let size = item.size();
+            if size.is_none()
+                && item
+                    .annotations
+                    .iter()
+                    .any(|a| a.space == Space::Normalized)
+            {
+                report.skipped_images += 1;
+                continue;
+            }
+            let frame_num = item.frame.as_ref().map_or(idx as u64 + 1, |f| f.number);
+            max_frame = max_frame.max(frame_num);
+
+            for ann in &item.annotations {
+                let (Some(&mot_class), Some(pb)) =
+                    (class_to_mot.get(&ann.class_id), ann.pixel_bbox(size))
+                else {
+                    report.skipped_annotations += 1;
+                    continue;
+                };
+                let clipped = match size {
+                    Some((w, h)) => {
+                        let c = pb.clip(f64::from(w), f64::from(h));
+                        if round2_box(&c) != round2_box(&pb) {
+                            report.clipped += 1;
+                        }
+                        c
+                    }
+                    None => pb,
+                };
+                if clipped.width() <= 0.0 || clipped.height() <= 0.0 {
+                    report.skipped_annotations += 1;
+                    continue;
+                }
+                let geometry = ann.geometry.as_deref();
+                if geometry.is_some_and(|g| !g.polygons.is_empty())
+                    || matches!(ann.shape, Shape::Polygon | Shape::OrientedBox)
+                {
+                    report.polygons_reduced += 1;
+                }
+                if geometry.is_some_and(|g| !g.keypoints.is_empty()) {
+                    report.keypoints_dropped += 1;
+                }
+                let (x0, y0, x1, y1) = round2_box(&clipped);
+                let w = round2(x1 - x0);
+                let h = round2(y1 - y0);
+                if w <= 0.0 || h <= 0.0 {
+                    report.skipped_annotations += 1;
+                    continue;
+                }
+                let track_id = ann.track.unwrap_or(-1);
+                let consider = u8::from(!ann.crowd);
+                let line =
+                    format!("{frame_num},{track_id},{x0},{y0},{w},{h},{consider},{mot_class},1\n");
+                rows.push((frame_num, track_id, line));
+                report.annotations += 1;
+            }
+
+            if opts.copy_images && item.image_exists {
+                let dest = seq_dir.join("img1").join(format!("{frame_num:06}{ext}"));
+                create_parent(&dest)?;
+                fs::copy(&item.image_path, &dest).map_err(|e| Error::io(&item.image_path, e))?;
+                report.files_written += 1;
+            }
+            report.images += 1;
+        }
+
+        rows.sort_by_key(|&(frame, track, _)| (frame, track));
+        let gt_txt: String = rows.into_iter().map(|(_, _, line)| line).collect();
+        let gt_path = seq_dir.join("gt").join("gt.txt");
+        create_parent(&gt_path)?;
+        fs::write(&gt_path, gt_txt).map_err(|e| Error::io(&gt_path, e))?;
+        report.files_written += 1;
+
+        if !classes.is_empty() {
+            let labels_path = seq_dir.join("gt").join("labels.txt");
+            fs::write(&labels_path, &labels_txt).map_err(|e| Error::io(&labels_path, e))?;
+            report.files_written += 1;
+        }
+
+        let mut ini = format!(
+            "[Sequence]\nname={seq_name}\nimDir=img1\nframeRate=30\nseqLength={max_frame}\n"
+        );
+        if let Some((w, h)) = seq_size {
+            ini.push_str(&format!("imWidth={w}\nimHeight={h}\n"));
+        }
+        ini.push_str(&format!("imExt={ext}\n"));
+        let ini_path = seq_dir.join("seqinfo.ini");
+        fs::write(&ini_path, ini).map_err(|e| Error::io(&ini_path, e))?;
+        report.files_written += 1;
+    }
+
+    Ok(report)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1250,5 +1423,30 @@ mod tests {
             "a&amp;b &lt;c&gt; &quot;d&quot; &apos;e&apos;"
         );
         assert_eq!(xml_escape("traffic light"), "traffic light");
+    }
+
+    #[test]
+    fn mot_sequence_dir_avoids_duplicate_split() {
+        let with_frame = |split: &str, seq: &str| Item {
+            split: split.into(),
+            frame: Some(crate::model::Frame {
+                sequence: seq.into(),
+                number: 1,
+            }),
+            ..Item::default()
+        };
+        assert_eq!(
+            mot_sequence_dir(&with_frame("", "MOT17-02")),
+            PathBuf::from("MOT17-02")
+        );
+        assert_eq!(
+            mot_sequence_dir(&with_frame("train", "train/MOT17-02")),
+            PathBuf::from("train/MOT17-02")
+        );
+        assert_eq!(mot_sequence_dir(&with_frame("", "")), PathBuf::from("seq"));
+        assert_eq!(
+            mot_sequence_dir(&with_frame("val", "../../etc")),
+            PathBuf::from("val/etc")
+        );
     }
 }
