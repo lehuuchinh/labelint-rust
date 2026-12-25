@@ -5101,6 +5101,83 @@ fn convert_to_coco_numbers_the_tracks_of_several_videos() {
     assert!(summary.contains("3 tracks got a new id"), "{summary}");
 }
 
+#[test]
+fn convert_to_mot_keeps_tracks_and_round_trips() {
+    let dir = TempDir::new("mot-to-mot");
+    mot_video(
+        &dir,
+        "v1",
+        "1,42,10,10,20,40,1,1,1\n2,42,12,10,20,40,0,1,1\n",
+    );
+    mot_video(&dir, "v2", "1,7,50,50,20,40,1,1,1\n2,7,52,50,20,40,1,1,1\n");
+    let out = TempDir::new("mot-to-mot-out");
+    let (code, _, stderr) = labelint(&[
+        "convert",
+        s(&dir.path().join("mot")),
+        "--to",
+        "mot",
+        "--copy-images",
+        "--out",
+        s(out.path()),
+    ]);
+    assert_eq!(code, 0, "{stderr}");
+
+    let v1_gt = fs::read_to_string(out.path().join("v1/gt/gt.txt")).unwrap();
+    assert_eq!(v1_gt, "1,42,10,10,20,40,1,1,1\n2,42,12,10,20,40,0,1,1\n");
+    let v1_labels = fs::read_to_string(out.path().join("v1/gt/labels.txt")).unwrap();
+    assert_eq!(v1_labels, "pedestrian\n");
+    let v1_ini = fs::read_to_string(out.path().join("v1/seqinfo.ini")).unwrap();
+    assert!(v1_ini.contains("name=v1\n"), "{v1_ini}");
+    assert!(v1_ini.contains("seqLength=2\n"), "{v1_ini}");
+    assert!(v1_ini.contains("imWidth=100\n"), "{v1_ini}");
+    assert!(out.path().join("v1/img1/000001.jpg").is_file());
+
+    let (code, stdout, stderr) = labelint(&["stats", s(out.path())]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(stdout.contains("4 images"), "{stdout}");
+    assert!(stdout.contains("2 tracks"), "{stdout}");
+}
+
+#[test]
+fn convert_cvat_video_to_mot_keeps_tracks() {
+    let dir = TempDir::new("cvat-to-mot");
+    dir.write(
+        "annotations.xml",
+        r#"<?xml version="1.0" encoding="utf-8"?>
+<annotations>
+  <meta>
+    <task>
+      <size>2</size>
+      <original_size><width>100</width><height>80</height></original_size>
+      <labels><label><name>car</name></label></labels>
+    </task>
+  </meta>
+  <track id="7" label="car">
+    <box frame="1" xtl="10" ytl="20" xbr="30" ybr="40" outside="0" occluded="0"/>
+    <box frame="2" xtl="12" ytl="20" xbr="32" ybr="40" outside="0" occluded="0"/>
+  </track>
+</annotations>"#,
+    );
+    let out = TempDir::new("cvat-to-mot-out");
+    let (code, _, stderr) = labelint(&[
+        "convert",
+        s(&dir.path().join("annotations.xml")),
+        "--to",
+        "mot",
+        "--out",
+        s(out.path()),
+    ]);
+    assert_eq!(code, 0, "{stderr}");
+
+    let gt = fs::read_to_string(out.path().join("seq/gt/gt.txt")).unwrap();
+    assert_eq!(gt, "1,7,10,20,20,20,1,1,1\n2,7,12,20,20,20,1,1,1\n");
+    let labels = fs::read_to_string(out.path().join("seq/gt/labels.txt")).unwrap();
+    assert_eq!(labels, "car\n");
+    let (code, stdout, stderr) = labelint(&["stats", s(out.path())]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(stdout.contains("1 track"), "{stdout}");
+}
+
 /// Writes a 12 x 12 mask: rows of 6 pixels with the first id, then the second.
 fn mask(dir: &TempDir, name: &str, left: u8, right: u8) {
     let path = dir.path().join(name);
