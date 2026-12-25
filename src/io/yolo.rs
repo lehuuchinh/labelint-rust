@@ -44,6 +44,9 @@ const MASK_FOLDERS: [(&str, &str); 4] = [
 /// Names of class lists next to masks, besides [`CLASS_FILES`].
 const MASK_CLASS_FILES: [&str; 2] = ["labels.txt", "codes.txt"];
 
+/// Common endings added to mask stems in datasets without a `data.yaml`.
+const MASK_ENDINGS: [&str; 7] = ["_mask", "_L", "_label", "_labels", "_gt", "_seg", "-mask"];
+
 pub(crate) fn load(path: &Path, opts: &LoadOptions) -> Result<Dataset> {
     let mut ds = if path.is_file() {
         load_yaml(path, opts, false)?
@@ -101,10 +104,6 @@ struct MaskFolders {
 /// and `masks/train` or as `train/images` and `train/masks`.
 fn mask_folders(dir: &Path) -> Option<MaskFolders> {
     for (images, masks) in MASK_FOLDERS {
-        let labels = Labels::Masks {
-            images: images.to_string(),
-            masks: masks.to_string(),
-        };
         let mut splits = split_folders(&dir.join(images)).unwrap_or_default();
         if splits.is_empty() {
             let names = SPLIT_NAMES
@@ -112,15 +111,55 @@ fn mask_folders(dir: &Path) -> Option<MaskFolders> {
                 .map(|s| (s.to_string(), dir.join(s).join(images)));
             splits = names.filter(|(_, d)| d.is_dir()).collect();
         }
+        if splits.is_empty() {
+            continue;
+        }
         // Looking at some images is enough: other folders have no such file.
-        let some = |d: &PathBuf| {
-            let files = fs::read_dir(d).into_iter().flatten().flatten();
-            let images = files.map(|e| e.path()).filter(|p| is_image(p));
-            images
-                .take(20)
-                .any(|image| labels.find_mask(&image).is_some())
+        let sample: Vec<PathBuf> = splits
+            .iter()
+            .flat_map(|(_, d)| {
+                fs::read_dir(d)
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .map(|e| e.path())
+                    .filter(|p| is_image(p))
+                    .take(20)
+            })
+            .collect();
+        if sample.is_empty() {
+            continue;
+        }
+        let exact = Labels::Masks {
+            images: images.to_string(),
+            masks: masks.to_string(),
+            ending: "",
         };
-        if splits.iter().any(|(_, d)| some(d)) {
+        if sample.iter().any(|image| exact.find_mask(image).is_some()) {
+            return Some(MaskFolders {
+                splits,
+                labels: exact,
+            });
+        }
+        let best = MASK_ENDINGS
+            .iter()
+            .map(|&ending| {
+                let candidate = Labels::Masks {
+                    images: images.to_string(),
+                    masks: masks.to_string(),
+                    ending,
+                };
+                let hits = sample
+                    .iter()
+                    .filter(|image| candidate.find_mask(image).is_some())
+                    .count();
+                (hits, candidate)
+            })
+            .max_by_key(|(hits, _)| *hits);
+        if let Some((hits, labels)) = best
+            && hits > 0
+            && hits * 2 >= sample.len()
+        {
             return Some(MaskFolders { splits, labels });
         }
     }
@@ -294,6 +333,7 @@ fn load_yaml(yaml_path: &Path, opts: &LoadOptions, masks: bool) -> Result<Datase
         Labels::Masks {
             images: String::from("images"),
             masks: doc["masks_dir"].as_str().unwrap_or("masks").to_string(),
+            ending: "",
         }
     } else {
         Labels::Rows(LineFormat {
@@ -741,7 +781,7 @@ fn add_source(
         }
         match how {
             Labels::Rows(_) => report_orphan_labels(ds, source, &labels),
-            Labels::Masks { images, masks } => {
+            Labels::Masks { images, masks, .. } => {
                 report_orphan_masks(ds, source, (images, masks), &labels);
             }
         }
@@ -816,22 +856,38 @@ enum Labels {
     /// Text files in the folder `labels`.
     Rows(LineFormat),
     /// Masks, in the folder `masks` that stands for the folder `images`.
-    Masks { images: String, masks: String },
+    Masks {
+        images: String,
+        masks: String,
+        ending: &'static str,
+    },
 }
 
 impl Labels {
     /// The mask of an image, for a dataset of masks: a PNG, or else another
-    /// image, with the name of the image. `None` when there is none, or the
-    /// image is in no folder that has one of masks.
+    /// image, with the name of the image (plus an optional ending). `None` when
+    /// there is none, or the image is in no folder that has one of masks.
     fn find_mask(&self, image: &Path) -> Option<PathBuf> {
-        let Labels::Masks { images, masks } = self else {
+        let Labels::Masks {
+            images,
+            masks,
+            ending,
+        } = self
+        else {
             return None;
         };
         let mask = swap_dir(image, images, masks, false)?;
         let others = IMAGE_EXTENSIONS.iter().filter(|ext| **ext != "png");
+        if ending.is_empty() {
+            return std::iter::once(&"png")
+                .chain(others)
+                .map(|ext| mask.with_extension(ext))
+                .find(|p| p.is_file());
+        }
+        let stem = mask.file_stem()?.to_str()?;
         std::iter::once(&"png")
             .chain(others)
-            .map(|ext| mask.with_extension(ext))
+            .map(|ext| mask.with_file_name(format!("{stem}{ending}.{ext}")))
             .find(|p| p.is_file())
     }
 }
