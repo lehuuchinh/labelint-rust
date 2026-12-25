@@ -5292,6 +5292,38 @@ fn folders_of_images_and_masks_need_no_data_yaml() {
 }
 
 #[test]
+fn masks_with_name_endings_work_without_data_yaml() {
+    for ending in ["_mask", "_L"] {
+        let dir = TempDir::new("masks-ending");
+        for (i, split) in ["train", "val"].into_iter().enumerate() {
+            dir.png(&format!("images/{split}/000{i}.png"), 12, 12, i as u32);
+            mask(&dir, &format!("masks/{split}/000{i}{ending}.png"), 0, 1);
+        }
+        let (code, report) = json_lint(&[s(dir.path())]);
+        assert_eq!(code, 0, "{report:#}");
+        assert_eq!(report["summary"]["format"], "masks", "{report:#}");
+        assert_eq!(rules_of(&report), ["no-class-names"], "{report:#}");
+    }
+
+    // With data.yaml, Ultralytics expects the exact image stem, not an ending.
+    let dir = TempDir::new("masks-ending-yaml");
+    dir.write(
+        "data.yaml",
+        "path: .\ntrain: images/train\nval: images/val\nmasks_dir: masks\nnames: [road]\n",
+    );
+    dir.png("images/train/0001.png", 12, 12, 1);
+    mask(&dir, "masks/train/0001_mask.png", 0, 1);
+    dir.png("images/val/0002.png", 12, 12, 2);
+    mask(&dir, "masks/val/0002.png", 0, 1);
+    let (_, report) = json_lint(&[s(dir.path())]);
+    assert_eq!(
+        rules_of(&report),
+        ["missing-image", "missing-label"],
+        "{report:#}"
+    );
+}
+
+#[test]
 fn stats_split_and_show_work_on_masks() {
     let dir = TempDir::new("masks-commands");
     dir.write(
