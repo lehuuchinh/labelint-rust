@@ -218,17 +218,52 @@ fn columns_of(path: &Path, strict: bool) -> std::result::Result<Columns, String>
 }
 
 /// Whether `dir` directly contains a CSV file with a column of images and one
-/// of classes.
+/// of classes, or else has one in its split folders.
 pub(crate) fn looks_like(dir: &Path) -> bool {
     files_with_extension(dir, "csv")
         .take(10)
         .any(|p| columns_of(&p, true).is_ok())
+        || split_folder_tables(dir).map_or(true, |t| !t.is_empty())
 }
 
 /// The name of a file or folder as one of the splits, or an empty one.
 fn split_name(name: &str) -> &'static str {
     let known = SPLIT_NAMES.iter().find(|s| name.eq_ignore_ascii_case(s));
     known.copied().unwrap_or_default()
+}
+
+/// The CSV file with classes in each split folder of `dir` (`train/`,
+/// `valid/`, ...), in the order of the splits. Roboflow exports a
+/// `_classes.csv` in the folder of every split. A folder with more than one
+/// such file is an error that names them, as in a single folder.
+fn split_folder_tables(dir: &Path) -> Result<Vec<PathBuf>> {
+    let mut folders: Vec<(usize, PathBuf)> = fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .filter_map(|p| {
+            let name = p.file_name()?.to_string_lossy().into_owned();
+            let rank = SPLIT_NAMES
+                .iter()
+                .position(|s| name.eq_ignore_ascii_case(s))?;
+            Some((rank, p))
+        })
+        .collect();
+    folders.sort();
+    let mut tables = Vec::new();
+    for (_, folder) in folders {
+        let mut files: Vec<PathBuf> = files_with_extension(&folder, "csv")
+            .take(10)
+            .filter(|f| columns_of(f, true).is_ok())
+            .collect();
+        files.sort();
+        if !files.is_empty() {
+            tables.push(super::only_file(&folder, files, "CSV")?);
+        }
+    }
+    Ok(tables)
 }
 
 fn stem(path: &Path) -> String {
@@ -259,6 +294,13 @@ fn tables_in(dir: &Path) -> Result<Vec<PathBuf>> {
         .filter(|f| columns_of(f, true).is_ok())
         .cloned()
         .collect();
+    if labelled.is_empty() {
+        // No file with classes here: one in each split folder, then.
+        let in_splits = split_folder_tables(dir)?;
+        if !in_splits.is_empty() {
+            return Ok(in_splits);
+        }
+    }
     let files = if labelled.is_empty() { files } else { labelled };
     super::only_file(dir, files, "CSV").map(|f| vec![f])
 }
@@ -497,10 +539,27 @@ pub(crate) fn load(path: &Path, opts: &LoadOptions) -> Result<Dataset> {
     } else {
         tables_in(path)?
     };
-    let mut ds = Dataset::new(Format::Csv, parent_dir(&files[0]));
+    // Files in split folders (`train/_classes.csv`) belong to the folder that
+    // holds the splits, and a row without a split gets the name of its folder.
+    let in_splits = path.is_dir() && files.iter().any(|f| parent_dir(f) != path);
+    let root = if in_splits {
+        path.to_path_buf()
+    } else {
+        parent_dir(&files[0])
+    };
+    let mut ds = Dataset::new(Format::Csv, root);
     let mut tables = Vec::new();
     for file in &files {
-        tables.push(read_table(file, &mut ds.issues)?);
+        let mut table = read_table(file, &mut ds.issues)?;
+        if in_splits {
+            let folder = parent_dir(file);
+            let name = folder.file_name().unwrap_or_default().to_string_lossy();
+            let split = split_name(&name);
+            for row in table.rows.iter_mut().filter(|r| r.split.is_empty()) {
+                row.split = split.to_string();
+            }
+        }
+        tables.push(table);
     }
 
     let names = match &opts.classes_file {

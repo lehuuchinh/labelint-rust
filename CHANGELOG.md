@@ -6,6 +6,15 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Roboflow's `_classes.csv` in the folder of every split (`train/`, `valid/`,
+  `test/`): given the folder that holds them, labelint reads one from each and
+  takes the name of the folder as the split. Before, it could not tell the
+  format and named `train` and `valid`, and a copy of a training image in
+  `valid` was not found. The class ids follow the columns of the first file.
+  By @MeHalogen (#260).
+
 ## [0.19.0] - 2026-12-27
 
 ### Added
