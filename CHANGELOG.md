@@ -15,6 +15,13 @@ All notable changes to this project are documented here. The format follows
   `valid` was not found. The class ids follow the columns of the first file.
   By @MeHalogen (#260).
 
+### Fixed
+
+- `convert --to mot` takes the length of a CVAT video from its file. Before, it
+  was the last frame with an object, and when the video goes on after that,
+  TrackEval stopped at the first box a tracker draws there. By
+  @sumitkhond111-del (#264).
+
 ## [0.19.0] - 2026-12-27
 
 ### Added
