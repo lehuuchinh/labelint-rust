@@ -5587,3 +5587,32 @@ fn split_puts_tiny_imagenet_val_images_in_their_class_folders() {
     );
     assert_eq!(files.len(), 14, "{files:?}");
 }
+
+#[test]
+fn lint_reports_each_tiny_imagenet_mistake_once() {
+    let dir = TempDir::new("lint-tiny-imagenet");
+    dir.png("train/n01/images/n01_0.JPEG", 64, 64, 1);
+    dir.png("train/n02/images/n02_0.JPEG", 64, 64, 2);
+    for i in 0..3 {
+        dir.png(&format!("val/images/val_{i}.JPEG"), 64, 64, 10 + i);
+    }
+    dir.write(
+        "val/val_annotations.txt",
+        "val_0.JPEG\tn02\t0\t1\t2\t3\nval_1.JPEG\t\t4\t5\t6\t7\n",
+    );
+    let (_, report) = json_lint(&[s(dir.path())]);
+    let found: Vec<(&str, &str)> = report["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| (i["rule"].as_str().unwrap(), i["message"].as_str().unwrap()))
+        .collect();
+    let unlisted = "image is not listed in val_annotations.txt, so it has no class";
+    assert_eq!(
+        found,
+        [
+            ("missing-label", unlisted),
+            ("missing-label", "image `val_1.JPEG` has no class"),
+        ]
+    );
+}

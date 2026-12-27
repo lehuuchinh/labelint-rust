@@ -148,7 +148,6 @@ fn add_tiny_imagenet_val(root: &Path, ds: &mut Dataset, names: &BTreeSet<String>
             // Reported above, with the line.
             image_unresolved: !exists,
             label_path: Some(annotations.clone()),
-            label_missing: class.is_empty(),
             labels: id.into_iter().collect(),
             ..Item::default()
         });
@@ -745,6 +744,7 @@ mod tests {
             .unwrap();
         assert!(unknown.labels.is_empty());
     }
+
     #[test]
     fn no_images_in_class_folders_is_an_error() {
         let t = Tmp::new("empty");

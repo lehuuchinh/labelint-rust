@@ -557,6 +557,10 @@ fn check_item(ctx: &Ctx<'_>, item: &Item) -> Vec<Issue> {
     }
     if item.label_missing {
         let msg = match ctx.ds.format {
+            // Tiny ImageNet has the classes of `val/` in a file.
+            Format::ImageFolder if item.label_path.is_some() => {
+                "image is not listed in val_annotations.txt, so it has no class"
+            }
             Format::ImageFolder => "image is not in a class folder, so it has no class",
             Format::Csv => "image is not listed in the CSV file, so it has no class",
             Format::Masks if ctx.ds.mask_values.ultralytics => {
