@@ -4872,6 +4872,48 @@ fn csv_classes_in_the_folder_of_every_split() {
 }
 
 #[test]
+fn csv_split_folder_without_classes() {
+    // `valid/` has no `_classes.csv`, and `test/` none either.
+    let dir = TempDir::new("csv-splits-unlabelled");
+    dir.png("train/a.png", 32, 32, 1);
+    dir.png("train/b.png", 32, 32, 2);
+    // The same picture as `train/a.png`.
+    dir.png("valid/c.png", 32, 32, 1);
+    // A CSV file without classes names this one.
+    dir.png("valid/e.png", 32, 32, 4);
+    dir.write("valid/listed.csv", "filename\ne.png\n");
+    dir.png("test/d.png", 32, 32, 3);
+    dir.write(
+        "train/_classes.csv",
+        "filename, cat, dog\na.png, 1, 0\nb.png, 0, 1\n",
+    );
+
+    let (code, report) = json_lint(&[s(dir.path()), "--deep"]);
+    assert_eq!(code, 1, "{report:#}");
+    assert_eq!(report["summary"]["format"], "csv");
+    assert_eq!(report["summary"]["images"], 3, "{report:#}");
+    let unlabelled: Vec<&str> = report["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|i| i["rule"] == "missing-label")
+        .map(|i| i["file"].as_str().unwrap())
+        .collect();
+    assert_eq!(unlabelled.len(), 1, "{report:#}");
+    assert!(unlabelled[0].ends_with("valid/c.png"), "{unlabelled:?}");
+    assert_eq!(
+        find(&report, "missing-label")["message"],
+        "the folder of the image has no CSV file with classes, so it has no class"
+    );
+    let message = find(&report, "split-leakage")["message"].as_str().unwrap();
+    assert!(
+        message.starts_with("image in split `valid` is a copy of `")
+            && message.contains("a.png` in split `train`"),
+        "{message}"
+    );
+}
+
+#[test]
 fn csv_two_class_files_in_a_split_folder_are_an_error() {
     let dir = TempDir::new("csv-splits-two");
     dir.png("train/a.png", 32, 32, 1);

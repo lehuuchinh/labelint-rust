@@ -232,11 +232,9 @@ fn split_name(name: &str) -> &'static str {
     known.copied().unwrap_or_default()
 }
 
-/// The CSV file with classes in each split folder of `dir` (`train/`,
-/// `valid/`, ...), in the order of the splits. Roboflow exports a
-/// `_classes.csv` in the folder of every split. A folder with more than one
-/// such file is an error that names them, as in a single folder.
-fn split_folder_tables(dir: &Path) -> Result<Vec<PathBuf>> {
+/// The split folders of `dir` (`train/`, `valid/`, ...), in the order of the
+/// splits.
+fn split_folders(dir: &Path) -> Vec<PathBuf> {
     let mut folders: Vec<(usize, PathBuf)> = fs::read_dir(dir)
         .into_iter()
         .flatten()
@@ -252,8 +250,16 @@ fn split_folder_tables(dir: &Path) -> Result<Vec<PathBuf>> {
         })
         .collect();
     folders.sort();
+    folders.into_iter().map(|(_, folder)| folder).collect()
+}
+
+/// The CSV file with classes in each split folder of `dir`, in the order of
+/// the splits. Roboflow exports a `_classes.csv` in the folder of every split.
+/// A folder with more than one such file is an error that names them, as in a
+/// single folder.
+fn split_folder_tables(dir: &Path) -> Result<Vec<PathBuf>> {
     let mut tables = Vec::new();
-    for (_, folder) in folders {
+    for folder in split_folders(dir) {
         let mut files: Vec<PathBuf> = files_with_extension(&folder, "csv")
             .take(10)
             .filter(|f| columns_of(f, true).is_ok())
@@ -476,11 +482,12 @@ fn find_images(table: &Table, opts: &LoadOptions) -> Images {
     })
 }
 
-/// The images that the other CSV files next to `tables` name, such as those
-/// of `test.csv`, which has no classes.
-fn named_elsewhere(tables: &[Table]) -> HashSet<String> {
+/// The images that the other CSV files next to `tables`, or in the folders
+/// `more`, name, such as those of `test.csv`, which has no classes.
+fn named_elsewhere(tables: &[Table], more: &[PathBuf]) -> HashSet<String> {
     let mut out = HashSet::new();
-    let dirs: BTreeSet<PathBuf> = tables.iter().map(|t| parent_dir(&t.path)).collect();
+    let mut dirs: BTreeSet<PathBuf> = tables.iter().map(|t| parent_dir(&t.path)).collect();
+    dirs.extend(more.iter().cloned());
     for file in dirs.iter().flat_map(|d| files_with_extension(d, "csv")) {
         if tables.iter().any(|t| t.path == file) {
             continue;
@@ -579,6 +586,9 @@ pub(crate) fn load(path: &Path, opts: &LoadOptions) -> Result<Dataset> {
         }
     }
     add_unlisted(&mut ds, &tables, &folders, &listed);
+    if in_splits {
+        add_unlabelled_splits(&mut ds, path, &tables, &listed);
+    }
 
     ds.classes = names
         .iter()
@@ -713,7 +723,7 @@ fn add_unlisted(ds: &mut Dataset, tables: &[Table], folders: &[Images], listed: 
     if free.is_empty() {
         return;
     }
-    let elsewhere = named_elsewhere(tables);
+    let elsewhere = named_elsewhere(tables, &[]);
     // The split of the images around it.
     let mut splits: HashMap<PathBuf, String> = HashMap::new();
     for item in ds.items.iter().filter(|i| i.image_exists) {
@@ -736,6 +746,46 @@ fn add_unlisted(ds: &mut Dataset, tables: &[Table], folders: &[Images], listed: 
             label_missing: true,
             ..Item::default()
         });
+    }
+}
+
+/// Adds the images of the split folders of `dir` that have no CSV file with
+/// classes, as images without a class. Not those of `test/`, which often has
+/// no labels, as `test.csv` often has no classes, and not the images that
+/// another CSV file names.
+fn add_unlabelled_splits(
+    ds: &mut Dataset,
+    dir: &Path,
+    tables: &[Table],
+    listed: &HashSet<PathBuf>,
+) {
+    let labelled: HashSet<PathBuf> = tables.iter().map(|t| parent_dir(&t.path)).collect();
+    let folders: Vec<PathBuf> = split_folders(dir)
+        .into_iter()
+        .filter(|f| !labelled.contains(f))
+        .filter(|f| split_name(&f.file_name().unwrap_or_default().to_string_lossy()) != "test")
+        .collect();
+    if folders.is_empty() {
+        return;
+    }
+    let elsewhere = named_elsewhere(tables, &folders);
+    for folder in folders {
+        let split = split_name(&folder.file_name().unwrap_or_default().to_string_lossy());
+        for file in walk_files(&folder).iter().filter(|f| is_image(f)) {
+            let name = display_path(Path::new(file.file_name().unwrap_or_default()));
+            let known = elsewhere.contains(&name) || elsewhere.contains(&stem(file));
+            if known || listed.contains(file) {
+                continue;
+            }
+            ds.items.push(Item {
+                split: split.to_string(),
+                rel_name: display_path(file.strip_prefix(&folder).unwrap_or(file)),
+                image_path: file.clone(),
+                image_exists: true,
+                label_missing: true,
+                ..Item::default()
+            });
+        }
     }
 }
 
