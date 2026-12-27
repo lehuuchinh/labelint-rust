@@ -2,6 +2,7 @@
 
 mod coco;
 mod csv;
+mod csv_boxes;
 mod cvat;
 mod folder;
 mod labelme;
@@ -60,7 +61,7 @@ pub fn load(path: &Path, opts: &LoadOptions) -> Result<Dataset> {
         Format::Voc => voc::load(path, opts),
         Format::ImageFolder => folder::load(path, opts),
         Format::Csv => csv::load(path, opts),
-        Format::CsvBoxes => csv::load_boxes(path, opts),
+        Format::CsvBoxes => csv_boxes::load(path, opts),
         Format::Cvat => cvat::load(path, opts),
         Format::LabelStudio => labelstudio::load(path, opts),
         Format::LabelMe => labelme::load(path, opts),
@@ -86,7 +87,7 @@ fn detect_format_inner(path: &Path, probe_subfolders: bool) -> Result<Format> {
             Some("json") => Ok(Format::Coco),
             Some("xml") if cvat::is_cvat(path) => Ok(Format::Cvat),
             Some("txt") if mot::is_gt_file(path) => Ok(Format::Mot),
-            Some("csv") if csv::is_boxes_file(path) => Ok(Format::CsvBoxes),
+            Some("csv") if csv_boxes::is_table(path) => Ok(Format::CsvBoxes),
             Some("csv") => Ok(Format::Csv),
             _ => Err(Error::Invalid(format!(
                 "cannot tell the format of `{}`; pass a dataset directory, a data.yaml, a COCO, Label Studio or LabelMe .json, a CVAT .xml, a .csv with the class of each image or a MOT gt/gt.txt",
@@ -174,7 +175,7 @@ fn detect_format_inner(path: &Path, probe_subfolders: bool) -> Result<Format> {
     if folder::looks_like(path) {
         return Ok(Format::ImageFolder);
     }
-    if csv::looks_like_boxes(path) {
+    if csv_boxes::looks_like(path) {
         return Ok(Format::CsvBoxes);
     }
     if csv::looks_like(path) {

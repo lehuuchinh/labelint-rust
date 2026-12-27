@@ -246,11 +246,12 @@ pub fn plan(ds: &Dataset, issues: &[Issue], rules: &[Rule]) -> Plan {
             Format::Voc => voc_change(item, ann, issue),
             // Classification and mask datasets have no boxes.
             Format::ImageFolder | Format::Csv | Format::Masks => Ok(None),
-            Format::Cvat | Format::LabelStudio | Format::LabelMe | Format::CsvBoxes => {
-                Err(String::from(
-                    "labelint does not change the files of annotation tools; correct it there and export again",
-                ))
-            }
+            Format::Cvat | Format::LabelStudio | Format::LabelMe => Err(String::from(
+                "labelint does not change the files of annotation tools; correct it there and export again",
+            )),
+            Format::CsvBoxes => Err(String::from(
+                "labelint does not change CSV files; correct the line",
+            )),
             Format::Mot => Err(String::from(
                 "labelint does not change MOT files; correct the line of gt.txt",
             )),
