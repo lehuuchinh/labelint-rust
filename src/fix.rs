@@ -246,9 +246,11 @@ pub fn plan(ds: &Dataset, issues: &[Issue], rules: &[Rule]) -> Plan {
             Format::Voc => voc_change(item, ann, issue),
             // Classification and mask datasets have no boxes.
             Format::ImageFolder | Format::Csv | Format::Masks => Ok(None),
-            Format::Cvat | Format::LabelStudio | Format::LabelMe => Err(String::from(
-                "labelint does not change the files of annotation tools; correct it there and export again",
-            )),
+            Format::Cvat | Format::LabelStudio | Format::LabelMe | Format::CsvBoxes => {
+                Err(String::from(
+                    "labelint does not change the files of annotation tools; correct it there and export again",
+                ))
+            }
             Format::Mot => Err(String::from(
                 "labelint does not change MOT files; correct the line of gt.txt",
             )),
@@ -655,6 +657,7 @@ fn rewrite_file(f: &FileFix) -> Result<(String, String, usize, Vec<Skipped>)> {
         | Format::Cvat
         | Format::LabelStudio
         | Format::LabelMe
+        | Format::CsvBoxes
         | Format::Mot => (text.clone(), 0),
     };
     Ok((text, new, changed, skipped))

@@ -13,7 +13,9 @@ use super::folder::SPLIT_NAMES;
 use super::{LoadOptions, files_with_extension, parent_dir, read_class_names};
 use crate::error::{Error, Result};
 use crate::fsutil::walk_files;
-use crate::model::{Class, Dataset, Format, Item, display_path, is_image};
+use crate::model::{
+    Annotation, BBox, Class, Dataset, Format, Item, Shape, Space, display_path, is_image,
+};
 use crate::rules::{Issue, Rule};
 
 // Column names in lower case without spaces, `_` and `-`, the best ones first.
@@ -451,11 +453,23 @@ impl Images {
 /// the usual layouts with one of its images: named like the CSV file, or
 /// `images`, or the one of the CSV file itself.
 fn find_images(table: &Table, opts: &LoadOptions) -> Images {
+    find_images_in(
+        &table.path,
+        table.rows.iter().map(|r| r.image.as_str()),
+        opts,
+    )
+}
+
+fn find_images_in<'a>(
+    csv_path: &Path,
+    mut names: impl Iterator<Item = &'a str>,
+    opts: &LoadOptions,
+) -> Images {
     if let Some(dir) = &opts.images_dir {
         return Images::new(dir.clone());
     }
-    let base = parent_dir(&table.path);
-    let stem = stem(&table.path);
+    let base = parent_dir(csv_path);
+    let stem = stem(csv_path);
     let dirs = [
         base.join(&stem),
         base.join(format!("{stem}_images")),
@@ -463,17 +477,15 @@ fn find_images(table: &Table, opts: &LoadOptions) -> Images {
         base.join("images"),
         base.clone(),
     ];
+    let sample: Vec<&str> = (&mut names).take(50).collect();
     let mut dirs = dirs.into_iter().filter(|d| d.is_dir()).map(Images::new);
-    dirs.find(|images| {
-        let mut rows = table.rows.iter().take(50);
-        rows.any(|row| images.find(&row.image).is_some())
-    })
-    .unwrap_or_else(|| Images {
-        dir: base.join(&stem),
-        files: Vec::new(),
-        names: HashMap::new(),
-        stems: HashMap::new(),
-    })
+    dirs.find(|images| sample.iter().any(|name| images.find(name).is_some()))
+        .unwrap_or_else(|| Images {
+            dir: base.join(&stem),
+            files: Vec::new(),
+            names: HashMap::new(),
+            stems: HashMap::new(),
+        })
 }
 
 /// The images that the other CSV files next to `tables` name, such as those
@@ -737,6 +749,396 @@ fn add_unlisted(ds: &mut Dataset, tables: &[Table], folders: &[Images], listed: 
             ..Item::default()
         });
     }
+}
+
+struct BoxColumns {
+    image: usize,
+    class: usize,
+    xmin: usize,
+    ymin: usize,
+    xmax: usize,
+    ymax: usize,
+    width: Option<usize>,
+    height: Option<usize>,
+    split: Option<usize>,
+}
+
+impl BoxColumns {
+    fn find(headers: &csv::StringRecord) -> std::result::Result<Self, String> {
+        let names = Columns::normalized_headers(headers);
+        let image = Columns::find_header(&names, &IMAGE_COLUMNS).ok_or(
+            "has no column of images; name it `image`, `filename`, `file`, `path` or `id`",
+        )?;
+        let class = Columns::find_header(&names, &CLASS_COLUMNS)
+            .ok_or("has no column of classes; name it `label`, `class`, `category` or `target`")?;
+        let col = |name: &str| {
+            Columns::find_header(&names, &[name]).ok_or_else(|| format!("has no `{name}` column"))
+        };
+        Ok(BoxColumns {
+            image,
+            class,
+            xmin: col("xmin")?,
+            ymin: col("ymin")?,
+            xmax: col("xmax")?,
+            ymax: col("ymax")?,
+            width: Columns::find_header(&names, &["width", "imagewidth", "imgwidth"]),
+            height: Columns::find_header(&names, &["height", "imageheight", "imgheight"]),
+            split: Columns::find_header(&names, &["split", "subset"]),
+        })
+    }
+}
+
+/// Whether `path` is a CSV file with image, class, `xmin`, `ymin`, `xmax` and
+/// `ymax` columns (TensorFlow / Roboflow `_annotations.csv`).
+pub(crate) fn is_boxes_file(path: &Path) -> bool {
+    let Ok(text) = text_of(path) else {
+        return false;
+    };
+    let mut r = reader(&text);
+    r.headers().is_ok_and(|h| BoxColumns::find(h).is_ok())
+}
+
+fn split_folder_box_tables(dir: &Path) -> Result<Vec<PathBuf>> {
+    let mut folders: Vec<(usize, PathBuf)> = fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .filter_map(|p| {
+            let name = p.file_name()?.to_string_lossy().into_owned();
+            let rank = SPLIT_NAMES
+                .iter()
+                .position(|s| name.eq_ignore_ascii_case(s))?;
+            Some((rank, p))
+        })
+        .collect();
+    folders.sort();
+    let mut tables = Vec::new();
+    for (_, folder) in folders {
+        let mut files: Vec<PathBuf> = files_with_extension(&folder, "csv")
+            .take(10)
+            .filter(|f| is_boxes_file(f))
+            .collect();
+        files.sort();
+        if !files.is_empty() {
+            tables.push(super::only_file(&folder, files, "CSV")?);
+        }
+    }
+    Ok(tables)
+}
+
+/// Whether `dir` directly contains a CSV file of boxes, or else has one in its
+/// split folders.
+pub(crate) fn looks_like_boxes(dir: &Path) -> bool {
+    files_with_extension(dir, "csv")
+        .take(10)
+        .any(|p| is_boxes_file(&p))
+        || split_folder_box_tables(dir).map_or(true, |t| !t.is_empty())
+}
+
+fn box_tables_in(dir: &Path) -> Result<Vec<PathBuf>> {
+    let mut files: Vec<PathBuf> = files_with_extension(dir, "csv").collect();
+    files.sort();
+    let splits: Vec<PathBuf> = SPLIT_NAMES
+        .iter()
+        .flat_map(|s| files.iter().filter(|f| split_name(&stem(f)) == *s))
+        .filter(|f| is_boxes_file(f))
+        .cloned()
+        .collect();
+    if !splits.is_empty() {
+        return Ok(splits);
+    }
+    let boxes: Vec<PathBuf> = files.iter().filter(|f| is_boxes_file(f)).cloned().collect();
+    if !boxes.is_empty() {
+        return Ok(boxes);
+    }
+    let in_splits = split_folder_box_tables(dir)?;
+    if !in_splits.is_empty() {
+        return Ok(in_splits);
+    }
+    super::only_file(dir, files, "CSV").map(|f| vec![f])
+}
+
+struct BoxRow {
+    line: usize,
+    image: String,
+    split: String,
+    class: String,
+    xmin: f64,
+    ymin: f64,
+    xmax: f64,
+    ymax: f64,
+    size: Option<(u32, u32)>,
+}
+
+struct BoxTable {
+    path: PathBuf,
+    rows: Vec<BoxRow>,
+}
+
+fn read_box_table(path: &Path, issues: &mut Vec<Issue>) -> Result<BoxTable> {
+    let text = text_of(path)?;
+    let bad = |why: String| Error::Invalid(format!("`{}` {why}", path.display()));
+    let mut r = reader(&text);
+    let headers = r
+        .headers()
+        .map_err(|e| bad(format!("is not a valid CSV file: {e}")))?
+        .clone();
+    let cols = BoxColumns::find(&headers).map_err(bad)?;
+    let own_split = split_name(&stem(path));
+    let disp = display_path(path);
+    let line_of = |p: &csv::Position| {
+        let rest = text.as_bytes().get(p.byte() as usize..).unwrap_or_default();
+        let blank = rest.iter().take_while(|b| matches!(b, b'\r' | b'\n'));
+        p.line() as usize + blank.filter(|b| **b == b'\n').count()
+    };
+    let mut rows = Vec::new();
+    let mut record = csv::StringRecord::new();
+    loop {
+        let line = line_of(r.position());
+        match r.read_record(&mut record) {
+            Ok(false) => break,
+            Ok(true) => {}
+            Err(e) => {
+                let at = e.position().map(line_of).unwrap_or(line);
+                issues.push(Issue::new(Rule::ParseError, e.to_string()).at(&disp, Some(at)));
+                continue;
+            }
+        }
+        if record.len() != headers.len() {
+            issues.push(
+                Issue::new(
+                    Rule::ParseError,
+                    format!(
+                        "row has {} cells, and the header {}",
+                        record.len(),
+                        headers.len()
+                    ),
+                )
+                .at(&disp, Some(line)),
+            );
+            continue;
+        }
+        let image = record[cols.image].trim().replace('\\', "/");
+        if image.is_empty() {
+            issues.push(Issue::new(Rule::ParseError, "row has no image").at(&disp, Some(line)));
+            continue;
+        }
+        let class = record[cols.class].trim().to_string();
+        if class.is_empty() {
+            issues.push(Issue::new(Rule::ParseError, "row has no class").at(&disp, Some(line)));
+            continue;
+        }
+        let coord = |idx: usize, name: &str| -> std::result::Result<f64, String> {
+            let v: f64 = record[idx]
+                .trim()
+                .parse()
+                .map_err(|_| format!("invalid `{name}` `{}`", record[idx].trim()))?;
+            if !v.is_finite() {
+                return Err(format!("non-finite `{name}` `{}`", record[idx].trim()));
+            }
+            Ok(v)
+        };
+        let (xmin, ymin, xmax, ymax) = match (
+            coord(cols.xmin, "xmin"),
+            coord(cols.ymin, "ymin"),
+            coord(cols.xmax, "xmax"),
+            coord(cols.ymax, "ymax"),
+        ) {
+            (Ok(x0), Ok(y0), Ok(x1), Ok(y1)) => (x0, y0, x1, y1),
+            (Err(why), _, _, _)
+            | (_, Err(why), _, _)
+            | (_, _, Err(why), _)
+            | (_, _, _, Err(why)) => {
+                issues.push(Issue::new(Rule::ParseError, why).at(&disp, Some(line)));
+                continue;
+            }
+        };
+        let size = match (cols.width, cols.height) {
+            (Some(wi), Some(hi)) => {
+                let w = record[wi].trim().parse::<u32>().ok().filter(|&n| n > 0);
+                let h = record[hi].trim().parse::<u32>().ok().filter(|&n| n > 0);
+                w.zip(h)
+            }
+            _ => None,
+        };
+        let split = match cols.split {
+            Some(i) => {
+                let s = record[i].trim();
+                if s.is_empty() { own_split } else { s }
+            }
+            None => own_split,
+        };
+        rows.push(BoxRow {
+            line,
+            image,
+            split: split.to_string(),
+            class,
+            xmin,
+            ymin,
+            xmax,
+            ymax,
+            size,
+        });
+    }
+    Ok(BoxTable {
+        path: path.to_path_buf(),
+        rows,
+    })
+}
+
+/// Loads a detection dataset from one or more CSV files with `xmin`, `ymin`,
+/// `xmax` and `ymax` columns (TensorFlow / Roboflow `_annotations.csv`).
+pub(crate) fn load_boxes(path: &Path, opts: &LoadOptions) -> Result<Dataset> {
+    let files = if path.is_file() {
+        vec![path.to_path_buf()]
+    } else {
+        box_tables_in(path)?
+    };
+    let in_splits = path.is_dir() && files.iter().any(|f| parent_dir(f) != path);
+    let root = if in_splits {
+        path.to_path_buf()
+    } else {
+        parent_dir(&files[0])
+    };
+    let mut ds = Dataset::new(Format::CsvBoxes, root);
+    let mut tables = Vec::new();
+    for file in &files {
+        let mut table = read_box_table(file, &mut ds.issues)?;
+        if in_splits {
+            let folder = parent_dir(file);
+            let name = folder.file_name().unwrap_or_default().to_string_lossy();
+            let split = split_name(&name);
+            for row in table.rows.iter_mut().filter(|r| r.split.is_empty()) {
+                row.split = split.to_string();
+            }
+        }
+        tables.push(table);
+    }
+
+    let names = match &opts.classes_file {
+        Some(file) => read_class_names(file)?,
+        None => {
+            let set: BTreeSet<&str> = tables
+                .iter()
+                .flat_map(|t| t.rows.iter().map(|r| r.class.as_str()))
+                .collect();
+            set.into_iter().map(str::to_string).collect()
+        }
+    };
+    let ids: HashMap<&str, i64> = names.iter().map(String::as_str).zip(0..).collect();
+    ds.classes = names
+        .iter()
+        .zip(0..)
+        .map(|(name, id)| Class {
+            id,
+            name: name.clone(),
+        })
+        .collect();
+    ds.classes_known = !ds.classes.is_empty() || opts.classes_file.is_some();
+
+    for table in &tables {
+        let images = find_images_in(
+            &table.path,
+            table.rows.iter().map(|r| r.image.as_str()),
+            opts,
+        );
+        let disp = display_path(&table.path);
+        let base = parent_dir(&table.path);
+        let mut found_any = false;
+        let first_item = ds.items.len();
+        let mut missing = Vec::new();
+        let mut by_image: HashMap<(String, PathBuf), usize> = HashMap::new();
+
+        for row in &table.rows {
+            let found = images.find(&row.image).map(Path::to_path_buf).or_else(|| {
+                [&images.dir, &base]
+                    .iter()
+                    .map(|d| d.join(&row.image))
+                    .find(|p| p.is_file())
+            });
+            let exists = found.is_some();
+            let img_path = found.unwrap_or_else(|| images.dir.join(&row.image));
+            let key = (row.split.clone(), img_path.clone());
+            let item_idx = *by_image.entry(key).or_insert_with(|| {
+                let idx = ds.items.len();
+                if exists {
+                    found_any = true;
+                } else {
+                    let message = format!("image `{}` does not exist", display_path(&img_path));
+                    missing.push(
+                        Issue::new(Rule::MissingImage, message)
+                            .at(&disp, Some(row.line))
+                            .on(idx),
+                    );
+                }
+                let rel = img_path.strip_prefix(&images.dir).map(display_path);
+                ds.items.push(Item {
+                    split: row.split.clone(),
+                    rel_name: rel.unwrap_or_else(|_| row.image.clone()),
+                    image_path: img_path,
+                    image_exists: exists,
+                    image_unresolved: !exists,
+                    label_path: Some(table.path.clone()),
+                    declared_size: row.size,
+                    ..Item::default()
+                });
+                idx
+            });
+            let item = &mut ds.items[item_idx];
+            if item.declared_size.is_none() && row.size.is_some() {
+                item.declared_size = row.size;
+            }
+            let class_id = match ids.get(row.class.as_str()) {
+                Some(&id) => id,
+                None => {
+                    ds.issues.push(
+                        Issue::new(
+                            Rule::ClassOutOfRange,
+                            format!("class `{}` is not in the class list", row.class),
+                        )
+                        .at(&disp, Some(row.line))
+                        .on(item_idx),
+                    );
+                    -1
+                }
+            };
+            item.annotations.push(Annotation {
+                class_id,
+                bbox: BBox {
+                    x0: row.xmin,
+                    y0: row.ymin,
+                    x1: row.xmax,
+                    y1: row.ymax,
+                },
+                space: Space::Pixel,
+                crowd: false,
+                shape: Shape::Box,
+                geometry: None,
+                degenerate_polygon: false,
+                line: Some(row.line),
+                source_id: None,
+                track: None,
+            });
+        }
+        if found_any || missing.is_empty() {
+            ds.issues.extend(missing);
+        } else {
+            ds.issues.push(
+                Issue::new(
+                    Rule::ImagesNotFound,
+                    format!(
+                        "none of the {} images can be found, for example `{}`; pass their folder with --images",
+                        ds.items.len() - first_item,
+                        table.rows[0].image
+                    ),
+                )
+                .file(disp),
+            );
+        }
+    }
+    Ok(ds)
 }
 
 #[cfg(test)]
@@ -1111,5 +1513,69 @@ mod tests {
             ],
         );
         assert!(load(&dir.0.join("_classes.csv"), &LoadOptions::default()).is_err());
+    }
+
+    #[test]
+    fn reads_boxes_from_annotations_csv() {
+        let csv = "filename,width,height,class,xmin,ymin,xmax,ymax\n\
+                   0001.jpg,640,480,cat,12,30,200,310\n\
+                   0001.jpg,640,480,dog,220,40,400,300\n\
+                   bad.jpg,640,480,cat,notanumber,0,10,10\n";
+        let dir = TempDir::new("csv-boxes", &[("_annotations.csv", csv), ("0001.jpg", "")]);
+        let file = dir.0.join("_annotations.csv");
+        assert_eq!(crate::io::detect_format(&file).unwrap(), Format::CsvBoxes);
+        assert_eq!(crate::io::detect_format(&dir.0).unwrap(), Format::CsvBoxes);
+
+        let ds = crate::io::load(&file, &LoadOptions::default()).unwrap();
+        assert_eq!(ds.format, Format::CsvBoxes);
+        assert_eq!(classes(&ds), ["cat", "dog"]);
+        assert_eq!(ds.items.len(), 1);
+        let item = &ds.items[0];
+        assert_eq!(item.rel_name, "0001.jpg");
+        assert_eq!(item.declared_size, Some((640, 480)));
+        assert_eq!(item.annotations.len(), 2);
+        assert_eq!(item.annotations[0].line, Some(2));
+        assert_eq!(item.annotations[1].line, Some(3));
+        assert_eq!(
+            item.annotations[0].bbox,
+            BBox {
+                x0: 12.0,
+                y0: 30.0,
+                x1: 200.0,
+                y1: 310.0,
+            }
+        );
+        assert_eq!(
+            issues(&ds),
+            [(Rule::ParseError, Some(4), "invalid `xmin` `notanumber`")]
+        );
+    }
+
+    #[test]
+    fn reads_box_csv_in_split_folders_and_folder_of_csv_name() {
+        let dir = TempDir::new(
+            "csv-boxes-splits",
+            &[
+                (
+                    "train/_annotations.csv",
+                    "filename,width,height,class,xmin,ymin,xmax,ymax\n0001.jpg,100,80,cat,10,10,50,50\n",
+                ),
+                ("train/0001.jpg", ""),
+                (
+                    "valid/_annotations.csv",
+                    "filename,width,height,class,xmin,ymin,xmax,ymax\n0002.jpg,100,80,dog,20,20,60,60\n",
+                ),
+                ("valid/0002.jpg", ""),
+            ],
+        );
+        let ds = crate::io::load(&dir.0, &LoadOptions::default()).unwrap();
+        assert_eq!(ds.format, Format::CsvBoxes);
+        assert_eq!(issues(&ds), []);
+        let splits: Vec<(&str, &str)> = ds
+            .items
+            .iter()
+            .map(|i| (i.split.as_str(), i.rel_name.as_str()))
+            .collect();
+        assert_eq!(splits, [("train", "0001.jpg"), ("valid", "0002.jpg")]);
     }
 }

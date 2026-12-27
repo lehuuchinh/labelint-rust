@@ -34,6 +34,9 @@ pub enum Format {
     ImageFolder,
     /// Classification labels in a CSV file next to an image folder (Kaggle layout).
     Csv,
+    /// Object boxes in a CSV file (TensorFlow Object Detection, Roboflow `_annotations.csv`).
+    #[serde(rename = "csvboxes")]
+    CsvBoxes,
     /// CVAT's own `annotations.xml` ("CVAT for images" or "for video" 1.1).
     Cvat,
     /// A JSON or JSON-MIN export of Label Studio.
@@ -56,6 +59,7 @@ impl Format {
             Format::Masks => "masks",
             Format::ImageFolder => "imagefolder",
             Format::Csv => "csv",
+            Format::CsvBoxes => "csvboxes",
             Format::Cvat => "cvat",
             Format::LabelStudio => "labelstudio",
             Format::LabelMe => "labelme",

@@ -443,6 +443,7 @@ pub(crate) fn locate(format: Format, item: &Item, ann: &Annotation) -> Where {
         | Format::Cvat
         | Format::ImageFolder
         | Format::Csv
+        | Format::CsvBoxes
         | Format::LabelMe
         | Format::Mot => Where {
             file,
