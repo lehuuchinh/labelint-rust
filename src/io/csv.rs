@@ -126,21 +126,21 @@ impl Columns {
     }
 }
 
-/// Parses a 0/1 cell (such as `0`, `1`, `0.0`, `1.0`).
-fn binary_cell(s: &str) -> Option<bool> {
-    let s = s.trim();
-    if s.is_empty() {
-        return None;
-    }
-    match s.parse::<f64>() {
+/// Whether a cell says yes (`1`, `1.0`) or no (`0`, `0.0`).
+fn binary_cell(cell: &str) -> Option<bool> {
+    match cell.parse() {
         Ok(0.0) => Some(false),
         Ok(1.0) => Some(true),
         _ => None,
     }
 }
 
-/// Detects one-hot class columns when there is no explicit class column and
-/// every other cell in every row is 0 or 1.
+/// The columns of a file with one for every class, `1` where it applies and
+/// `0` elsewhere: Roboflow's `_classes.csv` and the ISIC challenges.
+///
+/// It takes two such columns: a single one is a yes/no question
+/// (`id,has_cactus`), whose classes are `0` and `1`. Rows that cannot be read
+/// are left to [`read_table`], which names their lines.
 fn one_hot_columns(
     headers: &csv::StringRecord,
     reader: &mut csv::Reader<&[u8]>,
@@ -149,19 +149,14 @@ fn one_hot_columns(
     let class_cols: Vec<usize> = (0..headers.len())
         .filter(|&i| i != image && Some(i) != split)
         .collect();
-    if class_cols.is_empty()
-        || class_cols
-            .iter()
-            .any(|&i| headers.get(i).unwrap_or_default().trim().is_empty())
-    {
+    if class_cols.len() < 2 || class_cols.iter().any(|&i| headers[i].is_empty()) {
         return None;
     }
-    let mut rows = 0usize;
-    let mut record = csv::StringRecord::new();
-    while reader.read_record(&mut record).ok()? {
+    let mut rows = 0;
+    for record in reader.records().flatten() {
         rows += 1;
         for &i in &class_cols {
-            binary_cell(record.get(i)?)?;
+            binary_cell(&record[i])?;
         }
     }
     (rows > 0).then_some(Columns {
@@ -209,21 +204,11 @@ fn reader(text: &str) -> csv::Reader<&[u8]> {
         .from_reader(text.as_bytes())
 }
 
+/// The columns of the text of a CSV file, by their names or by what is in them.
 fn columns_of_text(text: &str, strict: bool) -> std::result::Result<Columns, String> {
     let mut reader = reader(text);
     let headers = reader.headers().map_err(|e| e.to_string())?.clone();
-    match Columns::find(&headers, true) {
-        Ok(cols) => Ok(cols),
-        Err(err) => {
-            if let Some(cols) = one_hot_columns(&headers, &mut reader) {
-                Ok(cols)
-            } else if !strict {
-                Columns::find(&headers, false)
-            } else {
-                Err(err)
-            }
-        }
-    }
+    Columns::find(&headers, strict).or_else(|why| one_hot_columns(&headers, &mut reader).ok_or(why))
 }
 
 /// The columns of a CSV file, when it is one with the class of each image.
@@ -493,20 +478,17 @@ fn sorted_classes(tables: &[Table]) -> Vec<String> {
     names.into_iter().map(str::to_string).collect()
 }
 
-/// The classes from the tables: in header column order for one-hot tables, or
-/// else sorted.
+/// The classes in the order of their ids: those with a column of their own in
+/// the order of the columns, then the others, sorted.
 fn table_classes(tables: &[Table]) -> Vec<String> {
-    if tables.iter().any(|t| !t.header_classes.is_empty()) {
-        let mut out = Vec::new();
-        let mut seen = HashSet::new();
-        for name in tables.iter().flat_map(|t| &t.header_classes) {
-            if seen.insert(name.as_str()) {
-                out.push(name.clone());
-            }
+    let mut names: Vec<String> = Vec::new();
+    let columns = tables.iter().flat_map(|t| t.header_classes.iter().cloned());
+    for name in columns.chain(sorted_classes(tables)) {
+        if !names.contains(&name) {
+            names.push(name);
         }
-        return out;
     }
-    sorted_classes(tables)
+    names
 }
 
 pub(crate) fn load(path: &Path, opts: &LoadOptions) -> Result<Dataset> {
@@ -968,23 +950,46 @@ mod tests {
     }
 
     #[test]
-    fn one_hot_columns_with_one_class() {
+    fn a_single_column_of_0_and_1_has_two_classes() {
         let dir = TempDir::new(
-            "onehot-one",
+            "yes-no",
             &[
-                ("_classes.csv", "filename, cat\n0001.jpg, 1\n0002.jpg, 0\n"),
+                ("train.csv", "id,has_cactus\n0001.jpg,1\n0002.jpg,0\n"),
+                ("train/0001.jpg", ""),
+                ("train/0002.jpg", ""),
+            ],
+        );
+        let ds = dir.load("train.csv", LoadOptions::default());
+        assert_eq!(issues(&ds), []);
+        assert_eq!(classes(&ds), ["0", "1"]);
+        assert_eq!(ds.items[0].labels, [1]);
+        assert_eq!(ds.items[1].labels, [0]);
+    }
+
+    #[test]
+    fn a_short_row_does_not_hide_the_one_hot_columns() {
+        let dir = TempDir::new(
+            "onehot-short",
+            &[
+                (
+                    "_classes.csv",
+                    "filename,cat,dog\n0001.jpg,1,0\n0002.jpg,0\n0003.jpg,0,1\n",
+                ),
                 ("0001.jpg", ""),
-                ("0002.jpg", ""),
+                ("0003.jpg", ""),
             ],
         );
         assert_eq!(crate::io::detect_format(&dir.0).unwrap(), Format::Csv);
         let ds = dir.load("_classes.csv", LoadOptions::default());
-        assert_eq!(classes(&ds), ["cat"]);
-        assert_eq!(ds.items[0].labels, [0]);
-        assert!(ds.items[1].labels.is_empty());
+        assert_eq!(classes(&ds), ["cat", "dog"]);
+        assert_eq!(ds.items.len(), 2);
         assert_eq!(
             issues(&ds),
-            [(Rule::MissingLabel, Some(3), "image `0002.jpg` has no class")]
+            [(
+                Rule::ParseError,
+                Some(3),
+                "row has 2 cells, and the header 3"
+            )]
         );
     }
 
