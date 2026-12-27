@@ -665,7 +665,15 @@ fn yaml_string(s: &str) -> String {
 }
 
 #[derive(Serialize)]
+struct CocoVideoOut<'a> {
+    id: usize,
+    name: &'a str,
+}
+
+#[derive(Serialize)]
 struct CocoOut<'a> {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    videos: Vec<CocoVideoOut<'a>>,
     images: Vec<CocoImageOut<'a>>,
     annotations: Vec<CocoAnnotationOut>,
     categories: Vec<CocoCategoryOut<'a>>,
@@ -677,6 +685,10 @@ struct CocoImageOut<'a> {
     file_name: &'a str,
     width: u32,
     height: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    video_id: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    frame_id: Option<usize>,
 }
 
 #[derive(Serialize)]
@@ -742,6 +754,46 @@ fn coco_track_ids(ds: &Dataset) -> HashMap<(&str, i64), i64> {
         .collect()
 }
 
+struct CocoVideos<'a> {
+    videos: Vec<CocoVideoOut<'a>>,
+    video_ids: HashMap<&'a str, usize>,
+    frame_ids: HashMap<(&'a str, u64), usize>,
+}
+
+/// Assigns 1-based `video_id`s and 0-based `frame_id`s (ordered by frame number
+/// within each video) for all video frames in a split.
+fn coco_videos<'a>(items: impl Iterator<Item = &'a Item>) -> CocoVideos<'a> {
+    let mut videos = Vec::new();
+    let mut video_ids: HashMap<&'a str, usize> = HashMap::new();
+    let mut frames_by_video: HashMap<&'a str, BTreeSet<u64>> = HashMap::new();
+    for item in items {
+        let Some(frame) = item.frame.as_ref().filter(|_| item.size().is_some()) else {
+            continue;
+        };
+        let seq = frame.sequence.as_str();
+        if !video_ids.contains_key(seq) {
+            let id = videos.len() + 1;
+            let name = if seq.is_empty() { "seq" } else { seq };
+            videos.push(CocoVideoOut { id, name });
+            video_ids.insert(seq, id);
+        }
+        frames_by_video.entry(seq).or_default().insert(frame.number);
+    }
+    let frame_ids = frames_by_video
+        .into_iter()
+        .flat_map(|(seq, nums)| {
+            nums.into_iter()
+                .enumerate()
+                .map(move |(fid, num)| ((seq, num), fid))
+        })
+        .collect();
+    CocoVideos {
+        videos,
+        video_ids,
+        frame_ids,
+    }
+}
+
 fn to_coco(ds: &Dataset, opts: &ConvertOptions) -> Result<ConvertReport> {
     let out = &opts.out_dir;
     let mut report = ConvertReport::default();
@@ -776,7 +828,9 @@ fn to_coco(ds: &Dataset, opts: &ConvertOptions) -> Result<ConvertReport> {
     };
 
     for split in ds.splits() {
+        let vids = coco_videos(ds.items.iter().filter(|i| i.split == split));
         let mut coco = CocoOut {
+            videos: vids.videos,
             images: Vec::new(),
             annotations: Vec::new(),
             categories: Vec::new(),
@@ -788,11 +842,22 @@ fn to_coco(ds: &Dataset, opts: &ConvertOptions) -> Result<ConvertReport> {
             };
             let (fw, fh) = (f64::from(w), f64::from(h));
             let image_id = coco.images.len() + 1;
+            let (video_id, frame_id) = match &item.frame {
+                Some(f) => (
+                    vids.video_ids.get(f.sequence.as_str()).copied(),
+                    vids.frame_ids
+                        .get(&(f.sequence.as_str(), f.number))
+                        .copied(),
+                ),
+                None => (None, None),
+            };
             coco.images.push(CocoImageOut {
                 id: image_id,
                 file_name: &item.rel_name,
                 width: w,
                 height: h,
+                video_id,
+                frame_id,
             });
             for ann in &item.annotations {
                 let pb = match ann.pixel_bbox(Some((w, h))) {

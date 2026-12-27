@@ -5209,6 +5209,58 @@ fn convert_to_coco_numbers_the_tracks_of_several_videos() {
 }
 
 #[test]
+fn convert_to_coco_writes_videos_and_frame_ids() {
+    let dir = TempDir::new("mots-coco-videos");
+    mot_video(&dir, "v1", "1,7,10,10,20,40,1,1,1\n3,7,12,10,20,40,1,1,1\n");
+    mot_video(&dir, "v2", "1,7,50,50,20,40,1,1,1\n");
+    let out = TempDir::new("mots-coco-videos-out");
+    let (_, _) = mot_to_coco(&dir, &out);
+    let json = fs::read_to_string(out.path().join("annotations/instances_all.json")).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(
+        v["videos"],
+        serde_json::json!([
+            {"id": 1, "name": "v1"},
+            {"id": 2, "name": "v2"},
+        ])
+    );
+    let images: Vec<_> = v["images"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| {
+            (
+                i["video_id"].as_u64().unwrap(),
+                i["frame_id"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(images, [(1, 0), (1, 1), (1, 2), (2, 0), (2, 1)]);
+
+    // A dataset without videos writes neither videos nor video_id/frame_id.
+    let img_dir = TempDir::new("yolo-coco-no-videos");
+    img_dir.write("data.yaml", "train: images/train\nnames: [cat]\n");
+    img_dir.png("images/train/a.png", 20, 20, 1);
+    img_dir.write("labels/train/a.txt", "0 0.5 0.5 0.4 0.4\n");
+    let img_out = TempDir::new("yolo-coco-no-videos-out");
+    let (code, _, stderr) = labelint(&[
+        "convert",
+        s(img_dir.path()),
+        "--to",
+        "coco",
+        "--out",
+        s(img_out.path()),
+    ]);
+    assert_eq!(code, 0, "{stderr}");
+    let plain =
+        fs::read_to_string(img_out.path().join("annotations/instances_train.json")).unwrap();
+    let pv: serde_json::Value = serde_json::from_str(&plain).unwrap();
+    assert!(pv.get("videos").is_none());
+    assert!(pv["images"][0].get("video_id").is_none());
+    assert!(pv["images"][0].get("frame_id").is_none());
+}
+
+#[test]
 fn convert_to_mot_keeps_tracks_and_round_trips() {
     let dir = TempDir::new("mot-to-mot");
     mot_video(
