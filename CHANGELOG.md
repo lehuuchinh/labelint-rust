@@ -6,13 +6,33 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `convert --to mot` writes the videos of a CVAT for video or MOT dataset as
+  MOT Challenge ground truth: for each video `gt/gt.txt` with the track ids as
+  they are, `seqinfo.ini`, `gt/labels.txt` and, with `--copy-images`, the
+  frames in `img1/`. Frames count from 1 and boxes are not clipped, as in MOT.
+  MOT17 and MOT20 written to MOT again keep all 1,541,621 rows, but for the
+  visibility, which becomes 1. The `convert` tool for agents writes MOT too. By
+  @sumitkhond111-del (#253).
+- CSV labels with a column for every class, 1 where it applies and 0 elsewhere:
+  Roboflow's `_classes.csv` and the ISIC challenges. By @sumitkhond111-del
+  (#251).
+- Folders of masks whose names have an ending, such as `0001_mask.png`, `_L`
+  (CamVid) or `_segmentation` (ISIC). Before, every image was reported as
+  unlabelled. By @sumitkhond111-del (#252).
+
 ### Fixed
 
+- A LabelMe object drawn in several parts, polygons with the same label and
+  `group_id`, is one object. Before, `stats` counted every part and `convert`
+  wrote one car as two. By @sumitkhond111-del (#250).
 - Tiny ImageNet is read as a classification dataset: `train/` as class
   folders, and the class of each image of `val/` from
   `val/val_annotations.txt`. Before, `labelint lint tiny-imagenet-200` read it
   as a YOLO dataset and reported every image as unlabelled. `test/`, whose
-  classes are not known, is left out. By @minutechreview (#249).
+  classes are not known, is left out. By @minutechreview (#249). In
+  docs/audits.md: 27 of its photos are in two classes.
 
 ## [0.18.0] - 2026-12-23
 

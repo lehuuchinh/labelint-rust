@@ -18,6 +18,11 @@ splits. The recognized split folder names are `train`, `val`, `valid`,
 class. labelint assigns class IDs in sorted folder-name order. If auto-detection
 doesn't recognize your layout, pass `--format imagefolder`.
 
+Tiny ImageNet works as you download it (`labelint lint tiny-imagenet-200`): the
+classes of its `val/` are in `val/val_annotations.txt`, and `test/` is left out,
+since its classes are not known. torchvision takes the folder `val/images` for a
+class; `labelint split --out` puts those images into class folders too.
+
 ## What lint checks
 
 | Check | Example |
@@ -89,6 +94,9 @@ labelint stats train.csv
   `target`; `labels`, `classes`, `categories`, `targets` or `tags` hold several
   classes, separated by spaces. In a file of two columns, the one that is not
   the image is the class (`id,breed`).
+- A file can also have a column for every class, with 1 where it applies and 0
+  elsewhere (`filename,cat,dog,fox`), as Roboflow's `_classes.csv` and the ISIC
+  challenges do. The ids follow the order of the columns.
 - The images are looked for in the folder named like the file (`train/`), in
   `train_images/`, `images/train/`, `images/` and next to the file. `--images`
   names another one.

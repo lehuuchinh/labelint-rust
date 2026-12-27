@@ -15,9 +15,11 @@ opening the images, and each report links to the full lists of files.
 | Ultralytics [medical-pills](https://docs.ultralytics.com/datasets/detect/medical-pills/) | 18 val images are frames a few frames away from a train frame | same issue | Fixed in the new release, 2026-12-08 |
 | Ultralytics [tiger-pose](https://docs.ultralytics.com/datasets/pose/tiger-pose/) | 52 of the 53 val images are one or two frames from a train frame of the same walk | [#105](https://github.com/lehuuchinh/labelint-rust/issues/105#issuecomment-7643123228), 2026-12-12 | Not reported upstream yet |
 | Simula [Kvasir-SEG](https://datasets.simula.no/kvasir-seg/) | All 1,000 masks are JPEG files of 0 and 255 with 13 to 18 values each, and four pairs of images show one polyp seconds apart | [below](#kvasir-seg), 2026-12-23 | Not reported upstream yet |
+| Stanford [Tiny ImageNet](https://cs231n.stanford.edu/tiny-imagenet-200.zip) | 27 photos are in two classes; 7 of them are in val with one class and in train with the other | [below](#tiny-imagenet), 2026-12-27 | Not reported upstream yet |
 
-All but the masks of Kvasir-SEG make validation and test scores look better than
-they are: the model is scored on images it was trained on.
+All but the masks of Kvasir-SEG and the double classes of Tiny ImageNet make
+validation and test scores look better than they are: the model is scored on
+images it was trained on.
 
 ## Fixed by Ultralytics
 
@@ -141,6 +143,36 @@ for mask in Path("Kvasir-SEG/masks").glob("*.jpg"):
     grey = np.asarray(Image.open(mask).convert("L"))
     Image.fromarray((grey > 127).astype(np.uint8)).save(out / f"{mask.stem}.png")
 ```
+
+## Tiny ImageNet
+
+[Tiny ImageNet](https://cs231n.stanford.edu/tiny-imagenet-200.zip) has 200
+classes of ImageNet at 64 x 64 pixels, with 500 training and 50 validation
+images each. `labelint lint tiny-imagenet-200 --deep` compares all 110,000 in
+half a minute. I opened all 31 pairs it reports:
+
+- **27 photos are in two classes** (`conflicting-labels`). The same picture is
+  a `pop bottle` and a `beer bottle`, a `sock` and an `iPod`, or a `meat loaf`
+  and a `mashed potato`. Most show both things, but each file has one class. In
+  20 of the pairs both files are in train, so the model is taught two answers
+  for one picture.
+- **In the other 7, val has the photo in one class and train in another.** A
+  model that remembers its training images gets these wrong. They are 7 of
+  10,000, so they change the accuracy by 0.07 points at most.
+- Two pairs are copies within a class of train: a lion, once blurred, and a hog,
+  once mirrored.
+- Two pairs are false alarms, pictures that look alike at this size: an obelisk
+  and a plunger, and two goldfish.
+
+| Image in val | Its class | The same photo in train | Its class |
+| --- | --- | --- | --- |
+| `val_1801.JPEG` | flagpole | `n03976657_498.JPEG` | pole |
+| `val_2157.JPEG` | black stork | `n01855672_44.JPEG` | goose |
+| `val_5035.JPEG` | orange | `n07753592_446.JPEG` | banana |
+| `val_5819.JPEG` | fur coat | `n03770439_128.JPEG` | miniskirt |
+| `val_7310.JPEG` | coral reef | `n01917289_323.JPEG` | brain coral |
+| `val_8670.JPEG` | reel | `n03976657_298.JPEG` | pole |
+| `val_9920.JPEG` | flagpole | `n03976657_138.JPEG` | pole |
 
 ## Checked, no copies across splits
 
