@@ -111,6 +111,7 @@ pub(crate) fn load(path: &Path, opts: &LoadOptions) -> Result<Dataset> {
     // Images, then the frames of videos, by task and frame.
     let mut frames: HashMap<(String, u64), usize> = HashMap::new();
     let sizes = video_sizes(root);
+    ds.video_lengths = video_lengths(root);
     for node in root.children().filter(Node::is_element) {
         if node.has_tag_name("image") {
             let name = node.attribute("name").unwrap_or_default();
@@ -479,6 +480,24 @@ fn video_sizes(root: Node<'_, '_>) -> HashMap<String, (u32, u32)> {
         sizes.entry(String::new()).or_insert(size);
     }
     sizes
+}
+
+/// The length of each video task (`<stop_frame> + 1`) by its sequence name,
+/// and of the first one under an empty name, which is what the tracks of a
+/// single-task export use.
+fn video_lengths(root: Node<'_, '_>) -> HashMap<String, u64> {
+    let mut lengths = HashMap::new();
+    for task in root.descendants().filter(|n| n.has_tag_name("task")) {
+        let Some(stop) = child_text(task, "stop_frame").and_then(|s| s.parse::<u64>().ok()) else {
+            continue;
+        };
+        let len = stop.saturating_add(1);
+        if let Some(id) = child_text(task, "id") {
+            lengths.insert(format!("task {id}"), len);
+        }
+        lengths.entry(String::new()).or_insert(len);
+    }
+    lengths
 }
 
 /// Finds the images: `images/<name>`, or `images/<subset>/<name>` in a project
