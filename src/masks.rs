@@ -625,37 +625,33 @@ fn decode_png(bytes: &[u8]) -> Result<Pixels, String> {
     })
 }
 
-/// Reads a GIF keeping each pixel's palette index as its class id.
+/// The first picture of a GIF, with the palette index of each pixel as its
+/// class id.
 fn decode_gif(bytes: &[u8]) -> Result<Pixels, String> {
     let bad = |e: gif::DecodingError| format!("cannot decode mask: {e}");
     let mut decoder = gif::DecodeOptions::new()
         .read_info(Cursor::new(bytes))
         .map_err(bad)?;
-    let w = decoder.width();
-    let h = decoder.height();
-    let frame = decoder
-        .read_next_frame()
-        .map_err(bad)?
-        .ok_or_else(|| String::from("cannot decode mask: GIF has no frames"))?;
-    let values = if frame.left == 0 && frame.top == 0 && frame.width == w && frame.height == h {
-        frame.buffer.to_vec()
-    } else {
-        let mut canvas = vec![0u8; usize::from(w) * usize::from(h)];
-        let fw = usize::from(frame.width);
-        for (row, src) in frame.buffer.chunks_exact(fw).enumerate() {
-            let y = usize::from(frame.top) + row;
-            if y >= usize::from(h) {
-                break;
-            }
-            let x0 = usize::from(frame.left);
-            let copy_len = fw.min(usize::from(w).saturating_sub(x0));
-            let dst_start = y * usize::from(w) + x0;
-            canvas[dst_start..dst_start + copy_len].copy_from_slice(&src[..copy_len]);
+    let (width, height) = (usize::from(decoder.width()), usize::from(decoder.height()));
+    // A file of 76 bytes can claim 65,535 x 65,535 pixels.
+    if width * height > 1 << 29 {
+        return Err(String::from("mask is too large"));
+    }
+    let frame = decoder.read_next_frame().map_err(bad)?;
+    let frame = frame.ok_or("cannot decode mask: the GIF holds no picture")?;
+    // The picture can cover a part of the canvas, and in a broken file it can
+    // lie outside.
+    let mut values = vec![0; width * height];
+    let (left, columns) = (usize::from(frame.left), usize::from(frame.width));
+    if left < width && columns > 0 {
+        let rows = values.chunks_exact_mut(width).skip(frame.top.into());
+        for (row, picture) in rows.zip(frame.buffer.chunks_exact(columns)) {
+            let n = columns.min(width - left);
+            row[left..left + n].copy_from_slice(&picture[..n]);
         }
-        canvas
-    };
+    }
     Ok(Pixels {
-        size: (u32::from(w), u32::from(h)),
+        size: (width as u32, height as u32),
         values: Values::Narrow(values),
         lossy: None,
         colours: 0,
@@ -836,18 +832,28 @@ mod tests {
 
     #[test]
     fn gif_keeps_palette_indexes_as_class_ids() {
-        let mut out = Vec::new();
-        {
+        // A picture of 2 x 2 pixels at (left, top) on a square canvas.
+        let decoded = |canvas, left, top| {
+            let mut file = Vec::new();
             let palette = [0, 0, 0, 255, 255, 255];
-            let mut encoder = gif::Encoder::new(&mut out, 3, 1, &palette).unwrap();
-            let frame = gif::Frame::from_indexed_pixels(3, 1, vec![0, 1, 1], None);
+            let mut encoder = gif::Encoder::new(&mut file, canvas, canvas, &palette).unwrap();
+            let mut frame = gif::Frame::from_indexed_pixels(2, 2, vec![1, 0, 1, 1], None);
+            (frame.left, frame.top) = (left, top);
             encoder.write_frame(&frame).unwrap();
-        }
-        let pixels = decode_gif(&out).unwrap();
-        assert_eq!(pixels.size, (3, 1));
-        assert_eq!(pixels.colours, 0);
-        let ids: Vec<u16> = (0..3).map(|i| pixels.values.get(i)).collect();
-        assert_eq!(ids, [0, 1, 1]);
+            drop(encoder);
+            decode_gif(&file)
+        };
+        let ids = |left, top| {
+            let pixels = decoded(3, left, top).unwrap();
+            assert_eq!((pixels.size, pixels.colours), ((3, 3), 0));
+            (0..9).map(|i| pixels.values.get(i)).collect::<Vec<u16>>()
+        };
+        assert_eq!(ids(0, 0), [1, 0, 0, 1, 1, 0, 0, 0, 0]);
+        assert_eq!(ids(2, 1), [0, 0, 0, 0, 0, 1, 0, 0, 1]);
+        // A broken file must not stop the program.
+        assert_eq!(ids(5000, 0), [0; 9]);
+        assert_eq!(ids(0, 60000), [0; 9]);
+        assert_eq!(decoded(65535, 0, 0).err().unwrap(), "mask is too large");
     }
 
     #[test]
