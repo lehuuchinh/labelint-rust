@@ -4976,6 +4976,46 @@ fn lint_labelme_dataset() {
 }
 
 #[test]
+fn convert_labelme_group_id_to_coco_joins_polygons() {
+    let dir = TempDir::new("labelme_group_coco");
+    dir.png("a.png", 100, 100, 1);
+    dir.write(
+        "a.json",
+        r#"{
+            "version": "5.4.1",
+            "shapes": [
+                {"label": "car", "points": [[10, 10], [30, 10], [30, 30]], "group_id": 1, "shape_type": "polygon"},
+                {"label": "car", "points": [[50, 20], [80, 20], [80, 60]], "group_id": 1, "shape_type": "polygon"},
+                {"label": "car", "points": [[85, 10], [95, 10], [95, 20]], "group_id": null, "shape_type": "polygon"}
+            ],
+            "imagePath": "a.png",
+            "imageWidth": 100,
+            "imageHeight": 100
+        }"#,
+    );
+
+    let out_dir = TempDir::new("labelme_group_coco_out");
+    let (code, _, stderr) = labelint(&[
+        "convert",
+        s(dir.path()),
+        "--to",
+        "coco",
+        "--out",
+        s(out_dir.path()),
+    ]);
+    assert_eq!(code, 0, "{stderr}");
+
+    let coco_text =
+        fs::read_to_string(out_dir.path().join("annotations/instances_all.json")).unwrap();
+    let coco: serde_json::Value = serde_json::from_str(&coco_text).unwrap();
+    let anns = coco["annotations"].as_array().unwrap();
+    assert_eq!(anns.len(), 2);
+    assert_eq!(anns[0]["segmentation"].as_array().unwrap().len(), 2);
+    assert_eq!(anns[0]["bbox"], serde_json::json!([10.0, 10.0, 70.0, 50.0]));
+    assert_eq!(anns[1]["segmentation"].as_array().unwrap().len(), 1);
+}
+
+#[test]
 fn track_gap_finds_short_gaps_and_respects_cvat_outside() {
     let dir = TempDir::new("track-gap");
     for f in 1..=5u32 {
@@ -5402,6 +5442,38 @@ fn folders_of_images_and_masks_need_no_data_yaml() {
         assert_eq!(report["summary"]["format"], "masks", "{report:#}");
         assert_eq!(rules_of(&report), ["no-class-names"], "{report:#}");
     }
+}
+
+#[test]
+fn masks_with_name_endings_work_without_data_yaml() {
+    for ending in ["_mask", "_L", "_P", "_segmentation"] {
+        let dir = TempDir::new("masks-ending");
+        for (i, split) in ["train", "val"].into_iter().enumerate() {
+            dir.png(&format!("images/{split}/000{i}.png"), 12, 12, i as u32);
+            mask(&dir, &format!("masks/{split}/000{i}{ending}.png"), 0, 1);
+        }
+        let (code, report) = json_lint(&[s(dir.path())]);
+        assert_eq!(code, 0, "{report:#}");
+        assert_eq!(report["summary"]["format"], "masks", "{report:#}");
+        assert_eq!(rules_of(&report), ["no-class-names"], "{report:#}");
+    }
+
+    // With data.yaml, Ultralytics expects the exact image stem, not an ending.
+    let dir = TempDir::new("masks-ending-yaml");
+    dir.write(
+        "data.yaml",
+        "path: .\ntrain: images/train\nval: images/val\nmasks_dir: masks\nnames: [road]\n",
+    );
+    dir.png("images/train/0001.png", 12, 12, 1);
+    mask(&dir, "masks/train/0001_mask.png", 0, 1);
+    dir.png("images/val/0002.png", 12, 12, 2);
+    mask(&dir, "masks/val/0002.png", 0, 1);
+    let (_, report) = json_lint(&[s(dir.path())]);
+    assert_eq!(
+        rules_of(&report),
+        ["missing-image", "missing-label"],
+        "{report:#}"
+    );
 }
 
 #[test]
