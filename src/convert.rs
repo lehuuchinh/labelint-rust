@@ -1295,11 +1295,19 @@ fn to_mot(ds: &Dataset, opts: &ConvertOptions) -> Result<ConvertReport> {
         let source = frames.iter().find_map(|(_, i)| i.label_path.as_deref());
         let rate = source.filter(|_| from_mot).and_then(crate::io::frame_rate);
         report.frame_rates_unknown += usize::from(rate.is_none());
+        let last_frame = frames.iter().map(|(number, _)| *number).max().unwrap_or(0);
+        let seq = frames.first().map_or("", |(_, item)| video_of(item));
+        let seq_length = ds
+            .video_lengths
+            .get(seq)
+            .copied()
+            .unwrap_or(0)
+            .max(last_frame);
         let mut info = format!(
             "[Sequence]\nname={}\nimDir=img1\nframeRate={}\nseqLength={}\n",
             video.file_name().unwrap_or_default().to_string_lossy(),
             rate.as_deref().unwrap_or("30"),
-            frames.iter().map(|(number, _)| *number).max().unwrap_or(0),
+            seq_length,
         );
         if let Some((w, h)) = frames.iter().find_map(|(_, item)| item.size()) {
             info.push_str(&format!("imWidth={w}\nimHeight={h}\n"));

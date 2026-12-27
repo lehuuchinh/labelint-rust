@@ -111,6 +111,7 @@ pub(crate) fn load(path: &Path, opts: &LoadOptions) -> Result<Dataset> {
     // Images, then the frames of videos, by task and frame.
     let mut frames: HashMap<(String, u64), usize> = HashMap::new();
     let sizes = video_sizes(root);
+    ds.video_lengths = video_lengths(root);
     for node in root.children().filter(Node::is_element) {
         if node.has_tag_name("image") {
             let name = node.attribute("name").unwrap_or_default();
@@ -481,6 +482,27 @@ fn video_sizes(root: Node<'_, '_>) -> HashMap<String, (u32, u32)> {
     sizes
 }
 
+/// The length of each video (`<stop_frame> + 1`) by its sequence name, and of
+/// the first one under an empty name, which is what the tracks use in the
+/// export of a single task or job.
+fn video_lengths(root: Node<'_, '_>) -> HashMap<String, u64> {
+    let mut lengths = HashMap::new();
+    for stop in root.descendants().filter(|n| n.has_tag_name("stop_frame")) {
+        let Some(len) = stop
+            .text()
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .map(|n| n.saturating_add(1))
+        else {
+            continue;
+        };
+        if let Some(id) = stop.parent().and_then(|task| child_text(task, "id")) {
+            lengths.insert(format!("task {id}"), len);
+        }
+        lengths.entry(String::new()).or_insert(len);
+    }
+    lengths
+}
+
 /// Finds the images: `images/<name>`, or `images/<subset>/<name>` in a project
 /// export. The frames of a video have no extension in the XML.
 fn find_images(ds: &mut Dataset, file: &Path, opts: &LoadOptions) {
@@ -656,6 +678,31 @@ mod tests {
         assert!(shape(r#"<polygon points="1,2;3,4"/>"#).is_err());
         assert!(shape(r#"<polygon points="1,2;3,4;5"/>"#).is_err());
         assert!(shape(r#"<box xtl="1" ytl="2" xbr="x" ybr="4"/>"#).is_err());
+    }
+
+    #[test]
+    fn tasks_and_jobs_give_the_length_of_their_videos() {
+        let lengths = |meta: &str| {
+            let xml = format!("<annotations><meta>{meta}</meta></annotations>");
+            let doc = Document::parse(&xml).unwrap();
+            let mut found: Vec<_> = video_lengths(doc.root_element()).into_iter().collect();
+            found.sort();
+            found
+        };
+        let named = |name: &str, n| (name.to_string(), n);
+        // The export of a single job has `<job>` where a task has `<task>`.
+        assert_eq!(
+            lengths("<job><id>7</id><size>2</size><stop_frame>9</stop_frame></job>"),
+            [named("", 10), named("task 7", 10)]
+        );
+        assert_eq!(
+            lengths(
+                "<project><tasks><task><id>5</id><stop_frame>9</stop_frame></task>\
+                 <task><id>6</id><stop_frame> 49 </stop_frame></task></tasks></project>"
+            ),
+            [named("", 10), named("task 5", 10), named("task 6", 50)]
+        );
+        assert_eq!(lengths("<task><id>5</id><size>10</size></task>"), []);
     }
 
     #[test]
