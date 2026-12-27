@@ -5293,7 +5293,7 @@ fn folders_of_images_and_masks_need_no_data_yaml() {
 
 #[test]
 fn masks_with_name_endings_work_without_data_yaml() {
-    for ending in ["_mask", "_L"] {
+    for ending in ["_mask", "_L", "_P", "_segmentation"] {
         let dir = TempDir::new("masks-ending");
         for (i, split) in ["train", "val"].into_iter().enumerate() {
             dir.png(&format!("images/{split}/000{i}.png"), 12, 12, i as u32);

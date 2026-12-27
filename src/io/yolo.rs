@@ -44,8 +44,19 @@ const MASK_FOLDERS: [(&str, &str); 4] = [
 /// Names of class lists next to masks, besides [`CLASS_FILES`].
 const MASK_CLASS_FILES: [&str; 2] = ["labels.txt", "codes.txt"];
 
-/// Common endings added to mask stems in datasets without a `data.yaml`.
-const MASK_ENDINGS: [&str; 7] = ["_mask", "_L", "_label", "_labels", "_gt", "_seg", "-mask"];
+/// What datasets add to the name of an image to name its mask: `_L` is
+/// CamVid's, `_P` that of its copy for fastai, and `_segmentation` ISIC's.
+const MASK_ENDINGS: [&str; 9] = [
+    "_mask",
+    "-mask",
+    "_seg",
+    "_segmentation",
+    "_label",
+    "_labels",
+    "_gt",
+    "_L",
+    "_P",
+];
 
 pub(crate) fn load(path: &Path, opts: &LoadOptions) -> Result<Dataset> {
     let mut ds = if path.is_file() {
