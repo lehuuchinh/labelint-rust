@@ -103,6 +103,8 @@ labelint stats train.csv
 - `train.csv`, `val.csv` and `test.csv` in one folder are the splits of one
   dataset, and so are the values of a column named `split`. An image in two of
   them is a `split-leakage`.
+- Roboflow puts a `_classes.csv` next to the images in `train/`, `valid/` and
+  `test/`. Give the folder that holds the three, and each is a split.
 
 | Check | Example |
 | --- | --- |
