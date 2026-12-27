@@ -67,6 +67,18 @@ struct LabelMeShape {
     #[serde(default)]
     points: Vec<Vec<f64>>,
     shape_type: Option<String>,
+    group_id: Option<serde_json::Value>,
+}
+
+/// Key for grouping polygons of the same object; `null` and blank strings do
+/// not group.
+fn group_key(group_id: Option<&serde_json::Value>) -> Option<String> {
+    match group_id? {
+        serde_json::Value::Null => None,
+        serde_json::Value::String(s) if s.trim().is_empty() => None,
+        serde_json::Value::String(s) => Some(format!("s:{s}")),
+        other => Some(format!("v:{other}")),
+    }
 }
 
 /// What one file holds.
@@ -210,6 +222,7 @@ fn load_json(root: &Path, json_path: &Path, opts: &LoadOptions) -> Loaded {
         out.item.declared_size = Some((w.round() as u32, h.round() as u32));
     }
 
+    let mut groups: BTreeMap<(String, String), usize> = BTreeMap::new();
     for (k, shape) in parsed.shapes.unwrap_or_default().iter().enumerate() {
         let Some(label) = shape
             .label
@@ -231,8 +244,12 @@ fn load_json(root: &Path, json_path: &Path, opts: &LoadOptions) -> Loaded {
             out.unchecked.push((what, label.to_string()));
             continue;
         }
+        let gkey = (kind == "polygon")
+            .then(|| group_key(shape.group_id.as_ref()))
+            .flatten();
+        let keep_geom = opts.geometry || gkey.is_some();
         let (ann_shape, bbox, geometry, degenerate) =
-            match read_shape(kind, &shape.points, opts.geometry) {
+            match read_shape(kind, &shape.points, keep_geom) {
                 Ok(v) => v,
                 Err(reason) => {
                     out.issues.push(
@@ -245,6 +262,23 @@ fn load_json(root: &Path, json_path: &Path, opts: &LoadOptions) -> Loaded {
                     continue;
                 }
             };
+
+        if let Some(gkey) = gkey {
+            let key = (label.to_string(), gkey);
+            if let Some(&idx) = groups.get(&key) {
+                let ann = &mut out.item.annotations[idx];
+                ann.bbox.x0 = ann.bbox.x0.min(bbox.x0);
+                ann.bbox.y0 = ann.bbox.y0.min(bbox.y0);
+                ann.bbox.x1 = ann.bbox.x1.max(bbox.x1);
+                ann.bbox.y1 = ann.bbox.y1.max(bbox.y1);
+                if let (Some(dst), Some(src)) = (ann.geometry.as_deref_mut(), geometry) {
+                    dst.polygons.extend(src.polygons);
+                    ann.degenerate_polygon = polygon_is_degenerate(&dst.polygons, ann.bbox);
+                }
+                continue;
+            }
+            groups.insert(key, out.item.annotations.len());
+        }
 
         out.names.push(label.to_string());
         out.item.annotations.push(Annotation {
@@ -259,6 +293,13 @@ fn load_json(root: &Path, json_path: &Path, opts: &LoadOptions) -> Loaded {
             source_id: Some(k as i64 + 1),
             track: None,
         });
+    }
+    if !opts.geometry {
+        for ann in &mut out.item.annotations {
+            if ann.shape == Shape::Polygon {
+                ann.geometry = None;
+            }
+        }
     }
     out
 }
@@ -719,5 +760,63 @@ mod tests {
                 "not checked: line strips (1), lines (1), points (1), regions to ignore (1)"
             )]
         );
+    }
+
+    #[test]
+    fn joins_polygons_with_the_same_label_and_group_id() {
+        let dir = TempDir::new("group-id");
+        write(&dir, "a.jpg", "img");
+        write(
+            &dir,
+            "a.json",
+            r#"{
+                "version": "5.4.1",
+                "shapes": [
+                    {"label": "car", "points": [[10, 10], [30, 10], [30, 30]], "group_id": 1, "shape_type": "polygon"},
+                    {"label": "car", "points": [[50, 20], [80, 20], [80, 60]], "group_id": 1, "shape_type": "polygon"},
+                    {"label": "bus", "points": [[1, 1], [5, 1], [5, 5]], "group_id": 1, "shape_type": "polygon"},
+                    {"label": "car", "points": [[90, 10], [95, 10], [95, 20]], "group_id": null, "shape_type": "polygon"},
+                    {"label": "car", "points": [[1, 70], [20, 90]], "group_id": 1, "shape_type": "rectangle"},
+                    {"label": "car", "points": [[40, 70], [40, 80]], "group_id": 1, "shape_type": "circle"}
+                ],
+                "imagePath": "a.jpg",
+                "imageHeight": 100,
+                "imageWidth": 100
+            }"#,
+        );
+
+        let ds = load(
+            dir.path(),
+            &LoadOptions {
+                geometry: true,
+                ..LoadOptions::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(ds.issues, vec![]);
+        let anns = &ds.items[0].annotations;
+        assert_eq!(anns.len(), 5);
+        // The two car polygons with group_id 1 became one annotation with two rings.
+        assert_eq!(
+            anns[0].bbox,
+            BBox {
+                x0: 10.0,
+                y0: 10.0,
+                x1: 80.0,
+                y1: 60.0
+            }
+        );
+        assert_eq!(anns[0].geometry.as_ref().unwrap().polygons.len(), 2);
+        // Different label with same group_id, null group_id, rectangle, and circle stay separate.
+        assert_eq!(anns[1].shape, Shape::Polygon);
+        assert_eq!(anns[2].shape, Shape::Polygon);
+        assert_eq!(anns[3].shape, Shape::Box);
+        assert_eq!(anns[4].shape, Shape::Polygon);
+
+        // Without geometry, the merged box and count are still the same, and geometry stays None.
+        let ds_no_geom = load(dir.path(), &LoadOptions::default()).unwrap();
+        assert_eq!(ds_no_geom.items[0].annotations.len(), 5);
+        assert_eq!(ds_no_geom.items[0].annotations[0].bbox, anns[0].bbox);
+        assert!(ds_no_geom.items[0].annotations[0].geometry.is_none());
     }
 }
