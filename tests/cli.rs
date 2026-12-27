@@ -5289,6 +5289,7 @@ fn convert_cvat_video_to_mot_keeps_tracks() {
   <meta>
     <task>
       <size>2</size>
+      <stop_frame>9</stop_frame>
       <original_size><width>100</width><height>80</height></original_size>
       <labels><label><name>car</name></label></labels>
     </task>
@@ -5323,6 +5324,8 @@ fn convert_cvat_video_to_mot_keeps_tracks() {
     assert_eq!(first, frame_0);
     let labels = fs::read_to_string(out.path().join("seq/gt/labels.txt")).unwrap();
     assert_eq!(labels, "car\n");
+    let ini = fs::read_to_string(out.path().join("seq/seqinfo.ini")).unwrap();
+    assert!(ini.contains("seqLength=10\n"), "{ini}");
     let (code, stdout, stderr) = labelint(&["stats", s(out.path())]);
     assert_eq!(code, 0, "{stderr}");
     assert!(stdout.contains("1 track"), "{stdout}");
