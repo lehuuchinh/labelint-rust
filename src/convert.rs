@@ -672,9 +672,10 @@ struct CocoVideoOut<'a> {
 
 #[derive(Serialize)]
 struct CocoOut<'a> {
+    // First, because a reader may look for it at the start of the file.
+    images: Vec<CocoImageOut<'a>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     videos: Vec<CocoVideoOut<'a>>,
-    images: Vec<CocoImageOut<'a>>,
     annotations: Vec<CocoAnnotationOut>,
     categories: Vec<CocoCategoryOut<'a>>,
 }
@@ -773,7 +774,12 @@ fn coco_videos<'a>(items: impl Iterator<Item = &'a Item>) -> CocoVideos<'a> {
         let seq = frame.sequence.as_str();
         if !video_ids.contains_key(seq) {
             let id = videos.len() + 1;
-            let name = if seq.is_empty() { "seq" } else { seq };
+            // `train/MOT17-02` is `MOT17-02` in the file of `train`.
+            let name = seq
+                .strip_prefix(&item.split)
+                .and_then(|s| s.strip_prefix('/'))
+                .unwrap_or(seq);
+            let name = if name.is_empty() { "seq" } else { name };
             videos.push(CocoVideoOut { id, name });
             video_ids.insert(seq, id);
         }

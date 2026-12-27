@@ -5237,6 +5237,18 @@ fn convert_to_coco_writes_videos_and_frame_ids() {
         .collect();
     assert_eq!(images, [(1, 0), (1, 1), (1, 2), (2, 0), (2, 1)]);
 
+    // The file of a split names a video without the folder of the split.
+    let split = TempDir::new("mots-coco-split");
+    mot_video(&split, "train/v1", "1,7,10,10,20,40,1,1,1\n");
+    let split_out = TempDir::new("mots-coco-split-out");
+    let (mot, to) = (split.path().join("mot"), s(split_out.path()).to_string());
+    let (code, _, stderr) = labelint(&["convert", s(&mot), "--to", "coco", "--out", &to]);
+    assert_eq!(code, 0, "{stderr}");
+    let json =
+        fs::read_to_string(split_out.path().join("annotations/instances_train.json")).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(v["videos"], serde_json::json!([{"id": 1, "name": "v1"}]));
+
     // A dataset without videos writes neither videos nor video_id/frame_id.
     let img_dir = TempDir::new("yolo-coco-no-videos");
     img_dir.write("data.yaml", "train: images/train\nnames: [cat]\n");
