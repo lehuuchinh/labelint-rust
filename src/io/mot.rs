@@ -162,6 +162,14 @@ fn read_seqinfo(path: &Path) -> HashMap<String, String> {
         .collect()
 }
 
+/// The frame rate that the `seqinfo.ini` of a video gives, from the path of
+/// its `gt/gt.txt`.
+pub(crate) fn frame_rate(gt: &Path) -> Option<String> {
+    let info = gt.parent()?.parent()?.join("seqinfo.ini");
+    let rate = read_seqinfo(&info).remove("framerate")?;
+    rate.parse().is_ok_and(|r: f64| r > 0.0).then_some(rate)
+}
+
 /// One line of `gt.txt`.
 struct Row {
     frame: u64,

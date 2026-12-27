@@ -12,6 +12,10 @@
 //!
 //! Pascal VOC holds upright boxes only, so polygons and oriented boxes are
 //! written as their bounding box and keypoints are left out.
+//!
+//! MOT holds the videos of a MOT or CVAT for video dataset, again as upright
+//! boxes. They are not clipped, since MOT draws the whole of a person who is
+//! partly out of the picture.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
@@ -57,15 +61,16 @@ pub struct ConvertReport {
     pub images: usize,
     /// Objects written.
     pub annotations: usize,
-    /// Images skipped because their file or size is unknown.
+    /// Images skipped because their file or size is unknown, or, in MOT,
+    /// because they are no frame of a video.
     pub skipped_images: usize,
     /// Objects skipped (crowd for YOLO, undefined class, or empty after clipping).
     pub skipped_annotations: usize,
     /// Objects that were clipped to the image border.
     pub clipped: usize,
     /// Polygons written as their bounding box: in a YOLO pose dataset, whose
-    /// lines hold a box and keypoints only, and in Pascal VOC, whose objects
-    /// are upright boxes (there, oriented boxes are counted too).
+    /// lines hold a box and keypoints only, and in Pascal VOC and MOT, whose
+    /// objects are upright boxes (there, oriented boxes are counted too).
     pub polygons_reduced: usize,
     /// Boxes written as four-point polygons, because every line of a YOLO
     /// segmentation dataset must be a polygon.
@@ -75,8 +80,8 @@ pub struct ConvertReport {
     pub polygons_joined: usize,
     /// Labelled keypoints outside the image, written as not labelled.
     pub keypoints_cleared: usize,
-    /// Objects whose keypoints were left out, because Pascal VOC has no
-    /// place for them.
+    /// Objects whose keypoints were left out, because Pascal VOC and MOT have
+    /// no place for them.
     pub keypoints_dropped: usize,
     /// Images written under another name. Pascal VOC keeps every image in one
     /// folder, under a name without spaces. In a YOLO dataset, a folder named
@@ -86,6 +91,9 @@ pub struct ConvertReport {
     /// Tracks written to COCO under a new id, because the videos of the
     /// dataset count their tracks from the start again.
     pub tracks_renumbered: usize,
+    /// Videos written to MOT with 30 frames per second, because the dataset
+    /// does not give their frame rate.
+    pub frame_rates_unknown: usize,
     /// Files created.
     pub files_written: usize,
 }
@@ -97,6 +105,11 @@ pub struct ConvertReport {
 /// object is written as its box.
 pub fn convert(ds: &Dataset, opts: &ConvertOptions) -> Result<ConvertReport> {
     let out = &opts.out_dir;
+    if opts.target == Target::Mot && ds.items.iter().all(|i| i.frame.is_none()) {
+        return Err(Error::Invalid(String::from(
+            "MOT is a format for videos, and this dataset has none: convert to MOT from CVAT for video or MOT",
+        )));
+    }
     if out.exists() {
         let non_empty = fs::read_dir(out)
             .map_err(|e| Error::io(out, e))?
@@ -1129,143 +1142,120 @@ fn mot_sequence_dir(item: &Item) -> PathBuf {
     }
 }
 
-/// Writes one folder per video sequence with `gt/gt.txt`, `seqinfo.ini` and
-/// `gt/labels.txt`, keeping each object's track id.
+/// Writes a folder for each video with `gt/gt.txt`, `gt/labels.txt` and
+/// `seqinfo.ini`, keeping the track ids. The visibility of an object is
+/// written as 1, since labelint does not read it.
 fn to_mot(ds: &Dataset, opts: &ConvertOptions) -> Result<ConvertReport> {
-    let out = &opts.out_dir;
     let mut report = ConvertReport::default();
+    let from_mot = ds.format == Format::Mot;
 
-    let mut classes: Vec<_> = ds.classes.iter().collect();
-    classes.sort_by_key(|c| c.id);
-    // MOT `gt/labels.txt` numbers classes from 1 in line order.
-    let class_to_mot: HashMap<i64, i64> = classes
+    // A MOT dataset without `gt/labels.txt` has the class ids of MOT, where 7
+    // is a static person, so ids from MOT stay. Lines of `gt/labels.txt` count
+    // from 1, so the file is written only where that gives the same ids.
+    let class_ids: HashMap<i64, i64> = ds
+        .classes
         .iter()
-        .enumerate()
-        .map(|(i, c)| (c.id, i as i64 + 1))
+        .zip(1..)
+        .map(|(c, n)| (c.id, if from_mot { c.id } else { n }))
         .collect();
-    let labels_txt: String = classes.iter().map(|c| format!("{}\n", c.name)).collect();
+    let labels: String = if ds
+        .classes
+        .iter()
+        .zip(1..)
+        .all(|(c, n)| class_ids[&c.id] == n)
+    {
+        ds.classes.iter().map(|c| format!("{}\n", c.name)).collect()
+    } else {
+        String::new()
+    };
 
-    let mut sequences: BTreeMap<PathBuf, Vec<&Item>> = BTreeMap::new();
+    let mut videos: BTreeMap<PathBuf, Vec<(u64, &Item)>> = BTreeMap::new();
     for item in &ds.items {
-        sequences
-            .entry(mot_sequence_dir(item))
-            .or_default()
-            .push(item);
+        let Some(frame) = &item.frame else {
+            report.skipped_images += 1;
+            continue;
+        };
+        // MOT counts the frames from 1, and CVAT from 0.
+        let number = frame.number + u64::from(!from_mot);
+        let video = videos.entry(mot_sequence_dir(item)).or_default();
+        video.push((number, item));
     }
 
-    for (seq_rel, items) in sequences {
-        let seq_dir = out.join(&seq_rel);
-        let seq_name = seq_rel
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| String::from("seq"));
-        let ext = items
+    for (video, frames) in videos {
+        let dir = opts.out_dir.join(&video);
+        let ext = frames
             .iter()
-            .find_map(|item| {
-                Path::new(&item.rel_name)
-                    .extension()
-                    .or_else(|| item.image_path.extension())
-                    .map(|e| format!(".{}", e.to_string_lossy()))
-            })
-            .unwrap_or_else(|| String::from(".jpg"));
-        let seq_size = items.iter().find_map(|item| item.size());
-
+            .find_map(|(_, item)| item.image_path.extension())
+            .map_or(String::from("jpg"), |e| e.to_string_lossy().into_owned());
         let mut rows: Vec<(u64, i64, String)> = Vec::new();
-        let mut max_frame: u64 = 0;
-
-        for (idx, item) in items.iter().enumerate() {
-            let size = item.size();
-            if size.is_none()
-                && item
-                    .annotations
-                    .iter()
-                    .any(|a| a.space == Space::Normalized)
-            {
-                report.skipped_images += 1;
-                continue;
-            }
-            let frame_num = item.frame.as_ref().map_or(idx as u64 + 1, |f| f.number);
-            max_frame = max_frame.max(frame_num);
-
+        for &(number, item) in &frames {
             for ann in &item.annotations {
-                let (Some(&mot_class), Some(pb)) =
-                    (class_to_mot.get(&ann.class_id), ann.pixel_bbox(size))
+                let (Some(class), Some(bbox)) =
+                    (class_ids.get(&ann.class_id), ann.pixel_bbox(item.size()))
                 else {
                     report.skipped_annotations += 1;
                     continue;
                 };
-                let clipped = match size {
-                    Some((w, h)) => {
-                        let c = pb.clip(f64::from(w), f64::from(h));
-                        if round2_box(&c) != round2_box(&pb) {
-                            report.clipped += 1;
-                        }
-                        c
-                    }
-                    None => pb,
-                };
-                if clipped.width() <= 0.0 || clipped.height() <= 0.0 {
-                    report.skipped_annotations += 1;
-                    continue;
-                }
-                let geometry = ann.geometry.as_deref();
-                if geometry.is_some_and(|g| !g.polygons.is_empty())
-                    || matches!(ann.shape, Shape::Polygon | Shape::OrientedBox)
-                {
-                    report.polygons_reduced += 1;
-                }
-                if geometry.is_some_and(|g| !g.keypoints.is_empty()) {
-                    report.keypoints_dropped += 1;
-                }
-                let (x0, y0, x1, y1) = round2_box(&clipped);
-                let w = round2(x1 - x0);
-                let h = round2(y1 - y0);
+                let (x0, y0, x1, y1) = round2_box(&bbox);
+                let (w, h) = (round2(x1 - x0), round2(y1 - y0));
                 if w <= 0.0 || h <= 0.0 {
                     report.skipped_annotations += 1;
                     continue;
                 }
-                let track_id = ann.track.unwrap_or(-1);
-                let consider = u8::from(!ann.crowd);
-                let line =
-                    format!("{frame_num},{track_id},{x0},{y0},{w},{h},{consider},{mot_class},1\n");
-                rows.push((frame_num, track_id, line));
+                if matches!(ann.shape, Shape::Polygon | Shape::OrientedBox) {
+                    report.polygons_reduced += 1;
+                }
+                let geometry = ann.geometry.as_deref();
+                if geometry.is_some_and(|g| !g.keypoints.is_empty()) {
+                    report.keypoints_dropped += 1;
+                }
+                let track = ann.track.unwrap_or(-1);
+                // The flag is 0 for a box that evaluation ignores.
+                let flag = u8::from(!ann.crowd);
+                let row = format!("{number},{track},{x0},{y0},{w},{h},{flag},{class},1\n");
+                rows.push((number, track, row));
                 report.annotations += 1;
             }
-
             if opts.copy_images && item.image_exists {
-                let dest = seq_dir.join("img1").join(format!("{frame_num:06}{ext}"));
+                let dest = dir.join("img1").join(format!("{number:06}.{ext}"));
                 create_parent(&dest)?;
                 fs::copy(&item.image_path, &dest).map_err(|e| Error::io(&item.image_path, e))?;
                 report.files_written += 1;
             }
             report.images += 1;
         }
+        rows.sort_by_key(|&(number, track, _)| (number, track));
+        let gt: String = rows.into_iter().map(|(_, _, row)| row).collect();
 
-        rows.sort_by_key(|&(frame, track, _)| (frame, track));
-        let gt_txt: String = rows.into_iter().map(|(_, _, line)| line).collect();
-        let gt_path = seq_dir.join("gt").join("gt.txt");
-        create_parent(&gt_path)?;
-        fs::write(&gt_path, gt_txt).map_err(|e| Error::io(&gt_path, e))?;
-        report.files_written += 1;
+        let source = frames.iter().find_map(|(_, i)| i.label_path.as_deref());
+        let rate = source.filter(|_| from_mot).and_then(crate::io::frame_rate);
+        report.frame_rates_unknown += usize::from(rate.is_none());
+        let mut info = format!(
+            "[Sequence]\nname={}\nimDir=img1\nframeRate={}\nseqLength={}\n",
+            video.file_name().unwrap_or_default().to_string_lossy(),
+            rate.as_deref().unwrap_or("30"),
+            frames.iter().map(|(number, _)| *number).max().unwrap_or(0),
+        );
+        if let Some((w, h)) = frames.iter().find_map(|(_, item)| item.size()) {
+            info.push_str(&format!("imWidth={w}\nimHeight={h}\n"));
+        }
+        info.push_str(&format!("imExt=.{ext}\n"));
 
-        if !classes.is_empty() {
-            let labels_path = seq_dir.join("gt").join("labels.txt");
-            fs::write(&labels_path, &labels_txt).map_err(|e| Error::io(&labels_path, e))?;
+        let files = [
+            ("gt/gt.txt", gt),
+            ("gt/labels.txt", labels.clone()),
+            ("seqinfo.ini", info),
+        ];
+        for (name, text) in files {
+            if name == "gt/labels.txt" && text.is_empty() {
+                continue;
+            }
+            let path = dir.join(name);
+            create_parent(&path)?;
+            fs::write(&path, text).map_err(|e| Error::io(&path, e))?;
             report.files_written += 1;
         }
-
-        let mut ini = format!(
-            "[Sequence]\nname={seq_name}\nimDir=img1\nframeRate=30\nseqLength={max_frame}\n"
-        );
-        if let Some((w, h)) = seq_size {
-            ini.push_str(&format!("imWidth={w}\nimHeight={h}\n"));
-        }
-        ini.push_str(&format!("imExt={ext}\n"));
-        let ini_path = seq_dir.join("seqinfo.ini");
-        fs::write(&ini_path, ini).map_err(|e| Error::io(&ini_path, e))?;
-        report.files_written += 1;
     }
-
     Ok(report)
 }
 
@@ -1448,5 +1438,20 @@ mod tests {
             mot_sequence_dir(&with_frame("val", "../../etc")),
             PathBuf::from("val/etc")
         );
+    }
+
+    #[test]
+    fn mot_needs_videos() {
+        let mut ds = Dataset::new(Format::Yolo, PathBuf::new());
+        ds.items.push(Item::default());
+        let opts = ConvertOptions {
+            target: Target::Mot,
+            out_dir: std::env::temp_dir().join("labelint_mot_needs_videos"),
+            copy_images: false,
+            force: false,
+        };
+        let why = convert(&ds, &opts).unwrap_err().to_string();
+        assert!(why.contains("this dataset has none"), "{why}");
+        assert!(!opts.out_dir.exists());
     }
 }

@@ -19,6 +19,7 @@ use crate::error::{Error, Result};
 use crate::model::{BBox, Dataset, Format, display_path};
 use crate::rules::{Issue, Rule};
 
+pub(crate) use mot::frame_rate;
 pub(crate) use yolo::box_out_of_range;
 pub use yolo::{MAX_COORD, MIN_COORD, ParsedLine, img2label, parse_line as parse_yolo_line};
 

@@ -63,7 +63,7 @@ enum Command {
     Lint(Box<LintArgs>),
     /// Print dataset statistics
     Stats(StatsArgs),
-    /// Convert a dataset to YOLO, COCO or Pascal VOC
+    /// Convert a dataset to YOLO, COCO, Pascal VOC or MOT
     Convert(ConvertArgs),
     /// Write a stratified train/val/test split as Ultralytics image lists
     Split(SplitArgs),
@@ -1310,10 +1310,27 @@ fn convert(args: ConvertArgs) -> Result<ExitCode> {
         )?;
     }
     if r.skipped_images > 0 {
+        let why = match opts.target {
+            Target::Mot => "that are no frame of a video",
+            _ => "whose size is unknown (missing or unreadable file)",
+        };
         writeln!(
             out,
-            "  skipped: {} images whose size is unknown (missing or unreadable file)",
+            "  skipped: {} images {why}",
             group_digits(r.skipped_images)
+        )?;
+    }
+    if r.frame_rates_unknown > 0 {
+        writeln!(
+            out,
+            "  frame rate not in the dataset, written as 30 in seqinfo.ini: {} videos",
+            group_digits(r.frame_rates_unknown)
+        )?;
+    }
+    if opts.target == Target::Mot && ds.format == Format::Mot {
+        writeln!(
+            out,
+            "  the visibility of the objects was not kept, and is written as 1"
         )?;
     }
     if !args.copy_images {

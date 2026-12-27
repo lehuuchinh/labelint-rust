@@ -5153,29 +5153,65 @@ fn convert_cvat_video_to_mot_keeps_tracks() {
     </task>
   </meta>
   <track id="7" label="car">
-    <box frame="1" xtl="10" ytl="20" xbr="30" ybr="40" outside="0" occluded="0"/>
-    <box frame="2" xtl="12" ytl="20" xbr="32" ybr="40" outside="0" occluded="0"/>
+    <box frame="0" xtl="-6.5" ytl="20" xbr="30" ybr="40" outside="0" occluded="0"/>
+    <box frame="1" xtl="12" ytl="20" xbr="32" ybr="40" outside="0" occluded="0"/>
   </track>
 </annotations>"#,
     );
+    dir.png("images/frame_000000.png", 100, 80, 1);
+    dir.png("images/frame_000001.png", 100, 80, 2);
     let out = TempDir::new("cvat-to-mot-out");
-    let (code, _, stderr) = labelint(&[
+    let (code, summary, stderr) = labelint(&[
         "convert",
         s(&dir.path().join("annotations.xml")),
         "--to",
         "mot",
+        "--copy-images",
         "--out",
         s(out.path()),
     ]);
     assert_eq!(code, 0, "{stderr}");
+    assert!(summary.contains("written as 30"), "{summary}");
 
+    // CVAT counts the frames from 0 and MOT from 1, and MOT boxes go on past
+    // the border of the picture.
     let gt = fs::read_to_string(out.path().join("seq/gt/gt.txt")).unwrap();
-    assert_eq!(gt, "1,7,10,20,20,20,1,1,1\n2,7,12,20,20,20,1,1,1\n");
+    assert_eq!(gt, "1,7,-6.5,20,36.5,20,1,1,1\n2,7,12,20,20,20,1,1,1\n");
+    let first = fs::read(out.path().join("seq/img1/000001.png")).unwrap();
+    let frame_0 = fs::read(dir.path().join("images/frame_000000.png")).unwrap();
+    assert_eq!(first, frame_0);
     let labels = fs::read_to_string(out.path().join("seq/gt/labels.txt")).unwrap();
     assert_eq!(labels, "car\n");
     let (code, stdout, stderr) = labelint(&["stats", s(out.path())]);
     assert_eq!(code, 0, "{stderr}");
     assert!(stdout.contains("1 track"), "{stdout}");
+}
+
+#[test]
+fn convert_mot_to_mot_keeps_class_ids_and_the_frame_rate() {
+    let dir = TempDir::new("mot-ids");
+    mot_video(
+        &dir,
+        "v1",
+        "1,1,10,10,20,40,1,1,1\n1,2,50,10,20,40,0,7,0.5\n",
+    );
+    // MOT's own classes, of which 7 is a static person.
+    fs::remove_file(dir.path().join("mot/v1/gt/labels.txt")).unwrap();
+    let info = dir.path().join("mot/v1/seqinfo.ini");
+    let text = fs::read_to_string(&info).unwrap();
+    fs::write(&info, text.replace("frameRate=30", "frameRate=25")).unwrap();
+    let out = TempDir::new("mot-ids-out");
+    let mot = dir.path().join("mot");
+    let (code, summary, stderr) =
+        labelint(&["convert", s(&mot), "--to", "mot", "--out", s(out.path())]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(summary.contains("visibility"), "{summary}");
+    assert!(!summary.contains("frame rate"), "{summary}");
+    let gt = fs::read_to_string(out.path().join("v1/gt/gt.txt")).unwrap();
+    assert_eq!(gt, "1,1,10,10,20,40,1,1,1\n1,2,50,10,20,40,0,7,1\n");
+    assert!(!out.path().join("v1/gt/labels.txt").exists());
+    let info = fs::read_to_string(out.path().join("v1/seqinfo.ini")).unwrap();
+    assert!(info.contains("frameRate=25\n"), "{info}");
 }
 
 /// Writes a 12 x 12 mask: rows of 6 pixels with the first id, then the second.
