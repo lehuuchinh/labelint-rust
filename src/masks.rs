@@ -519,6 +519,9 @@ pub(crate) fn decode(path: &Path) -> Result<Pixels, String> {
     if bytes.starts_with(b"\x89PNG") {
         return decode_png(&bytes);
     }
+    if bytes.starts_with(b"GIF8") {
+        return decode_gif(&bytes);
+    }
     let bad = |e: &dyn std::fmt::Display| format!("cannot decode mask: {e}");
     let reader = ImageReader::new(Cursor::new(&bytes))
         .with_guessed_format()
@@ -619,6 +622,43 @@ fn decode_png(bytes: &[u8]) -> Result<Pixels, String> {
         values,
         lossy: None,
         colours,
+    })
+}
+
+/// Reads a GIF keeping each pixel's palette index as its class id.
+fn decode_gif(bytes: &[u8]) -> Result<Pixels, String> {
+    let bad = |e: gif::DecodingError| format!("cannot decode mask: {e}");
+    let mut decoder = gif::DecodeOptions::new()
+        .read_info(Cursor::new(bytes))
+        .map_err(bad)?;
+    let w = decoder.width();
+    let h = decoder.height();
+    let frame = decoder
+        .read_next_frame()
+        .map_err(bad)?
+        .ok_or_else(|| String::from("cannot decode mask: GIF has no frames"))?;
+    let values = if frame.left == 0 && frame.top == 0 && frame.width == w && frame.height == h {
+        frame.buffer.to_vec()
+    } else {
+        let mut canvas = vec![0u8; usize::from(w) * usize::from(h)];
+        let fw = usize::from(frame.width);
+        for (row, src) in frame.buffer.chunks_exact(fw).enumerate() {
+            let y = usize::from(frame.top) + row;
+            if y >= usize::from(h) {
+                break;
+            }
+            let x0 = usize::from(frame.left);
+            let copy_len = fw.min(usize::from(w).saturating_sub(x0));
+            let dst_start = y * usize::from(w) + x0;
+            canvas[dst_start..dst_start + copy_len].copy_from_slice(&src[..copy_len]);
+        }
+        canvas
+    };
+    Ok(Pixels {
+        size: (u32::from(w), u32::from(h)),
+        values: Values::Narrow(values),
+        lossy: None,
+        colours: 0,
     })
 }
 
@@ -792,6 +832,22 @@ mod tests {
         assert_eq!((red.colours, red.size), (2, (3, 1)));
         assert!(red.values.is_empty());
         assert!(decode_png(&rgb(&same)[..40]).is_err());
+    }
+
+    #[test]
+    fn gif_keeps_palette_indexes_as_class_ids() {
+        let mut out = Vec::new();
+        {
+            let palette = [0, 0, 0, 255, 255, 255];
+            let mut encoder = gif::Encoder::new(&mut out, 3, 1, &palette).unwrap();
+            let frame = gif::Frame::from_indexed_pixels(3, 1, vec![0, 1, 1], None);
+            encoder.write_frame(&frame).unwrap();
+        }
+        let pixels = decode_gif(&out).unwrap();
+        assert_eq!(pixels.size, (3, 1));
+        assert_eq!(pixels.colours, 0);
+        let ids: Vec<u16> = (0..3).map(|i| pixels.values.get(i)).collect();
+        assert_eq!(ids, [0, 1, 1]);
     }
 
     #[test]
