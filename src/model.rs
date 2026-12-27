@@ -351,6 +351,9 @@ pub struct Dataset {
     /// Frames where CVAT marked a track `outside="1"` (`(sequence, track_id, frame)`),
     /// so a gap there is intentional.
     pub track_outside: HashSet<(String, i64, u64)>,
+    /// Number of frames of each video sequence, when known from the source
+    /// (for example CVAT's `<stop_frame> + 1`).
+    pub video_lengths: HashMap<String, u64>,
     /// Problems found while loading.
     pub issues: Vec<Issue>,
 }
@@ -370,6 +373,7 @@ impl Dataset {
             mask_values: MaskValues::default(),
             items: Vec::new(),
             track_outside: HashSet::new(),
+            video_lengths: HashMap::new(),
             issues: Vec::new(),
         }
     }

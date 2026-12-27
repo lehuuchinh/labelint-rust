@@ -868,9 +868,9 @@ any new rule.
   `flip_idx` (#227) and track ids (#233) that survive `convert`, a faster
   search for moved copies (#235), fewer false copies among small images (#236)
   and the [introduction in Hindi](docs/i18n/README.hi.md) (#238); then
-  `convert --to mot` (#253), LabelMe objects in several parts (#250), CSV files
-  with a column for every class (#251) and masks whose names have an ending
-  (#252).
+  `convert --to mot` (#253, #264), LabelMe objects in several parts (#250), CSV
+  files with a column for every class (#251) and masks whose names have an
+  ending (#252).
 - [@suirindo](https://github.com/suirindo): `stats` counts label files without
   images and versions its JSON (#57).
 - [@Aadithya-kl](https://github.com/Aadithya-kl): `--diff` prints the planned
