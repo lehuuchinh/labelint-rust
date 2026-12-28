@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 
 use crate::error::{Error, Result};
 use crate::model::{BBox, Dataset, Format, display_path};
-use crate::rules::{Issue, Rule};
+use crate::rules::{Issue, Rule, Severity};
 
 pub(crate) use mot::frame_rate;
 pub(crate) use yolo::box_out_of_range;
@@ -54,7 +54,7 @@ pub fn load(path: &Path, opts: &LoadOptions) -> Result<Dataset> {
         Some(f) => f,
         None => detect_format(path)?,
     };
-    match format {
+    let ds = match format {
         Format::Yolo => yolo::load(path, opts),
         Format::Masks => yolo::load_masks(path, opts),
         Format::Coco => coco::load(path, opts),
@@ -66,7 +66,15 @@ pub fn load(path: &Path, opts: &LoadOptions) -> Result<Dataset> {
         Format::LabelStudio => labelstudio::load(path, opts),
         Format::LabelMe => labelme::load(path, opts),
         Format::Mot => mot::load(path, opts),
+    }?;
+    // A download that failed leaves such a folder. It must not pass as clean.
+    if ds.items.is_empty() && ds.issues.iter().all(|i| i.severity != Severity::Error) {
+        return Err(Error::Invalid(format!(
+            "there are no images in `{}`",
+            path.display()
+        )));
     }
+    Ok(ds)
 }
 
 /// Guesses the format of the dataset at `path`.

@@ -23,7 +23,7 @@ use crate::model::{
     Annotation, BBox, Class, Dataset, Format, Geometry, IMAGE_EXTENSIONS, Item, Shape, Space,
     display_path, is_image,
 };
-use crate::rules::{Issue, Rule};
+use crate::rules::{Issue, Rule, Severity};
 
 /// Split keys read from `data.yaml`, in order.
 const SPLIT_KEYS: [&str; 3] = ["train", "val", "test"];
@@ -360,6 +360,8 @@ fn load_yaml(yaml_path: &Path, opts: &LoadOptions, masks: bool) -> Result<Datase
     // Each source once: the split that read it first and its image count.
     let mut seen: HashMap<PathBuf, (&str, usize)> = HashMap::new();
     for key in SPLIT_KEYS {
+        let first_item = ds.items.len();
+        let mut empty = None;
         for entry in entries(&doc[key]) {
             found_split = true;
             let source = resolve_split_path(&root, &entry);
@@ -383,6 +385,14 @@ fn load_yaml(yaml_path: &Path, opts: &LoadOptions, masks: bool) -> Result<Datase
             let before = ds.items.len();
             add_source(&mut ds, &labels, key, &source, Some(&yaml_disp))?;
             seen.insert(id, (key, ds.items.len() - before));
+            if ds.items.len() == before && source.exists() {
+                empty.get_or_insert(source);
+            }
+        }
+        if let Some(source) = empty.filter(|_| ds.items.len() == first_item) {
+            let why = format!("`{}`, which holds no images", display_path(&source));
+            ds.issues
+                .push(split_not_found(key, &why).file(yaml_disp.clone()));
         }
     }
     if !found_split {
@@ -829,19 +839,25 @@ fn add_source(
             push_item(ds, item, issues);
         }
     } else {
-        let mut issue = Issue::new(
-            Rule::ImagesNotFound,
-            format!(
-                "split `{split}` points to `{}`, which does not exist",
-                display_path(source)
-            ),
-        );
+        let why = format!("`{}`, which does not exist", display_path(source));
+        let mut issue = split_not_found(split, &why);
         if let Some(y) = yaml {
             issue = issue.file(y);
         }
         ds.issues.push(issue);
     }
     Ok(())
+}
+
+/// Ultralytics does not start to train without the images of `train` and `val`.
+/// It needs those of `test` only for `split=test`.
+fn split_not_found(split: &str, points_to: &str) -> Issue {
+    let message = format!("split `{split}` points to {points_to}");
+    let mut issue = Issue::new(Rule::ImagesNotFound, message);
+    if split == "test" {
+        issue.severity = Severity::Warning;
+    }
+    issue
 }
 
 fn resolve_list_entry(root: &Path, list_dir: &Path, line: &str) -> PathBuf {
