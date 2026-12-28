@@ -5,6 +5,8 @@
 //! `train_labels.csv` and `test_labels.csv` side by side are the splits of one
 //! dataset, and so are a file in each of the folders `train/`, `valid/` and
 //! `test/` and the values of a `split` column.
+//!
+//! Open Images has the same columns, with the edges from 0 to 1.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -162,6 +164,21 @@ fn read_row(
     })
 }
 
+/// Whether the edges go from 0 to 1, as in Open Images, and are not pixels. Goes
+/// by what most of the boxes say, since a few can lie past the border.
+fn is_normalized(rows: &[Row]) -> bool {
+    let (mut parts, mut pixels) = (0, 0);
+    for (_, b) in rows.iter().filter_map(|r| r.object.as_ref()) {
+        let edges = [b.x0, b.y0, b.x1, b.y1];
+        if edges.iter().any(|e| *e > 2.0) {
+            pixels += 1;
+        } else if edges.iter().any(|e| e.fract() != 0.0) {
+            parts += 1;
+        }
+    }
+    parts > pixels
+}
+
 /// Adds the images of a file and their boxes, and to `names` the class of each
 /// box.
 fn read_table(
@@ -184,6 +201,11 @@ fn read_table(
         Ok(())
     });
 
+    let space = if is_normalized(&rows) {
+        Space::Normalized
+    } else {
+        Space::Pixel
+    };
     let some: Vec<&str> = rows.iter().take(50).map(|r| r.image.as_str()).collect();
     let images = find_images(file, &some, opts);
     let base = parent_dir(file);
@@ -223,7 +245,7 @@ fn read_table(
             ds.items[item].annotations.push(Annotation {
                 class_id: -1,
                 bbox: *bbox,
-                space: Space::Pixel,
+                space,
                 crowd: false,
                 shape: Shape::Box,
                 geometry: None,
@@ -389,6 +411,27 @@ mod tests {
             [("train", "a.jpg", vec![2]), ("val", "b.jpg", vec![3, 4])]
         );
         assert_eq!(classes(&ds), ["1", "2", "10"]);
+    }
+
+    #[test]
+    fn edges_from_0_to_1_are_parts_of_the_image() {
+        let space = |rows: &str| {
+            let csv = format!("ImageID,LabelName,XMin,XMax,YMin,YMax\n{rows}");
+            let dir = TempDir::new("boxes-parts", &[("boxes.csv", &csv), ("a.jpg", "")]);
+            let ds = load_dir(&dir);
+            let first = &ds.items[0].annotations[0];
+            (
+                first.space,
+                [first.bbox.x0, first.bbox.y0, first.bbox.x1, first.bbox.y1],
+            )
+        };
+        // Open Images. One box goes a little past the border, one is the whole
+        // image.
+        let parts = "a,/m/01,0.0125,0.5,0.25,0.75\na,/m/01,0.5,1.02,0,1\na,/m/01,0,1,0,1\n";
+        assert_eq!(space(parts), (Space::Normalized, [0.0125, 0.25, 0.5, 0.75]));
+        // Pixels, with a box without area and one in the corner.
+        let pixels = "a,cat,0,0,0,0\na,cat,0.5,1,0.5,1\na,cat,1.5,30,2,40\na,cat,3,9,3,9\n";
+        assert_eq!(space(pixels), (Space::Pixel, [0.0; 4]));
     }
 
     #[test]
