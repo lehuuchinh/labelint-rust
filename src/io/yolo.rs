@@ -145,6 +145,7 @@ fn mask_folders(dir: &Path) -> Option<MaskFolders> {
             images: images.to_string(),
             masks: masks.to_string(),
             ending: "",
+            allow_gif: true,
         };
         if sample.iter().any(|image| exact.find_mask(image).is_some()) {
             return Some(MaskFolders {
@@ -159,6 +160,7 @@ fn mask_folders(dir: &Path) -> Option<MaskFolders> {
                     images: images.to_string(),
                     masks: masks.to_string(),
                     ending,
+                    allow_gif: true,
                 };
                 let hits = sample
                     .iter()
@@ -345,6 +347,7 @@ fn load_yaml(yaml_path: &Path, opts: &LoadOptions, masks: bool) -> Result<Datase
             images: String::from("images"),
             masks: doc["masks_dir"].as_str().unwrap_or("masks").to_string(),
             ending: "",
+            allow_gif: false,
         }
     } else {
         Labels::Rows(LineFormat {
@@ -792,8 +795,13 @@ fn add_source(
         }
         match how {
             Labels::Rows(_) => report_orphan_labels(ds, source, &labels),
-            Labels::Masks { images, masks, .. } => {
-                report_orphan_masks(ds, source, (images, masks), &labels);
+            Labels::Masks {
+                images,
+                masks,
+                allow_gif,
+                ..
+            } => {
+                report_orphan_masks(ds, source, (images, masks), *allow_gif, &labels);
             }
         }
     } else if source.is_file() && extension(source).as_deref() == Some("txt") {
@@ -871,6 +879,7 @@ enum Labels {
         images: String,
         masks: String,
         ending: &'static str,
+        allow_gif: bool,
     },
 }
 
@@ -883,20 +892,25 @@ impl Labels {
             images,
             masks,
             ending,
+            allow_gif,
         } = self
         else {
             return None;
         };
         let mask = swap_dir(image, images, masks, false)?;
-        let others = IMAGE_EXTENSIONS.iter().filter(|ext| **ext != "png");
+        let others = IMAGE_EXTENSIONS
+            .iter()
+            .copied()
+            .filter(|ext| *ext != "png")
+            .chain(allow_gif.then_some("gif"));
         if ending.is_empty() {
-            return std::iter::once(&"png")
+            return std::iter::once("png")
                 .chain(others)
                 .map(|ext| mask.with_extension(ext))
                 .find(|p| p.is_file());
         }
         let stem = mask.file_stem()?.to_str()?;
-        std::iter::once(&"png")
+        std::iter::once("png")
             .chain(others)
             .map(|ext| mask.with_file_name(format!("{stem}{ending}.{ext}")))
             .find(|p| p.is_file())
@@ -985,6 +999,7 @@ fn report_orphan_masks(
     ds: &mut Dataset,
     image_dir: &Path,
     (images, masks): (&str, &str),
+    allow_gif: bool,
     known: &HashSet<PathBuf>,
 ) {
     let Some(mask_dir) = swap_dir(image_dir, images, masks, true) else {
@@ -994,7 +1009,8 @@ fn report_orphan_masks(
     let known: HashSet<PathBuf> = known.iter().map(|p| p.with_extension("")).collect();
     let source = display_path(image_dir);
     for p in walk_files(&mask_dir) {
-        if is_image(&p) && !known.contains(&p.with_extension("")) {
+        let is_mask = is_image(&p) || (allow_gif && extension(&p).as_deref() == Some("gif"));
+        if is_mask && !known.contains(&p.with_extension("")) {
             ds.issues.push(
                 Issue::new(
                     Rule::MissingImage,

@@ -132,6 +132,9 @@ enum FormatArg {
     ImageFolder,
     /// Classification labels in a CSV file next to an image folder
     Csv,
+    /// Object boxes in a CSV file (TensorFlow / Roboflow _annotations.csv)
+    #[value(name = "csvboxes")]
+    CsvBoxes,
     /// CVAT for images or video 1.1 (annotations.xml)
     Cvat,
     /// Label Studio JSON or JSON-MIN export
@@ -153,6 +156,7 @@ impl From<FormatArg> for Format {
             FormatArg::Masks => Format::Masks,
             FormatArg::ImageFolder => Format::ImageFolder,
             FormatArg::Csv => Format::Csv,
+            FormatArg::CsvBoxes => Format::CsvBoxes,
             FormatArg::Cvat => Format::Cvat,
             FormatArg::LabelStudio => Format::LabelStudio,
             FormatArg::LabelMe => Format::LabelMe,
@@ -439,10 +443,23 @@ fn main() -> ExitCode {
         Err(e) if is_broken_pipe(&e) => ExitCode::SUCCESS,
         Err(e) => {
             let red = color.palette(std::io::stderr().is_terminal()).error;
-            let _ = writeln!(std::io::stderr(), "{red}error{red:#}: {e:#}");
+            let _ = writeln!(std::io::stderr(), "{red}error{red:#}: {}", describe(&e));
             ExitCode::from(2)
         }
     }
+}
+
+/// An error and its causes, without those that the text before them names.
+fn describe(error: &anyhow::Error) -> String {
+    let mut text = String::new();
+    for cause in error.chain().map(ToString::to_string) {
+        if text.is_empty() {
+            text = cause;
+        } else if !text.ends_with(&cause) {
+            text = format!("{text}: {cause}");
+        }
+    }
+    text
 }
 
 fn is_broken_pipe(e: &anyhow::Error) -> bool {

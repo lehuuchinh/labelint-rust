@@ -55,7 +55,7 @@ raises `schema` and is listed in the changelog. Rule codes never change.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `format` | string | `yolo`, `coco`, `voc`, `cvat`, `labelstudio`, `labelme`, `mot` (tracking videos), `masks` (semantic segmentation), `imagefolder` (classification, one folder per class) or `csv` (classification, classes in a CSV file). |
+| `format` | string | `yolo`, `coco`, `voc`, `cvat`, `labelstudio`, `labelme`, `mot` (tracking videos), `masks` (semantic segmentation), `imagefolder` (classification, one folder per class), `csv` (classification, classes in a CSV file) or `csvboxes` (a row for every box in a CSV file). |
 | `images` | integer | Images checked. |
 | `annotations` | integer | Objects checked (0 for classification and masks). |
 | `classes` | integer | Classes in the class list. |

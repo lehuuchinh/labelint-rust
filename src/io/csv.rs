@@ -18,7 +18,7 @@ use crate::rules::{Issue, Rule};
 
 // Column names in lower case without spaces, `_` and `-`, the best ones first.
 /// Columns of images.
-const IMAGE_COLUMNS: [&str; 14] = [
+pub(super) const IMAGE_COLUMNS: [&str; 14] = [
     "image",
     "imagepath",
     "imagefile",
@@ -35,7 +35,7 @@ const IMAGE_COLUMNS: [&str; 14] = [
     "id",
 ];
 /// Columns with the one class of the image, taken whole.
-const CLASS_COLUMNS: [&str; 6] = [
+pub(super) const CLASS_COLUMNS: [&str; 6] = [
     "label",
     "class",
     "category",
@@ -72,37 +72,39 @@ struct Columns {
     split: Option<usize>,
 }
 
+/// The names of the columns in lower case, without spaces, `_` and `-`.
+pub(super) fn header_names(headers: &csv::StringRecord) -> Vec<String> {
+    headers
+        .iter()
+        .map(|h| {
+            let plain = h.chars().filter(|c| !matches!(c, ' ' | '_' | '-'));
+            plain.flat_map(char::to_lowercase).collect()
+        })
+        .collect()
+}
+
+/// The column with the first of the wanted names that there is.
+pub(super) fn find_header(names: &[String], wanted: &[&str]) -> Option<usize> {
+    wanted
+        .iter()
+        .find_map(|w| names.iter().position(|n| n == w))
+}
+
 impl Columns {
-    fn normalized_headers(headers: &csv::StringRecord) -> Vec<String> {
-        headers
-            .iter()
-            .map(|h| {
-                let plain = h.chars().filter(|c| !matches!(c, ' ' | '_' | '-'));
-                plain.flat_map(char::to_lowercase).collect()
-            })
-            .collect()
-    }
-
-    fn find_header(names: &[String], wanted: &[&str]) -> Option<usize> {
-        wanted
-            .iter()
-            .find_map(|w| names.iter().position(|n| n == w))
-    }
-
     fn image_and_split(
         headers: &csv::StringRecord,
     ) -> std::result::Result<(usize, Option<usize>), String> {
-        let names = Self::normalized_headers(headers);
-        if let Some(i) = Self::find_header(&names, &OBJECT_COLUMNS) {
+        let names = header_names(headers);
+        if let Some(i) = find_header(&names, &OBJECT_COLUMNS) {
             return Err(format!(
                 "has objects (column `{}`); labelint reads a CSV file with the class of each image, so convert this one to COCO, YOLO or Pascal VOC first",
                 &headers[i]
             ));
         }
-        let image = Self::find_header(&names, &IMAGE_COLUMNS).ok_or(
+        let image = find_header(&names, &IMAGE_COLUMNS).ok_or(
             "has no column of images; name it `image`, `filename`, `file`, `path` or `id`",
         )?;
-        let split = Self::find_header(&names, &["split", "subset"]);
+        let split = find_header(&names, &["split", "subset"]);
         Ok((image, split))
     }
 
@@ -111,11 +113,11 @@ impl Columns {
     /// unless `strict`.
     fn find(headers: &csv::StringRecord, strict: bool) -> std::result::Result<Columns, String> {
         let (image, split) = Self::image_and_split(headers)?;
-        let names = Self::normalized_headers(headers);
+        let names = header_names(headers);
         let other = (!strict && names.len() == 2).then(|| 1 - image);
-        let class = Self::find_header(&names, &CLASS_COLUMNS)
+        let class = find_header(&names, &CLASS_COLUMNS)
             .map(ClassColumns::Single)
-            .or_else(|| Self::find_header(&names, &CLASSES_COLUMNS).map(ClassColumns::Several))
+            .or_else(|| find_header(&names, &CLASSES_COLUMNS).map(ClassColumns::Several))
             .or(other.map(ClassColumns::Single))
             .ok_or("has no column of classes; name it `label`, `class`, `category` or `target` (or `labels` for several, separated by spaces)")?;
         Ok(Columns {
@@ -183,14 +185,14 @@ struct Table {
 }
 
 /// The text of a CSV file, without a byte order mark.
-fn text_of(path: &Path) -> Result<String> {
+pub(super) fn text_of(path: &Path) -> Result<String> {
     let bytes = fs::read(path).map_err(|e| Error::io(path, e))?;
     let text = String::from_utf8_lossy(&bytes);
     Ok(text.trim_start_matches('\u{feff}').to_string())
 }
 
 /// Reads the text with the separator that its first line has.
-fn reader(text: &str) -> csv::Reader<&[u8]> {
+pub(super) fn reader(text: &str) -> csv::Reader<&[u8]> {
     // Excel writes `;` where the comma is the decimal mark.
     let head = text.lines().next().unwrap_or_default();
     let separator = b",;\t"
@@ -217,52 +219,75 @@ fn columns_of(path: &Path, strict: bool) -> std::result::Result<Columns, String>
     columns_of_text(&text, strict)
 }
 
+/// Whether a CSV file has a column of images and one of classes.
+fn has_classes(path: &Path) -> bool {
+    columns_of(path, true).is_ok()
+}
+
 /// Whether `dir` directly contains a CSV file with a column of images and one
 /// of classes, or else has one in its split folders.
 pub(crate) fn looks_like(dir: &Path) -> bool {
     files_with_extension(dir, "csv")
         .take(10)
-        .any(|p| columns_of(&p, true).is_ok())
-        || split_folder_tables(dir).map_or(true, |t| !t.is_empty())
+        .any(|p| has_classes(&p))
+        || split_folder_tables(dir, has_classes).map_or(true, |t| !t.is_empty())
 }
 
 /// The name of a file or folder as one of the splits, or an empty one.
-fn split_name(name: &str) -> &'static str {
+pub(super) fn split_name(name: &str) -> &'static str {
     let known = SPLIT_NAMES.iter().find(|s| name.eq_ignore_ascii_case(s));
     known.copied().unwrap_or_default()
 }
 
-/// The split folders of `dir` (`train/`, `valid/`, ...), in the order of the
-/// splits.
-fn split_folders(dir: &Path) -> Vec<PathBuf> {
-    let mut folders: Vec<(usize, PathBuf)> = fs::read_dir(dir)
+/// The split that the name of a file tells: `train`, `train_labels` or
+/// `labels_train`, but not `train_test_split`.
+pub(super) fn split_in_name(stem: &str) -> &'static str {
+    let words = stem.split(['_', '-', '.', ' ']).map(split_name);
+    let mut splits = words.filter(|s| !s.is_empty());
+    match (splits.next(), splits.next()) {
+        (Some(split), None) => split,
+        _ => "",
+    }
+}
+
+/// Split folders directly under `dir` (`train/`, `valid/`, ...), in the order
+/// of `SPLIT_NAMES`.
+fn split_folders(dir: &Path) -> Vec<(&'static str, PathBuf)> {
+    let mut folders: Vec<(usize, &'static str, PathBuf)> = fs::read_dir(dir)
         .into_iter()
         .flatten()
         .flatten()
         .map(|e| e.path())
         .filter(|p| p.is_dir())
         .filter_map(|p| {
-            let name = p.file_name()?.to_string_lossy().into_owned();
+            let name = p.file_name()?.to_string_lossy();
             let rank = SPLIT_NAMES
                 .iter()
                 .position(|s| name.eq_ignore_ascii_case(s))?;
-            Some((rank, p))
+            Some((rank, SPLIT_NAMES[rank], p))
         })
         .collect();
-    folders.sort();
-    folders.into_iter().map(|(_, folder)| folder).collect()
+    folders.sort_by_key(|(rank, _, path)| (*rank, path.clone()));
+    folders
+        .into_iter()
+        .map(|(_, split, path)| (split, path))
+        .collect()
 }
 
-/// The CSV file with classes in each split folder of `dir`, in the order of
-/// the splits. Roboflow exports a `_classes.csv` in the folder of every split.
-/// A folder with more than one such file is an error that names them, as in a
+/// The CSV file that `is_table` takes in each split folder of `dir` (`train/`,
+/// `valid/`, ...), in the order of the splits. Roboflow exports a
+/// `_classes.csv` or an `_annotations.csv` in the folder of every split. A
+/// folder with more than one such file is an error that names them, as in a
 /// single folder.
-fn split_folder_tables(dir: &Path) -> Result<Vec<PathBuf>> {
+pub(super) fn split_folder_tables(
+    dir: &Path,
+    is_table: impl Fn(&Path) -> bool,
+) -> Result<Vec<PathBuf>> {
     let mut tables = Vec::new();
-    for folder in split_folders(dir) {
+    for (_, folder) in split_folders(dir) {
         let mut files: Vec<PathBuf> = files_with_extension(&folder, "csv")
             .take(10)
-            .filter(|f| columns_of(f, true).is_ok())
+            .filter(|f| is_table(f))
             .collect();
         files.sort();
         if !files.is_empty() {
@@ -272,7 +297,7 @@ fn split_folder_tables(dir: &Path) -> Result<Vec<PathBuf>> {
     Ok(tables)
 }
 
-fn stem(path: &Path) -> String {
+pub(super) fn stem(path: &Path) -> String {
     let stem = path.file_stem().unwrap_or_default();
     stem.to_string_lossy().into_owned()
 }
@@ -285,7 +310,7 @@ fn tables_in(dir: &Path) -> Result<Vec<PathBuf>> {
     let mut splits: Vec<PathBuf> = SPLIT_NAMES
         .iter()
         .flat_map(|s| files.iter().filter(|f| split_name(&stem(f)) == *s))
-        .filter(|f| columns_of(f, true).is_ok())
+        .filter(|f| has_classes(f))
         .cloned()
         .collect();
     if splits.is_empty() {
@@ -295,14 +320,10 @@ fn tables_in(dir: &Path) -> Result<Vec<PathBuf>> {
     if !splits.is_empty() {
         return Ok(splits);
     }
-    let labelled: Vec<PathBuf> = files
-        .iter()
-        .filter(|f| columns_of(f, true).is_ok())
-        .cloned()
-        .collect();
+    let labelled: Vec<PathBuf> = files.iter().filter(|f| has_classes(f)).cloned().collect();
     if labelled.is_empty() {
         // No file with classes here: one in each split folder, then.
-        let in_splits = split_folder_tables(dir)?;
+        let in_splits = split_folder_tables(dir, has_classes)?;
         if !in_splits.is_empty() {
             return Ok(in_splits);
         }
@@ -328,40 +349,12 @@ fn read_table(path: &Path, issues: &mut Vec<Issue>) -> Result<Table> {
         _ => Vec::new(),
     };
     let own_split = split_name(&stem(path));
-    let disp = display_path(path);
-
-    // A record starts where the last one ended, before any blank lines.
-    let line_of = |p: &csv::Position| {
-        let rest = text.as_bytes().get(p.byte() as usize..).unwrap_or_default();
-        let blank = rest.iter().take_while(|b| matches!(b, b'\r' | b'\n'));
-        p.line() as usize + blank.filter(|b| **b == b'\n').count()
-    };
     let mut rows = Vec::new();
-    let mut record = csv::StringRecord::new();
-    loop {
-        match reader.read_record(&mut record) {
-            Ok(false) => break,
-            Ok(true) => {}
-            Err(e) => {
-                let line = e.position().map(line_of);
-                let why = match e.kind() {
-                    csv::ErrorKind::UnequalLengths {
-                        expected_len, len, ..
-                    } => {
-                        format!("row has {len} cells, and the header {expected_len}")
-                    }
-                    _ => format!("row cannot be read: {e}"),
-                };
-                issues.push(Issue::new(Rule::ParseError, why).at(&disp, line));
-                continue;
-            }
-        }
-        let line = record.position().map_or(0, line_of);
+    each_row(&text, path, issues, |line, record| {
         let cell = |i: usize| record.get(i).unwrap_or_default();
         let image = cell(columns.image).replace('\\', "/");
         if image.is_empty() {
-            issues.push(Issue::new(Rule::ParseError, "row names no image").at(&disp, Some(line)));
-            continue;
+            return Err(String::from("row names no image"));
         }
         let mut classes: Vec<String> = match &columns.class {
             ClassColumns::Single(col) => {
@@ -391,7 +384,8 @@ fn read_table(path: &Path, issues: &mut Vec<Issue>) -> Result<Table> {
                 _ => own_split.to_string(),
             },
         });
-    }
+        Ok(())
+    });
     Ok(Table {
         path: path.to_path_buf(),
         rows,
@@ -399,9 +393,52 @@ fn read_table(path: &Path, issues: &mut Vec<Issue>) -> Result<Table> {
     })
 }
 
+/// Hands every row below the header to `read`, with its line. A row that
+/// cannot be read, or that `read` refuses, is a `parse-error`.
+pub(super) fn each_row(
+    text: &str,
+    path: &Path,
+    issues: &mut Vec<Issue>,
+    mut read: impl FnMut(usize, &csv::StringRecord) -> std::result::Result<(), String>,
+) {
+    let disp = display_path(path);
+    // A record starts where the last one ended, before any blank lines.
+    let line_of = |p: &csv::Position| {
+        let rest = text.as_bytes().get(p.byte() as usize..).unwrap_or_default();
+        let blank = rest.iter().take_while(|b| matches!(b, b'\r' | b'\n'));
+        p.line() as usize + blank.filter(|b| **b == b'\n').count()
+    };
+    let mut reader = reader(text);
+    let mut record = csv::StringRecord::new();
+    loop {
+        let (line, why) = match reader.read_record(&mut record) {
+            Ok(false) => break,
+            Ok(true) => {
+                let line = record.position().map_or(0, line_of);
+                match read(line, &record) {
+                    Ok(()) => continue,
+                    Err(why) => (Some(line), why),
+                }
+            }
+            Err(e) => {
+                let why = match e.kind() {
+                    csv::ErrorKind::UnequalLengths {
+                        expected_len, len, ..
+                    } => {
+                        format!("row has {len} cells, and the header {expected_len}")
+                    }
+                    _ => format!("row cannot be read: {e}"),
+                };
+                (e.position().map(line_of), why)
+            }
+        };
+        issues.push(Issue::new(Rule::ParseError, why).at(&disp, line));
+    }
+}
+
 /// The images below a folder, by the names that a row may give them.
-struct Images {
-    dir: PathBuf,
+pub(super) struct Images {
+    pub(super) dir: PathBuf,
     files: Vec<PathBuf>,
     /// By path in the folder and by file name.
     names: HashMap<String, usize>,
@@ -451,43 +488,75 @@ impl Images {
             .or_else(|| self.stems.get(last))?;
         Some(&self.files[*i])
     }
+
+    /// Where the image a row means is or should be, and whether it is there.
+    /// `base` is the folder of the CSV file.
+    pub(super) fn locate(&self, base: &Path, name: &str) -> (PathBuf, bool) {
+        if let Some(path) = self.find(name) {
+            return (path.to_path_buf(), true);
+        }
+        // Outside the folder, or in other letter case where that works.
+        let dirs = [self.dir.as_path(), base];
+        let found = dirs.iter().map(|d| d.join(name)).find(|p| p.is_file());
+        let exists = found.is_some();
+        (found.unwrap_or_else(|| self.dir.join(name)), exists)
+    }
 }
 
-/// The folder of a table's images: the given one, or else the first folder of
-/// the usual layouts with one of its images: named like the CSV file, or
-/// `images`, or the one of the CSV file itself.
-fn find_images(table: &Table, opts: &LoadOptions) -> Images {
+/// Reports the images that do not exist, each on its line, or once when there
+/// is not a single one: then the folder is wrong and not every row.
+pub(super) fn report_missing(
+    ds: &mut Dataset,
+    file: &Path,
+    missing: Vec<Issue>,
+    images: usize,
+    example: &str,
+) {
+    if missing.is_empty() || missing.len() < images {
+        ds.issues.extend(missing);
+        return;
+    }
+    let message = format!(
+        "none of the {images} images can be found, for example `{example}`; pass their folder with --images"
+    );
+    ds.issues
+        .push(Issue::new(Rule::ImagesNotFound, message).file(display_path(file)));
+}
+
+/// The images that a CSV file names some of: those of the given folder, or else
+/// of the first folder of the usual layouts with one of them: named like the
+/// file or its split, or `images`, or the one of the file itself.
+pub(super) fn find_images(csv: &Path, some: &[&str], opts: &LoadOptions) -> Images {
     if let Some(dir) = &opts.images_dir {
         return Images::new(dir.clone());
     }
-    let base = parent_dir(&table.path);
-    let stem = stem(&table.path);
-    let dirs = [
-        base.join(&stem),
-        base.join(format!("{stem}_images")),
-        base.join("images").join(&stem),
-        base.join("images"),
-        base.clone(),
-    ];
+    let base = parent_dir(csv);
+    let stem = stem(csv);
+    let mut dirs = Vec::new();
+    for name in [stem.as_str(), split_in_name(&stem)] {
+        if !name.is_empty() {
+            dirs.push(base.join(name));
+            dirs.push(base.join(format!("{name}_images")));
+            dirs.push(base.join("images").join(name));
+        }
+    }
+    dirs.extend([base.join("images"), base.clone()]);
     let mut dirs = dirs.into_iter().filter(|d| d.is_dir()).map(Images::new);
-    dirs.find(|images| {
-        let mut rows = table.rows.iter().take(50);
-        rows.any(|row| images.find(&row.image).is_some())
-    })
-    .unwrap_or_else(|| Images {
-        dir: base.join(&stem),
-        files: Vec::new(),
-        names: HashMap::new(),
-        stems: HashMap::new(),
-    })
+    dirs.find(|images| some.iter().any(|name| images.find(name).is_some()))
+        .unwrap_or_else(|| Images {
+            dir: base.join(&stem),
+            files: Vec::new(),
+            names: HashMap::new(),
+            stems: HashMap::new(),
+        })
 }
 
-/// The images that the other CSV files next to `tables`, or in the folders
-/// `more`, name, such as those of `test.csv`, which has no classes.
-fn named_elsewhere(tables: &[Table], more: &[PathBuf]) -> HashSet<String> {
+/// The images that the other CSV files next to `tables` (or in `extra_dirs`)
+/// name, such as those of `test.csv`, which has no classes.
+fn named_elsewhere(tables: &[Table], extra_dirs: &[PathBuf]) -> HashSet<String> {
     let mut out = HashSet::new();
     let mut dirs: BTreeSet<PathBuf> = tables.iter().map(|t| parent_dir(&t.path)).collect();
-    dirs.extend(more.iter().cloned());
+    dirs.extend(extra_dirs.iter().cloned());
     for file in dirs.iter().flat_map(|d| files_with_extension(d, "csv")) {
         if tables.iter().any(|t| t.path == file) {
             continue;
@@ -514,12 +583,10 @@ fn named_elsewhere(tables: &[Table], more: &[PathBuf]) -> HashSet<String> {
     out
 }
 
-/// The classes in the order of their ids: sorted, as numbers when all are.
-fn sorted_classes(tables: &[Table]) -> Vec<String> {
-    let rows = tables.iter().flat_map(|t| &t.rows);
-    let names: BTreeSet<&str> = rows
-        .flat_map(|r| r.classes.iter().map(String::as_str))
-        .collect();
+/// The names of classes in the order of their ids: sorted, as numbers when all
+/// are.
+pub(super) fn sorted_names<'a>(names: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let names: BTreeSet<&str> = names.collect();
     let mut names: Vec<&str> = names.into_iter().collect();
     if names.iter().all(|n| n.parse::<i64>().is_ok()) {
         names.sort_by_key(|n| n.parse::<i64>().unwrap_or_default());
@@ -532,7 +599,9 @@ fn sorted_classes(tables: &[Table]) -> Vec<String> {
 fn table_classes(tables: &[Table]) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
     let columns = tables.iter().flat_map(|t| t.header_classes.iter().cloned());
-    for name in columns.chain(sorted_classes(tables)) {
+    let rows = tables.iter().flat_map(|t| &t.rows);
+    let used = rows.flat_map(|r| r.classes.iter().map(String::as_str));
+    for name in columns.chain(sorted_names(used)) {
         if !names.contains(&name) {
             names.push(name);
         }
@@ -554,7 +623,7 @@ pub(crate) fn load(path: &Path, opts: &LoadOptions) -> Result<Dataset> {
     } else {
         parent_dir(&files[0])
     };
-    let mut ds = Dataset::new(Format::Csv, root);
+    let mut ds = Dataset::new(Format::Csv, root.clone());
     let mut tables = Vec::new();
     for file in &files {
         let mut table = read_table(file, &mut ds.issues)?;
@@ -579,7 +648,9 @@ pub(crate) fn load(path: &Path, opts: &LoadOptions) -> Result<Dataset> {
     let mut folders: Vec<Images> = Vec::new();
     let mut listed: HashSet<PathBuf> = HashSet::new();
     for table in &tables {
-        let images = find_images(table, opts);
+        let rows = table.rows.iter().take(50);
+        let some: Vec<&str> = rows.map(|r| r.image.as_str()).collect();
+        let images = find_images(&table.path, &some, opts);
         add_rows(&mut ds, table, &images, &ids, &mut listed);
         if !folders.iter().any(|f| f.dir == images.dir) {
             folders.push(images);
@@ -587,7 +658,7 @@ pub(crate) fn load(path: &Path, opts: &LoadOptions) -> Result<Dataset> {
     }
     add_unlisted(&mut ds, &tables, &folders, &listed);
     if in_splits {
-        add_unlabelled_splits(&mut ds, path, &tables, &listed);
+        add_unlabelled_splits(&mut ds, &tables, &listed);
     }
 
     ds.classes = names
@@ -612,21 +683,11 @@ fn add_rows(
 ) {
     let disp = display_path(&table.path);
     let base = parent_dir(&table.path);
-    // Without a single image, the folder is wrong and not every row.
-    let mut found_any = false;
     let first_item = ds.items.len();
     let mut missing = Vec::new();
     let mut seen: HashMap<(&str, PathBuf), &Row> = HashMap::new();
     for row in &table.rows {
-        let found = images.find(&row.image).map(Path::to_path_buf).or_else(|| {
-            // Outside the folder, or in other letter case where that works.
-            let dirs = [&images.dir, &base];
-            dirs.iter()
-                .map(|d| d.join(&row.image))
-                .find(|p| p.is_file())
-        });
-        let exists = found.is_some();
-        let path = found.unwrap_or_else(|| images.dir.join(&row.image));
+        let (path, exists) = images.locate(&base, &row.image);
         let at = |rule: Rule, message: String| Issue::new(rule, message).at(&disp, Some(row.line));
 
         if let Some(first) = seen.get(&(row.split.as_str(), path.clone())) {
@@ -660,7 +721,6 @@ fn add_rows(
 
         let item = ds.items.len();
         if exists {
-            found_any = true;
             listed.insert(path.clone());
         } else {
             let message = format!("image `{}` does not exist", display_path(&path));
@@ -693,20 +753,9 @@ fn add_rows(
             ..Item::default()
         });
     }
-    if found_any || missing.is_empty() {
-        ds.issues.extend(missing);
-    } else {
-        ds.issues.push(
-            Issue::new(
-                Rule::ImagesNotFound,
-                format!(
-                    "none of the {} images can be found, for example `{}`; pass their folder with --images",
-                    ds.items.len() - first_item,
-                    table.rows[0].image
-                ),
-            )
-            .file(disp),
-        );
+    if let Some(row) = table.rows.first() {
+        let images = ds.items.len() - first_item;
+        report_missing(ds, &table.path, missing, images, &row.image);
     }
 }
 
@@ -749,37 +798,34 @@ fn add_unlisted(ds: &mut Dataset, tables: &[Table], folders: &[Images], listed: 
     }
 }
 
-/// Adds the images of the split folders of `dir` that have no CSV file with
-/// classes, as images without a class. Not those of `test/`, which often has
-/// no labels, as `test.csv` often has no classes, and not the images that
-/// another CSV file names.
-fn add_unlabelled_splits(
-    ds: &mut Dataset,
-    dir: &Path,
-    tables: &[Table],
-    listed: &HashSet<PathBuf>,
-) {
-    let labelled: HashSet<PathBuf> = tables.iter().map(|t| parent_dir(&t.path)).collect();
-    let folders: Vec<PathBuf> = split_folders(dir)
+/// When a dataset has a CSV file with classes in at least one split folder,
+/// images in other split folders without one (except `test`, which is often
+/// unlabelled) are added as `missing-label` unless another CSV file names them.
+fn add_unlabelled_splits(ds: &mut Dataset, tables: &[Table], listed: &HashSet<PathBuf>) {
+    let covered: HashSet<PathBuf> = tables.iter().map(|t| parent_dir(&t.path)).collect();
+    let folders: Vec<(&'static str, PathBuf)> = split_folders(&ds.root)
         .into_iter()
-        .filter(|f| !labelled.contains(f))
-        .filter(|f| split_name(&f.file_name().unwrap_or_default().to_string_lossy()) != "test")
+        .filter(|(split, folder)| *split != "test" && !covered.contains(folder))
         .collect();
     if folders.is_empty() {
         return;
     }
-    let elsewhere = named_elsewhere(tables, &folders);
-    for folder in folders {
-        let split = split_name(&folder.file_name().unwrap_or_default().to_string_lossy());
-        for file in walk_files(&folder).iter().filter(|f| is_image(f)) {
+    let mut extra_dirs: Vec<PathBuf> = folders.iter().map(|(_, f)| f.clone()).collect();
+    extra_dirs.push(ds.root.clone());
+    let elsewhere = named_elsewhere(tables, &extra_dirs);
+    for (split, folder) in folders {
+        let images = Images::new(folder);
+        for file in &images.files {
+            if listed.contains(file) {
+                continue;
+            }
             let name = display_path(Path::new(file.file_name().unwrap_or_default()));
-            let known = elsewhere.contains(&name) || elsewhere.contains(&stem(file));
-            if known || listed.contains(file) {
+            if elsewhere.contains(&name) || elsewhere.contains(&stem(file)) {
                 continue;
             }
             ds.items.push(Item {
                 split: split.to_string(),
-                rel_name: display_path(file.strip_prefix(&folder).unwrap_or(file)),
+                rel_name: display_path(file.strip_prefix(&images.dir).unwrap_or(file)),
                 image_path: file.clone(),
                 image_exists: true,
                 label_missing: true,
@@ -790,15 +836,15 @@ fn add_unlabelled_splits(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    struct TempDir(PathBuf);
+    pub(crate) struct TempDir(pub(crate) PathBuf);
 
     impl TempDir {
         /// A folder with these files; pictures get the text `img`.
-        fn new(name: &str, files: &[(&str, &str)]) -> Self {
+        pub(crate) fn new(name: &str, files: &[(&str, &str)]) -> Self {
             static SEQ: AtomicUsize = AtomicUsize::new(0);
             let n = SEQ.fetch_add(1, Ordering::Relaxed);
             let path = std::env::temp_dir()
@@ -824,12 +870,12 @@ mod tests {
         }
     }
 
-    fn issues(ds: &Dataset) -> Vec<(Rule, Option<usize>, &str)> {
+    pub(crate) fn issues(ds: &Dataset) -> Vec<(Rule, Option<usize>, &str)> {
         let all = ds.issues.iter();
         all.map(|i| (i.rule, i.line, i.message.as_str())).collect()
     }
 
-    fn classes(ds: &Dataset) -> Vec<&str> {
+    pub(crate) fn classes(ds: &Dataset) -> Vec<&str> {
         ds.classes.iter().map(|c| c.name.as_str()).collect()
     }
 

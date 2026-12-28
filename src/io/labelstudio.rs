@@ -20,15 +20,27 @@ use crate::model::{
 use crate::rules::{Issue, Rule};
 
 /// Whether the JSON file is a list of Label Studio tasks. A COCO file is an
-/// object, and a file of COCO results is a list too.
+/// object. A file of COCO results is a list too, and so is one of Create ML,
+/// with the `coordinates` of every box.
 pub(crate) fn is_label_studio(path: &Path) -> bool {
     super::file_start(path).is_some_and(|s| {
         s.trim_start().starts_with('[')
             && !s.contains("\"category_id\"")
+            && !is_create_ml(&s)
             && ["\"annotations\"", "\"completions\"", "\"data\"", "labels\""]
                 .iter()
                 .any(|key| s.contains(key))
     })
+}
+
+/// Whether a JSON file that starts like this is one of Create ML:
+/// `[{"image": "a.jpg", "annotations": [{"label": "cat", "coordinates": ...`.
+pub(crate) fn is_create_ml(start: &str) -> bool {
+    start.trim_start().starts_with('[')
+        && start.contains("\"coordinates\"")
+        && start.contains("\"label\"")
+        && !start.contains("\"data\"")
+        && !start.contains("labels\"")
 }
 
 /// The Label Studio exports directly in `dir`.

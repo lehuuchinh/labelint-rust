@@ -2329,6 +2329,51 @@ fn checks_and_converts_a_label_studio_export() {
 }
 
 #[test]
+fn a_label_studio_box_far_outside_the_image_is_reported() {
+    let dir = TempDir::new("label-studio-outside");
+    dir.png("a.png", 100, 100, 1);
+    dir.write(
+        "export.json",
+        r#"[{"id": 1, "image": "a.png", "label": [{"x": 90, "y": 10, "width": 120, "height": 20,
+            "original_width": 100, "original_height": 100, "rectanglelabels": ["cat"]}]}]"#,
+    );
+    let (_, report) = json_lint(&[s(dir.path())]);
+    assert_eq!(
+        messages(&report),
+        [
+            "box-out-of-bounds: task 1, region 1 on `a.png`: box [90, 10, 210, 30] extends 110 px beyond the 100x100 image"
+        ]
+    );
+}
+
+#[test]
+fn json_files_of_other_tools_are_errors_that_name_them() {
+    let dir = TempDir::new("json-lists");
+    // As Roboflow exports it. It was taken for a Label Studio project without
+    // boxes, and nothing was wrong with it.
+    dir.png("train/a.png", 100, 100, 1);
+    dir.write(
+        "train/_annotations.createml.json",
+        r#"[{"image": "a.png", "annotations": [
+            {"label": "cat", "coordinates": {"x": 40, "y": 40, "width": 30, "height": 20}}]}]"#,
+    );
+    dir.write(
+        "results.json",
+        r#"[{"image_id": 1, "category_id": 1, "bbox": [1, 2, 3, 4], "score": 0.5}]"#,
+    );
+    dir.write("broken.json", r#"{"images": 3}"#);
+    for (path, why) in [
+        ("train", "is a file of Create ML"),
+        ("results.json", "holds a list"),
+        ("broken.json", "expected a sequence"),
+    ] {
+        let (code, _, stderr) = labelint(&["lint", s(&dir.path().join(path))]);
+        assert_eq!(code, 2, "{stderr}");
+        assert_eq!(stderr.matches(why).count(), 1, "{stderr}");
+    }
+}
+
+#[test]
 fn stats_and_rules_commands() {
     let dir = TempDir::new("stats");
     clean_yolo(&dir);
@@ -4872,6 +4917,40 @@ fn csv_classes_in_the_folder_of_every_split() {
 }
 
 #[test]
+fn csv_split_folder_without_labels_reports_missing_label() {
+    let dir = TempDir::new("csv-split-missing");
+    dir.png("train/a.png", 32, 32, 1);
+    dir.write("train/_classes.csv", "filename, cat, dog\na.png, 1, 0\n");
+    dir.png("valid/b.png", 32, 32, 1);
+    dir.png("valid/c.png", 32, 32, 2);
+    dir.write("test.csv", "filename\nc.png\n");
+    dir.png("test/d.png", 32, 32, 3);
+
+    let (code, report) = json_lint(&[s(dir.path()), "--deep"]);
+    assert_eq!(code, 1, "{report:#}");
+    assert_eq!(report["summary"]["format"], "csv");
+    // `valid/b.png` is missing a label (and leaks from `train/a.png`); `valid/c.png`
+    // is named in `test.csv` so it is left out; `test/d.png` is in `test/` so it
+    // is left alone.
+    let missing_files: Vec<&str> = report["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|i| i["rule"] == "missing-label")
+        .map(|i| i["file"].as_str().unwrap())
+        .collect();
+    assert_eq!(missing_files.len(), 1, "{missing_files:?}");
+    assert!(
+        missing_files[0].ends_with("valid/b.png"),
+        "{missing_files:?}"
+    );
+    assert!(
+        rules_of(&report).contains(&"split-leakage".to_string()),
+        "{report:#}"
+    );
+}
+
+#[test]
 fn csv_split_folder_without_classes() {
     // `valid/` has no `_classes.csv`, and `test/` none either.
     let dir = TempDir::new("csv-splits-unlabelled");
@@ -4903,7 +4982,7 @@ fn csv_split_folder_without_classes() {
     assert!(unlabelled[0].ends_with("valid/c.png"), "{unlabelled:?}");
     assert_eq!(
         find(&report, "missing-label")["message"],
-        "the folder of the image has no CSV file with classes, so it has no class"
+        "split folder has no CSV file with classes, so this image has no class"
     );
     let message = find(&report, "split-leakage")["message"].as_str().unwrap();
     assert!(
@@ -5251,6 +5330,70 @@ fn convert_to_coco_numbers_the_tracks_of_several_videos() {
 }
 
 #[test]
+fn convert_to_coco_writes_videos_and_frame_ids() {
+    let dir = TempDir::new("mots-coco-videos");
+    mot_video(&dir, "v1", "1,7,10,10,20,40,1,1,1\n3,7,12,10,20,40,1,1,1\n");
+    mot_video(&dir, "v2", "1,7,50,50,20,40,1,1,1\n");
+    let out = TempDir::new("mots-coco-videos-out");
+    let (_, _) = mot_to_coco(&dir, &out);
+    let json = fs::read_to_string(out.path().join("annotations/instances_all.json")).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(
+        v["videos"],
+        serde_json::json!([
+            {"id": 1, "name": "v1"},
+            {"id": 2, "name": "v2"},
+        ])
+    );
+    let images: Vec<_> = v["images"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| {
+            (
+                i["video_id"].as_u64().unwrap(),
+                i["frame_id"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(images, [(1, 0), (1, 1), (1, 2), (2, 0), (2, 1)]);
+
+    // The file of a split names a video without the folder of the split.
+    let split = TempDir::new("mots-coco-split");
+    mot_video(&split, "train/v1", "1,7,10,10,20,40,1,1,1\n");
+    let split_out = TempDir::new("mots-coco-split-out");
+    let (mot, to) = (split.path().join("mot"), s(split_out.path()).to_string());
+    let (code, _, stderr) = labelint(&["convert", s(&mot), "--to", "coco", "--out", &to]);
+    assert_eq!(code, 0, "{stderr}");
+    let json =
+        fs::read_to_string(split_out.path().join("annotations/instances_train.json")).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(v["videos"], serde_json::json!([{"id": 1, "name": "v1"}]));
+
+    // A dataset without videos writes neither videos nor video_id/frame_id.
+    let img_dir = TempDir::new("yolo-coco-no-videos");
+    img_dir.write("data.yaml", "train: images/train\nnames: [cat]\n");
+    img_dir.png("images/train/a.png", 20, 20, 1);
+    img_dir.write("labels/train/a.txt", "0 0.5 0.5 0.4 0.4\n");
+    let img_out = TempDir::new("yolo-coco-no-videos-out");
+    let (code, _, stderr) = labelint(&[
+        "convert",
+        s(img_dir.path()),
+        "--to",
+        "coco",
+        "--out",
+        s(img_out.path()),
+    ]);
+    assert_eq!(code, 0, "{stderr}");
+    let plain =
+        fs::read_to_string(img_out.path().join("annotations/instances_train.json")).unwrap();
+    let pv: serde_json::Value = serde_json::from_str(&plain).unwrap();
+    assert!(pv.get("videos").is_none());
+    assert!(pv["images"][0].get("video_id").is_none());
+    assert!(pv["images"][0].get("frame_id").is_none());
+}
+
+#[test]
 fn convert_to_mot_keeps_tracks_and_round_trips() {
     let dir = TempDir::new("mot-to-mot");
     mot_video(
@@ -5586,6 +5729,28 @@ fn masks_with_name_endings_work_without_data_yaml() {
         ["missing-image", "missing-label"],
         "{report:#}"
     );
+}
+
+#[test]
+fn gif_masks_are_read_without_data_yaml() {
+    let dir = TempDir::new("carvana-gif");
+    dir.png("images/fff9b3a5373f_01.jpg", 12, 12, 1);
+    let mut gif_bytes = Vec::new();
+    {
+        let palette = [0, 0, 0, 255, 255, 255];
+        let mut encoder = gif::Encoder::new(&mut gif_bytes, 12, 12, &palette).unwrap();
+        let mut pixels = vec![0u8; 12 * 12];
+        pixels[0] = 1;
+        let frame = gif::Frame::from_indexed_pixels(12, 12, pixels, None);
+        encoder.write_frame(&frame).unwrap();
+    }
+    fs::create_dir_all(dir.path().join("masks")).unwrap();
+    fs::write(dir.path().join("masks/fff9b3a5373f_01_mask.gif"), gif_bytes).unwrap();
+
+    let (code, report) = json_lint(&[s(dir.path())]);
+    assert_eq!(code, 0, "{report:#}");
+    assert_eq!(report["summary"]["format"], "masks", "{report:#}");
+    assert_eq!(rules_of(&report), ["no-class-names"], "{report:#}");
 }
 
 #[test]

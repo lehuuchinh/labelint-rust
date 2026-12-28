@@ -249,6 +249,9 @@ pub fn plan(ds: &Dataset, issues: &[Issue], rules: &[Rule]) -> Plan {
             Format::Cvat | Format::LabelStudio | Format::LabelMe => Err(String::from(
                 "labelint does not change the files of annotation tools; correct it there and export again",
             )),
+            Format::CsvBoxes => Err(String::from(
+                "labelint does not change CSV files; correct the line",
+            )),
             Format::Mot => Err(String::from(
                 "labelint does not change MOT files; correct the line of gt.txt",
             )),
@@ -655,6 +658,7 @@ fn rewrite_file(f: &FileFix) -> Result<(String, String, usize, Vec<Skipped>)> {
         | Format::Cvat
         | Format::LabelStudio
         | Format::LabelMe
+        | Format::CsvBoxes
         | Format::Mot => (text.clone(), 0),
     };
     Ok((text, new, changed, skipped))
