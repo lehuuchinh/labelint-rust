@@ -142,11 +142,10 @@ fn load_xml(
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default();
     let mut item = Item {
-        split: split_of
-            .get(&stem)
-            .and_then(|s| s.first())
-            .cloned()
-            .unwrap_or_default(),
+        split: match split_of.get(&stem).and_then(|s| s.first()) {
+            Some(split) => split.clone(),
+            None => super::split_of(root, xml).to_string(),
+        },
         label_path: Some(xml.to_path_buf()),
         source_id: Some(stem.clone()),
         ..Item::default()
@@ -269,6 +268,8 @@ fn resolve_image(
     if let Some(up) = parent_of_dir(&xml_dir) {
         dirs.push(up.join("JPEGImages"));
         dirs.push(up.join("images"));
+        // FiftyOne's.
+        dirs.push(up.join("data"));
     }
     dirs.push(root.join("images"));
 

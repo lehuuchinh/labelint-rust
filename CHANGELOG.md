@@ -15,6 +15,12 @@ All notable changes to this project are documented here. The format follows
   YOLO, COCO or Pascal VOC. A file for each split, `train_labels.csv` and
   `test_labels.csv` or one in each of the folders `train/`, `valid/` and
   `test/`, is read as that split. By @sumitkhond111-del (#268).
+- Pascal VOC datasets with a folder for every split, as Roboflow exports them
+  (`train/`, `valid/`, `test/`), and YOLO datasets like that without a
+  `data.yaml`. Before, only one split could be read at a time, so a copy of a
+  training image in `valid` was not found.
+- The folders that FiftyOne writes: the images of a COCO, Pascal VOC, CVAT or
+  mask dataset in `data/`, and XML files and masks in `labels/`.
 - `convert --to coco` writes which image is which frame of which video, for
   tools such as MMTracking: a list `videos`, and `video_id` and `frame_id` for
   every image. A dataset without videos keeps its file as it was. By
@@ -41,9 +47,16 @@ All notable changes to this project are documented here. The format follows
   was the last frame with an object, and when the video goes on after that,
   TrackEval stopped at the first box a tracker draws there. By
   @sumitkhond111-del (#264).
-- A JSON file of Create ML, as Roboflow exports it, is an error that says so.
-  Before, labelint took it for a Label Studio project without boxes, and found
-  no problems.
+- A dataset without images is an error. Before, `lint` said `Checked 0 images`
+  and ended with status 0, also when a download had failed. A `train` or `val` of
+  `data.yaml` without images is `images-not-found`, because Ultralytics stops
+  there. For `test`, which training does not need, this is a warning now, and so
+  is a folder that does not exist.
+- A JSON file with a list of images in the layout of another tool, such as
+  BDD100K or Create ML, is an error that says so. Before, labelint took it for a
+  Label Studio project without boxes, and found no problems.
+- When none of the images of a YOLO dataset has a label file, `lint` says where
+  it looked, since it may be another format.
 - A Label Studio box that is larger than its image, or has its centre outside,
   is a `box-out-of-bounds`. Before, labelint said nothing about it.
 

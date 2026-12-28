@@ -2347,6 +2347,22 @@ fn a_label_studio_box_far_outside_the_image_is_reported() {
 }
 
 #[test]
+fn a_dataset_without_any_label_file_gets_a_hint() {
+    // VisDrone and others keep their labels in `annotations/`.
+    let dir = TempDir::new("no-labels-at-all");
+    dir.png("images/a.png", 100, 100, 1);
+    dir.png("images/b.png", 100, 100, 2);
+    dir.write("annotations/a.txt", "68,40,20,10,1,4,0,0\n");
+    let hint = "hint: none of the images has a label file";
+    let (code, stdout, _) = labelint(&["lint", s(dir.path())]);
+    assert_eq!(code, 0);
+    assert!(stdout.contains(hint), "{stdout}");
+    dir.write("labels/a.txt", "0 0.5 0.5 0.2 0.2\n");
+    let (_, stdout, _) = labelint(&["lint", s(dir.path())]);
+    assert!(!stdout.contains(hint), "{stdout}");
+}
+
+#[test]
 fn json_files_of_other_tools_are_errors_that_name_them() {
     let dir = TempDir::new("json-lists");
     // As Roboflow exports it. It was taken for a Label Studio project without
@@ -2362,8 +2378,18 @@ fn json_files_of_other_tools_are_errors_that_name_them() {
         r#"[{"image_id": 1, "category_id": 1, "bbox": [1, 2, 3, 4], "score": 0.5}]"#,
     );
     dir.write("broken.json", r#"{"images": 3}"#);
+    dir.png("bdd/a.png", 100, 100, 1);
+    dir.write(
+        "bdd/labels.json",
+        r#"[{"name": "a.png", "labels": [
+            {"category": "car", "box2d": {"x1": 10, "y1": 10, "x2": 40, "y2": 30}}]}]"#,
+    );
     for (path, why) in [
         ("train", "is a file of Create ML"),
+        (
+            "bdd",
+            "holds a list in a layout that labelint does not know",
+        ),
         ("results.json", "holds a list"),
         ("broken.json", "expected a sequence"),
     ] {
@@ -4266,6 +4292,106 @@ fn class_folders_are_a_classification_dataset() {
 }
 
 #[test]
+fn a_dataset_without_images_is_an_error() {
+    let dir = TempDir::new("no-images");
+    // What is left when a download fails.
+    dir.write("a/notes.txt", "hello\n");
+    fs::create_dir_all(dir.path().join("b/images")).unwrap();
+    for name in ["a", "b"] {
+        let (code, _, stderr) = labelint(&["lint", s(&dir.path().join(name))]);
+        assert_eq!(code, 2, "{stderr}");
+        assert!(stderr.contains("there are no images in"), "{stderr}");
+    }
+
+    dir.write(
+        "c/data.yaml",
+        "train: images/train\nval: images/val\ntest: images/test\nnames: [cat]\n",
+    );
+    dir.png("c/images/train/a.png", 32, 32, 1);
+    dir.write("c/labels/train/a.txt", "0 0.5 0.5 0.5 0.5\n");
+    fs::create_dir_all(dir.path().join("c/images/val")).unwrap();
+    let (code, report) = json_lint(&[s(&dir.path().join("c"))]);
+    assert_eq!(code, 1);
+    let found: Vec<(&str, bool, bool)> = report["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| {
+            assert_eq!(i["rule"], "images-not-found");
+            let message = i["message"].as_str().unwrap();
+            (
+                i["severity"].as_str().unwrap(),
+                message.starts_with("split `val`") && message.ends_with("holds no images"),
+                message.starts_with("split `test`") && message.ends_with("does not exist"),
+            )
+        })
+        .collect();
+    // Training needs no `test`.
+    assert_eq!(found, [("error", true, false), ("warning", false, true)]);
+}
+
+/// A Pascal VOC file with one box.
+const VOC_XML: &str = "<annotation><size><width>32</width><height>32</height><depth>3</depth></size>\
+    <object><name>cat</name><bndbox><xmin>2</xmin><ymin>2</ymin><xmax>20</xmax><ymax>20</ymax></bndbox></object></annotation>";
+
+#[test]
+fn a_folder_for_every_split_without_a_data_yaml() {
+    let dir = TempDir::new("split-folders");
+    // Roboflow's export as Pascal VOC, and YOLO. `valid` has a copy of the
+    // image in `train`.
+    for (split, name) in [("train", "a"), ("valid", "b")] {
+        dir.png(&format!("voc/{split}/{name}.png"), 32, 32, 1);
+        dir.write(&format!("voc/{split}/{name}.xml"), VOC_XML);
+        dir.png(&format!("yolo/{split}/images/{name}.png"), 32, 32, 1);
+        dir.write(
+            &format!("yolo/{split}/labels/{name}.txt"),
+            "0 0.5 0.5 0.5 0.5\n",
+        );
+    }
+    for format in ["voc", "yolo"] {
+        let (code, report) = json_lint(&[s(&dir.path().join(format)), "--deep"]);
+        assert_eq!(code, 1, "{report:#}");
+        assert_eq!(report["summary"]["format"], format);
+        assert_eq!(report["summary"]["annotations"], 2, "{report:#}");
+        let message = find(&report, "split-leakage")["message"].as_str().unwrap();
+        assert!(message.contains("in split `train`"), "{message}");
+    }
+}
+
+#[test]
+fn the_folders_that_fiftyone_writes() {
+    let dir = TempDir::new("fiftyone");
+    let coco = serde_json::json!({
+        "images": [{"id": 1, "file_name": "a.png", "width": 32, "height": 32}],
+        "annotations": [{"id": 1, "image_id": 1, "category_id": 1, "bbox": [2, 2, 18, 18], "area": 324, "iscrowd": 0}],
+        "categories": [{"id": 1, "name": "cat"}]
+    });
+    dir.write("coco/labels.json", &coco.to_string());
+    dir.write("voc/labels/a.xml", VOC_XML);
+    dir.write(
+        "cvat/labels.xml",
+        r#"<annotations><version>1.1</version><image id="0" name="a.png" width="32" height="32">
+            <box label="cat" xtl="2" ytl="2" xbr="20" ybr="20"/></image></annotations>"#,
+    );
+    // Not FiftyOne's, but common: a COCO file in `labels/`.
+    dir.write("coco2/labels/train.json", &coco.to_string());
+    dir.png("coco2/images/a.png", 32, 32, 1);
+    for (folder, format) in [
+        ("coco", "coco"),
+        ("voc", "voc"),
+        ("cvat", "cvat"),
+        ("coco2", "coco"),
+    ] {
+        dir.png(&format!("{folder}/data/a.png"), 32, 32, 1);
+        let (code, report) = json_lint(&[s(&dir.path().join(folder))]);
+        assert_eq!(code, 0, "{report:#}");
+        assert_eq!(report["summary"]["format"], format);
+        assert_eq!(report["summary"]["annotations"], 1);
+        assert_eq!(rules_of(&report), Vec::<&str>::new(), "{report:#}");
+    }
+}
+
+#[test]
 fn dataset_one_folder_down_is_named() {
     let dir = TempDir::new("wrapped");
     dir.write("coco8-pose/data.yaml", DATA_YAML);
@@ -5688,11 +5814,15 @@ fn folders_of_images_and_masks_need_no_data_yaml() {
     let (_, report) = json_lint(&[s(dir.path())]);
     assert_eq!(report["summary"]["format"], "yolo");
 
-    // `train/images` and `train/masks`, and masks in `labels`.
-    for masks in ["masks", "labels"] {
+    // `train/images` and `train/masks`, masks in `labels`, and FiftyOne's.
+    for (image, label) in [
+        ("train/images", "train/masks"),
+        ("train/images", "train/labels"),
+        ("data", "labels"),
+    ] {
         let dir = TempDir::new("masks-split-first");
-        dir.png("train/images/a.png", 12, 12, 1);
-        mask(&dir, &format!("train/{masks}/a.png"), 0, 1);
+        dir.png(&format!("{image}/a.png"), 12, 12, 1);
+        mask(&dir, &format!("{label}/a.png"), 0, 1);
         let (_, report) = json_lint(&[s(dir.path())]);
         assert_eq!(report["summary"]["format"], "masks", "{report:#}");
         assert_eq!(rules_of(&report), ["no-class-names"], "{report:#}");

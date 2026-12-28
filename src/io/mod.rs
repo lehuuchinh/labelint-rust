@@ -18,7 +18,8 @@ use std::path::{Path, PathBuf};
 
 use crate::error::{Error, Result};
 use crate::model::{BBox, Dataset, Format, display_path};
-use crate::rules::{Issue, Rule};
+use crate::rules::{Issue, Rule, Severity};
+use folder::SPLIT_NAMES;
 
 pub(crate) use mot::frame_rate;
 pub(crate) use yolo::box_out_of_range;
@@ -54,7 +55,7 @@ pub fn load(path: &Path, opts: &LoadOptions) -> Result<Dataset> {
         Some(f) => f,
         None => detect_format(path)?,
     };
-    match format {
+    let ds = match format {
         Format::Yolo => yolo::load(path, opts),
         Format::Masks => yolo::load_masks(path, opts),
         Format::Coco => coco::load(path, opts),
@@ -66,7 +67,15 @@ pub fn load(path: &Path, opts: &LoadOptions) -> Result<Dataset> {
         Format::LabelStudio => labelstudio::load(path, opts),
         Format::LabelMe => labelme::load(path, opts),
         Format::Mot => mot::load(path, opts),
+    }?;
+    // A download that failed leaves such a folder. It must not pass as clean.
+    if ds.items.is_empty() && ds.issues.iter().all(|i| i.severity != Severity::Error) {
+        return Err(Error::Invalid(format!(
+            "there are no images in `{}`",
+            path.display()
+        )));
     }
+    Ok(ds)
 }
 
 /// Guesses the format of the dataset at `path`.
@@ -110,11 +119,18 @@ fn detect_format_inner(path: &Path, probe_subfolders: bool) -> Result<Format> {
         });
     }
     if labels.is_dir() {
-        // Masks can be in `labels` too.
+        // Masks can be in `labels` too, and so can the files of VOC and COCO.
+        let has = |ext| files_one_down(&labels, ext).next().is_some();
         return Ok(if labelme_labels() {
             Format::LabelMe
-        } else if files_one_down(&labels, "txt").next().is_none() && yolo::looks_like_masks(path) {
+        } else if has("txt") {
+            Format::Yolo
+        } else if yolo::looks_like_masks(path) {
             Format::Masks
+        } else if has("xml") {
+            Format::Voc
+        } else if files_one_down(&labels, "json").any(|p| coco::is_coco(&p)) {
+            Format::Coco
         } else {
             Format::Yolo
         });
@@ -133,6 +149,13 @@ fn detect_format_inner(path: &Path, probe_subfolders: bool) -> Result<Format> {
         if has_extension(&dir, "xml") {
             return Ok(Format::Voc);
         }
+    }
+    // Roboflow writes VOC's XML files next to the images of every split.
+    if SPLIT_NAMES
+        .iter()
+        .any(|s| has_extension(&path.join(s), "xml"))
+    {
+        return Ok(Format::Voc);
     }
     // CVAT has one XML file for all images, and Pascal VOC one per image.
     let any =
@@ -191,7 +214,7 @@ fn detect_format_inner(path: &Path, probe_subfolders: bool) -> Result<Format> {
             display_path(&images)
         )));
     }
-    if has_extension(path, "txt") || images.is_dir() {
+    if has_extension(path, "txt") || images.is_dir() || !yolo::images_of_splits(path).is_empty() {
         return Ok(Format::Yolo);
     }
     let mut message = format!(
@@ -218,6 +241,18 @@ fn detect_format_inner(path: &Path, probe_subfolders: bool) -> Result<Format> {
         }
     }
     Err(Error::Invalid(message))
+}
+
+/// The split of a file: the first folder on its way that is named like one,
+/// as in `train/0001.json` and `labels/val/0001.json`.
+fn split_of(root: &Path, file: &Path) -> &'static str {
+    let dir = file.strip_prefix(root).unwrap_or(file).parent();
+    dir.into_iter()
+        .flat_map(Path::components)
+        .filter_map(|c| c.as_os_str().to_str())
+        .find_map(|c| SPLIT_NAMES.iter().find(|s| c.eq_ignore_ascii_case(s)))
+        .copied()
+        .unwrap_or_default()
 }
 
 /// Subfolders of `path` that hold a dataset labelint can read, sorted.
@@ -344,7 +379,8 @@ fn find_image_dir(
         return Some(dir.to_path_buf());
     }
     let dir = parent_dir(file);
-    let mut dirs = vec![dir.join("images"), dir.clone()];
+    // `data` is FiftyOne's.
+    let mut dirs = vec![dir.join("images"), dir.clone(), dir.join("data")];
     if let Some(up) = parent_of_dir(&dir) {
         dirs.extend([up.join("images"), up]);
     }

@@ -672,7 +672,16 @@ fn lint(args: &LintArgs, p: &Palette) -> Result<ExitCode> {
                 }
                 writeln!(out)?;
             }
-            if !deep && summary.errors == 0 {
+            if ds.format == Format::Yolo
+                && !ds.items.is_empty()
+                && ds.items.iter().all(|i| i.label_missing)
+            {
+                let note = p.note;
+                writeln!(
+                    out,
+                    "{note}hint{note:#}: none of the images has a label file. YOLO keeps the labels of `images/a.jpg` in `labels/a.txt`; if this is another format, see --format"
+                )?;
+            } else if !deep && summary.errors == 0 {
                 let note = p.note;
                 writeln!(
                     out,
