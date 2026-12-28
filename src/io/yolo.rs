@@ -434,6 +434,15 @@ fn split_folders(images_dir: &Path) -> Result<Vec<(String, PathBuf)>> {
     Ok(named.collect())
 }
 
+/// The folders of images in a dataset with a folder for every split, such as
+/// `train/images` and `valid/images`.
+pub(crate) fn images_of_splits(dir: &Path) -> Vec<(&'static str, PathBuf)> {
+    let folders = SPLIT_NAMES
+        .iter()
+        .map(|split| (*split, dir.join(split).join("images")));
+    folders.filter(|(_, images)| images.is_dir()).collect()
+}
+
 /// Loads a YOLO directory without `data.yaml`.
 fn load_dir(dir: &Path, opts: &LoadOptions) -> Result<Dataset> {
     let mut ds = Dataset::new(Format::Yolo, dir.to_path_buf());
@@ -447,7 +456,13 @@ fn load_dir(dir: &Path, opts: &LoadOptions) -> Result<Dataset> {
             add_source(&mut ds, &labels, &name, &images, None)?;
         }
     } else {
-        add_source(&mut ds, &labels, "", dir, None)?;
+        let splits = images_of_splits(dir);
+        for (name, images) in &splits {
+            add_source(&mut ds, &labels, name, images, None)?;
+        }
+        if splits.is_empty() {
+            add_source(&mut ds, &labels, "", dir, None)?;
+        }
     }
 
     let class_file = opts.classes_file.clone().or_else(|| {

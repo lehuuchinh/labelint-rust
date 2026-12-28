@@ -4330,6 +4330,34 @@ fn a_dataset_without_images_is_an_error() {
     assert_eq!(found, [("error", true, false), ("warning", false, true)]);
 }
 
+/// A Pascal VOC file with one box.
+const VOC_XML: &str = "<annotation><size><width>32</width><height>32</height><depth>3</depth></size>\
+    <object><name>cat</name><bndbox><xmin>2</xmin><ymin>2</ymin><xmax>20</xmax><ymax>20</ymax></bndbox></object></annotation>";
+
+#[test]
+fn a_folder_for_every_split_without_a_data_yaml() {
+    let dir = TempDir::new("split-folders");
+    // Roboflow's export as Pascal VOC, and YOLO. `valid` has a copy of the
+    // image in `train`.
+    for (split, name) in [("train", "a"), ("valid", "b")] {
+        dir.png(&format!("voc/{split}/{name}.png"), 32, 32, 1);
+        dir.write(&format!("voc/{split}/{name}.xml"), VOC_XML);
+        dir.png(&format!("yolo/{split}/images/{name}.png"), 32, 32, 1);
+        dir.write(
+            &format!("yolo/{split}/labels/{name}.txt"),
+            "0 0.5 0.5 0.5 0.5\n",
+        );
+    }
+    for format in ["voc", "yolo"] {
+        let (code, report) = json_lint(&[s(&dir.path().join(format)), "--deep"]);
+        assert_eq!(code, 1, "{report:#}");
+        assert_eq!(report["summary"]["format"], format);
+        assert_eq!(report["summary"]["annotations"], 2, "{report:#}");
+        let message = find(&report, "split-leakage")["message"].as_str().unwrap();
+        assert!(message.contains("in split `train`"), "{message}");
+    }
+}
+
 #[test]
 fn dataset_one_folder_down_is_named() {
     let dir = TempDir::new("wrapped");

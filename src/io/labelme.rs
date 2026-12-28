@@ -8,10 +8,9 @@ use std::path::{Component, Path, PathBuf};
 use rayon::prelude::*;
 use serde::Deserialize;
 
-use super::folder::SPLIT_NAMES;
 use super::{
     LoadOptions, Unchecked, extension, files_with_extension, parent_dir, polygon_is_degenerate,
-    read_class_names, ring_bbox,
+    read_class_names, ring_bbox, split_of,
 };
 use crate::error::{Error, Result};
 use crate::fsutil::walk_files;
@@ -302,18 +301,6 @@ fn load_json(root: &Path, json_path: &Path, opts: &LoadOptions) -> Loaded {
         }
     }
     out
-}
-
-/// The split of a file: the first folder on its way that is named like one,
-/// as in `train/0001.json` and `labels/val/0001.json`.
-fn split_of(root: &Path, file: &Path) -> &'static str {
-    let dir = file.strip_prefix(root).unwrap_or(file).parent();
-    dir.into_iter()
-        .flat_map(Path::components)
-        .filter_map(|c| c.as_os_str().to_str())
-        .find_map(|c| SPLIT_NAMES.iter().find(|s| c.eq_ignore_ascii_case(s)))
-        .copied()
-        .unwrap_or_default()
 }
 
 /// The path of an image inside the folders `images` and that of its split,
