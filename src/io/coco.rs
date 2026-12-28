@@ -774,7 +774,13 @@ fn locate_images(
         return Some(dir.to_path_buf());
     }
     let dir = parent_dir(file);
-    let mut candidates = vec![dir.clone(), dir.join("images"), dir.join(split)];
+    // `data` is FiftyOne's.
+    let mut candidates = vec![
+        dir.clone(),
+        dir.join("images"),
+        dir.join(split),
+        dir.join("data"),
+    ];
     if let Some(up) = parent_of_dir(&dir) {
         candidates.extend([
             up.join("images").join(split),

@@ -119,11 +119,18 @@ fn detect_format_inner(path: &Path, probe_subfolders: bool) -> Result<Format> {
         });
     }
     if labels.is_dir() {
-        // Masks can be in `labels` too.
+        // Masks can be in `labels` too, and so can the files of VOC and COCO.
+        let has = |ext| files_one_down(&labels, ext).next().is_some();
         return Ok(if labelme_labels() {
             Format::LabelMe
-        } else if files_one_down(&labels, "txt").next().is_none() && yolo::looks_like_masks(path) {
+        } else if has("txt") {
+            Format::Yolo
+        } else if yolo::looks_like_masks(path) {
             Format::Masks
+        } else if has("xml") {
+            Format::Voc
+        } else if files_one_down(&labels, "json").any(|p| coco::is_coco(&p)) {
+            Format::Coco
         } else {
             Format::Yolo
         });
@@ -372,7 +379,8 @@ fn find_image_dir(
         return Some(dir.to_path_buf());
     }
     let dir = parent_dir(file);
-    let mut dirs = vec![dir.join("images"), dir.clone()];
+    // `data` is FiftyOne's.
+    let mut dirs = vec![dir.join("images"), dir.clone(), dir.join("data")];
     if let Some(up) = parent_of_dir(&dir) {
         dirs.extend([up.join("images"), up]);
     }

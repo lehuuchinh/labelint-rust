@@ -268,6 +268,8 @@ fn resolve_image(
     if let Some(up) = parent_of_dir(&xml_dir) {
         dirs.push(up.join("JPEGImages"));
         dirs.push(up.join("images"));
+        // FiftyOne's.
+        dirs.push(up.join("data"));
     }
     dirs.push(root.join("images"));
 

@@ -4359,6 +4359,39 @@ fn a_folder_for_every_split_without_a_data_yaml() {
 }
 
 #[test]
+fn the_folders_that_fiftyone_writes() {
+    let dir = TempDir::new("fiftyone");
+    let coco = serde_json::json!({
+        "images": [{"id": 1, "file_name": "a.png", "width": 32, "height": 32}],
+        "annotations": [{"id": 1, "image_id": 1, "category_id": 1, "bbox": [2, 2, 18, 18], "area": 324, "iscrowd": 0}],
+        "categories": [{"id": 1, "name": "cat"}]
+    });
+    dir.write("coco/labels.json", &coco.to_string());
+    dir.write("voc/labels/a.xml", VOC_XML);
+    dir.write(
+        "cvat/labels.xml",
+        r#"<annotations><version>1.1</version><image id="0" name="a.png" width="32" height="32">
+            <box label="cat" xtl="2" ytl="2" xbr="20" ybr="20"/></image></annotations>"#,
+    );
+    // Not FiftyOne's, but common: a COCO file in `labels/`.
+    dir.write("coco2/labels/train.json", &coco.to_string());
+    dir.png("coco2/images/a.png", 32, 32, 1);
+    for (folder, format) in [
+        ("coco", "coco"),
+        ("voc", "voc"),
+        ("cvat", "cvat"),
+        ("coco2", "coco"),
+    ] {
+        dir.png(&format!("{folder}/data/a.png"), 32, 32, 1);
+        let (code, report) = json_lint(&[s(&dir.path().join(folder))]);
+        assert_eq!(code, 0, "{report:#}");
+        assert_eq!(report["summary"]["format"], format);
+        assert_eq!(report["summary"]["annotations"], 1);
+        assert_eq!(rules_of(&report), Vec::<&str>::new(), "{report:#}");
+    }
+}
+
+#[test]
 fn dataset_one_folder_down_is_named() {
     let dir = TempDir::new("wrapped");
     dir.write("coco8-pose/data.yaml", DATA_YAML);
@@ -5739,11 +5772,15 @@ fn folders_of_images_and_masks_need_no_data_yaml() {
     let (_, report) = json_lint(&[s(dir.path())]);
     assert_eq!(report["summary"]["format"], "yolo");
 
-    // `train/images` and `train/masks`, and masks in `labels`.
-    for masks in ["masks", "labels"] {
+    // `train/images` and `train/masks`, masks in `labels`, and FiftyOne's.
+    for (image, label) in [
+        ("train/images", "train/masks"),
+        ("train/images", "train/labels"),
+        ("data", "labels"),
+    ] {
         let dir = TempDir::new("masks-split-first");
-        dir.png("train/images/a.png", 12, 12, 1);
-        mask(&dir, &format!("train/{masks}/a.png"), 0, 1);
+        dir.png(&format!("{image}/a.png"), 12, 12, 1);
+        mask(&dir, &format!("{label}/a.png"), 0, 1);
         let (_, report) = json_lint(&[s(dir.path())]);
         assert_eq!(report["summary"]["format"], "masks", "{report:#}");
         assert_eq!(rules_of(&report), ["no-class-names"], "{report:#}");
