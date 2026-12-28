@@ -313,9 +313,18 @@ fn load_file(
     categories: &mut Categories,
 ) -> Result<()> {
     let text = fs::read_to_string(file).map_err(|e| Error::io(file, e))?;
-    let coco: CocoFile = serde_json::from_str(&text).map_err(|e| Error::Json {
-        path: file.to_path_buf(),
-        source: e,
+    let coco: CocoFile = serde_json::from_str(&text).map_err(|e| {
+        let what = if super::labelstudio::is_create_ml(&text) {
+            "is a file of Create ML, which labelint does not read yet; export the dataset as COCO or YOLO"
+        } else if text.trim_start().starts_with('[') {
+            "holds a list, and a COCO file has `images` and `annotations`; the boxes that a model found go to --predictions"
+        } else {
+            return Error::Json {
+                path: file.to_path_buf(),
+                source: e,
+            };
+        };
+        Error::Invalid(format!("`{}` {what}", file.display()))
     })?;
     if coco.images.is_empty() && coco.annotations.is_empty() {
         return Err(Error::Invalid(format!(

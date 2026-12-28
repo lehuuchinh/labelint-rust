@@ -21,6 +21,9 @@ All notable changes to this project are documented here. The format follows
   was the last frame with an object, and when the video goes on after that,
   TrackEval stopped at the first box a tracker draws there. By
   @sumitkhond111-del (#264).
+- A JSON file of Create ML, as Roboflow exports it, is an error that says so.
+  Before, labelint took it for a Label Studio project without boxes, and found
+  no problems.
 
 ## [0.19.0] - 2026-12-27
 

@@ -2329,6 +2329,33 @@ fn checks_and_converts_a_label_studio_export() {
 }
 
 #[test]
+fn json_files_of_other_tools_are_errors_that_name_them() {
+    let dir = TempDir::new("json-lists");
+    // As Roboflow exports it. It was taken for a Label Studio project without
+    // boxes, and nothing was wrong with it.
+    dir.png("train/a.png", 100, 100, 1);
+    dir.write(
+        "train/_annotations.createml.json",
+        r#"[{"image": "a.png", "annotations": [
+            {"label": "cat", "coordinates": {"x": 40, "y": 40, "width": 30, "height": 20}}]}]"#,
+    );
+    dir.write(
+        "results.json",
+        r#"[{"image_id": 1, "category_id": 1, "bbox": [1, 2, 3, 4], "score": 0.5}]"#,
+    );
+    dir.write("broken.json", r#"{"images": 3}"#);
+    for (path, why) in [
+        ("train", "is a file of Create ML"),
+        ("results.json", "holds a list"),
+        ("broken.json", "expected a sequence"),
+    ] {
+        let (code, _, stderr) = labelint(&["lint", s(&dir.path().join(path))]);
+        assert_eq!(code, 2, "{stderr}");
+        assert_eq!(stderr.matches(why).count(), 1, "{stderr}");
+    }
+}
+
+#[test]
 fn stats_and_rules_commands() {
     let dir = TempDir::new("stats");
     clean_yolo(&dir);
