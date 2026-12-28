@@ -927,6 +927,8 @@ any new rule.
   classification dataset, with the classes of its `val/` (#249).
 - [@MeHalogen](https://github.com/MeHalogen): Roboflow's multi-label export,
   with a `_classes.csv` in the folder of every split (#260).
+- [@pkray2012](https://github.com/pkray2012): split folders without a CSV file,
+  with a test and a line in the guide (#272).
 
 ## License
 
