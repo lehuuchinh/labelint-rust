@@ -68,7 +68,7 @@ pub(crate) fn load(path: &Path, opts: &LoadOptions) -> Result<Dataset> {
         })?
         .ok_or_else(|| {
             Error::Invalid(format!(
-                "{} is not a list of Label Studio tasks; export the project as JSON or JSON-MIN",
+                "`{}` holds a list in a layout that labelint does not know; it reads COCO, and the JSON and JSON-MIN exports of Label Studio",
                 file.display()
             ))
         })?;
@@ -217,6 +217,8 @@ struct Task {
     versions: Vec<Version>,
     /// From a JSON-MIN export, which has one entry per annotation.
     min: bool,
+    /// Has lists of objects, and none of them is a region of Label Studio.
+    foreign: bool,
 }
 
 /// One person's annotation of a task.
@@ -266,6 +268,12 @@ fn read_tasks(text: &str, geometry: bool) -> serde_json::Result<Option<Vec<Task>
     let Some(read) = read else {
         return Ok(None);
     };
+    // Many tools write a list of images with a list of objects each, BDD100K
+    // for one. Read as Label Studio's, they would have no boxes and no problems.
+    let has_regions = |t: &Task| t.versions.iter().any(|v| !v.regions.is_empty());
+    if read.iter().any(|t| t.foreign) && !read.iter().any(has_regions) {
+        return Ok(None);
+    }
     let mut tasks: Vec<Task> = Vec::with_capacity(read.len());
     let mut by_id: HashMap<String, usize> = HashMap::new();
     for task in read {
@@ -302,15 +310,17 @@ fn read_task(k: usize, mut task: Object, geometry: bool) -> Option<Task> {
             data,
             versions,
             min: false,
+            foreign: false,
         });
     }
     // JSON-MIN: the data, and the results by the name of their control.
-    let regions = task
-        .values()
-        .filter_map(Value::as_array)
-        .flatten()
+    let objects = task.values().filter_map(Value::as_array).flatten();
+    let (results, others): (Vec<&Object>, Vec<&Object>) = objects
         .filter_map(Value::as_object)
-        .filter(|r| r.contains_key("original_width") || !labels_of(r).is_empty())
+        .partition(|r| r.contains_key("original_width") || !labels_of(r).is_empty());
+    let foreign = results.is_empty() && !others.is_empty();
+    let regions = results
+        .into_iter()
         .map(|r| read_entry(r, r, geometry))
         .collect();
     let version = Version {
@@ -327,6 +337,7 @@ fn read_task(k: usize, mut task: Object, geometry: bool) -> Option<Task> {
         data: task,
         versions: vec![version],
         min: true,
+        foreign,
     })
 }
 

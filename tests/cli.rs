@@ -2362,8 +2362,18 @@ fn json_files_of_other_tools_are_errors_that_name_them() {
         r#"[{"image_id": 1, "category_id": 1, "bbox": [1, 2, 3, 4], "score": 0.5}]"#,
     );
     dir.write("broken.json", r#"{"images": 3}"#);
+    dir.png("bdd/a.png", 100, 100, 1);
+    dir.write(
+        "bdd/labels.json",
+        r#"[{"name": "a.png", "labels": [
+            {"category": "car", "box2d": {"x1": 10, "y1": 10, "x2": 40, "y2": 30}}]}]"#,
+    );
     for (path, why) in [
         ("train", "is a file of Create ML"),
+        (
+            "bdd",
+            "holds a list in a layout that labelint does not know",
+        ),
         ("results.json", "holds a list"),
         ("broken.json", "expected a sequence"),
     ] {
