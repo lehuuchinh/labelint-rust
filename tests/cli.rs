@@ -5645,6 +5645,28 @@ fn masks_with_name_endings_work_without_data_yaml() {
 }
 
 #[test]
+fn gif_masks_are_read_without_data_yaml() {
+    let dir = TempDir::new("carvana-gif");
+    dir.png("images/fff9b3a5373f_01.jpg", 12, 12, 1);
+    let mut gif_bytes = Vec::new();
+    {
+        let palette = [0, 0, 0, 255, 255, 255];
+        let mut encoder = gif::Encoder::new(&mut gif_bytes, 12, 12, &palette).unwrap();
+        let mut pixels = vec![0u8; 12 * 12];
+        pixels[0] = 1;
+        let frame = gif::Frame::from_indexed_pixels(12, 12, pixels, None);
+        encoder.write_frame(&frame).unwrap();
+    }
+    fs::create_dir_all(dir.path().join("masks")).unwrap();
+    fs::write(dir.path().join("masks/fff9b3a5373f_01_mask.gif"), gif_bytes).unwrap();
+
+    let (code, report) = json_lint(&[s(dir.path())]);
+    assert_eq!(code, 0, "{report:#}");
+    assert_eq!(report["summary"]["format"], "masks", "{report:#}");
+    assert_eq!(rules_of(&report), ["no-class-names"], "{report:#}");
+}
+
+#[test]
 fn stats_split_and_show_work_on_masks() {
     let dir = TempDir::new("masks-commands");
     dir.write(
