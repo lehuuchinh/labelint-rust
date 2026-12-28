@@ -562,6 +562,9 @@ fn check_item(ctx: &Ctx<'_>, item: &Item) -> Vec<Issue> {
                 "image is not listed in val_annotations.txt, so it has no class"
             }
             Format::ImageFolder => "image is not in a class folder, so it has no class",
+            Format::Csv if item.label_path.is_none() => {
+                "split folder has no CSV file with classes, so this image has no class"
+            }
             Format::Csv => "image is not listed in the CSV file, so it has no class",
             Format::Masks if ctx.ds.mask_values.ultralytics => {
                 "image has no mask, so Ultralytics skips it"

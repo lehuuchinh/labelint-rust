@@ -4872,6 +4872,40 @@ fn csv_classes_in_the_folder_of_every_split() {
 }
 
 #[test]
+fn csv_split_folder_without_labels_reports_missing_label() {
+    let dir = TempDir::new("csv-split-missing");
+    dir.png("train/a.png", 32, 32, 1);
+    dir.write("train/_classes.csv", "filename, cat, dog\na.png, 1, 0\n");
+    dir.png("valid/b.png", 32, 32, 1);
+    dir.png("valid/c.png", 32, 32, 2);
+    dir.write("test.csv", "filename\nc.png\n");
+    dir.png("test/d.png", 32, 32, 3);
+
+    let (code, report) = json_lint(&[s(dir.path()), "--deep"]);
+    assert_eq!(code, 1, "{report:#}");
+    assert_eq!(report["summary"]["format"], "csv");
+    // `valid/b.png` is missing a label (and leaks from `train/a.png`); `valid/c.png`
+    // is named in `test.csv` so it is left out; `test/d.png` is in `test/` so it
+    // is left alone.
+    let missing_files: Vec<&str> = report["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|i| i["rule"] == "missing-label")
+        .map(|i| i["file"].as_str().unwrap())
+        .collect();
+    assert_eq!(missing_files.len(), 1, "{missing_files:?}");
+    assert!(
+        missing_files[0].ends_with("valid/b.png"),
+        "{missing_files:?}"
+    );
+    assert!(
+        rules_of(&report).contains(&"split-leakage".to_string()),
+        "{report:#}"
+    );
+}
+
+#[test]
 fn csv_two_class_files_in_a_split_folder_are_an_error() {
     let dir = TempDir::new("csv-splits-two");
     dir.png("train/a.png", 32, 32, 1);
@@ -5206,6 +5240,70 @@ fn convert_to_coco_numbers_the_tracks_of_several_videos() {
     assert_eq!(of("v1"), [1, 2, 1]);
     assert_eq!(of("v2"), [3, 3]);
     assert!(summary.contains("3 tracks got a new id"), "{summary}");
+}
+
+#[test]
+fn convert_to_coco_writes_videos_and_frame_ids() {
+    let dir = TempDir::new("mots-coco-videos");
+    mot_video(&dir, "v1", "1,7,10,10,20,40,1,1,1\n3,7,12,10,20,40,1,1,1\n");
+    mot_video(&dir, "v2", "1,7,50,50,20,40,1,1,1\n");
+    let out = TempDir::new("mots-coco-videos-out");
+    let (_, _) = mot_to_coco(&dir, &out);
+    let json = fs::read_to_string(out.path().join("annotations/instances_all.json")).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(
+        v["videos"],
+        serde_json::json!([
+            {"id": 1, "name": "v1"},
+            {"id": 2, "name": "v2"},
+        ])
+    );
+    let images: Vec<_> = v["images"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| {
+            (
+                i["video_id"].as_u64().unwrap(),
+                i["frame_id"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(images, [(1, 0), (1, 1), (1, 2), (2, 0), (2, 1)]);
+
+    // The file of a split names a video without the folder of the split.
+    let split = TempDir::new("mots-coco-split");
+    mot_video(&split, "train/v1", "1,7,10,10,20,40,1,1,1\n");
+    let split_out = TempDir::new("mots-coco-split-out");
+    let (mot, to) = (split.path().join("mot"), s(split_out.path()).to_string());
+    let (code, _, stderr) = labelint(&["convert", s(&mot), "--to", "coco", "--out", &to]);
+    assert_eq!(code, 0, "{stderr}");
+    let json =
+        fs::read_to_string(split_out.path().join("annotations/instances_train.json")).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(v["videos"], serde_json::json!([{"id": 1, "name": "v1"}]));
+
+    // A dataset without videos writes neither videos nor video_id/frame_id.
+    let img_dir = TempDir::new("yolo-coco-no-videos");
+    img_dir.write("data.yaml", "train: images/train\nnames: [cat]\n");
+    img_dir.png("images/train/a.png", 20, 20, 1);
+    img_dir.write("labels/train/a.txt", "0 0.5 0.5 0.4 0.4\n");
+    let img_out = TempDir::new("yolo-coco-no-videos-out");
+    let (code, _, stderr) = labelint(&[
+        "convert",
+        s(img_dir.path()),
+        "--to",
+        "coco",
+        "--out",
+        s(img_out.path()),
+    ]);
+    assert_eq!(code, 0, "{stderr}");
+    let plain =
+        fs::read_to_string(img_out.path().join("annotations/instances_train.json")).unwrap();
+    let pv: serde_json::Value = serde_json::from_str(&plain).unwrap();
+    assert!(pv.get("videos").is_none());
+    assert!(pv["images"][0].get("video_id").is_none());
+    assert!(pv["images"][0].get("frame_id").is_none());
 }
 
 #[test]
