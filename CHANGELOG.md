@@ -35,9 +35,9 @@ All notable changes to this project are documented here. The format follows
   was the last frame with an object, and when the video goes on after that,
   TrackEval stopped at the first box a tracker draws there. By
   @sumitkhond111-del (#264).
-- A JSON file of Create ML, as Roboflow exports it, is an error that says so.
-  Before, labelint took it for a Label Studio project without boxes, and found
-  no problems.
+- A JSON file with a list of images in the layout of another tool, such as
+  BDD100K or Create ML, is an error that says so. Before, labelint took it for a
+  Label Studio project without boxes, and found no problems.
 - A Label Studio box that is larger than its image, or has its centre outside,
   is a `box-out-of-bounds`. Before, labelint said nothing about it.
 
