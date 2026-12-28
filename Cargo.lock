@@ -614,6 +614,7 @@ dependencies = [
  "clap",
  "clap_complete",
  "csv",
+ "gif",
  "image",
  "imagesize",
  "png",
