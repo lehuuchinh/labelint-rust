@@ -8,6 +8,20 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Boxes in a CSV file (`--format csvboxes`), as TensorFlow's tutorials write
+  them, Roboflow exports them (`_annotations.csv`) and Open Images has them: a
+  row for every box with its image, its class and `xmin`, `ymin`, `xmax`,
+  `ymax`. All checks for boxes work and name the line, and `convert` writes
+  YOLO, COCO or Pascal VOC. A file for each split, `train_labels.csv` and
+  `test_labels.csv` or one in each of the folders `train/`, `valid/` and
+  `test/`, is read as that split. By @sumitkhond111-del (#268).
+- `convert --to coco` writes which image is which frame of which video, for
+  tools such as MMTracking: a list `videos`, and `video_id` and `frame_id` for
+  every image. A dataset without videos keeps its file as it was. By
+  @sumitkhond111-del (#265).
+- GIF masks, such as those of Carvana, in a folder without a `data.yaml`. The
+  palette index of a pixel is its class id. Before, every image was reported as
+  unlabelled. By @sumitkhond111-del (#266).
 - Roboflow's `_classes.csv` in the folder of every split (`train/`, `valid/`,
   `test/`): given the folder that holds them, labelint reads one from each and
   takes the name of the folder as the split. Before, it could not tell the

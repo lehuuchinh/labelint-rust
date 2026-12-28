@@ -44,6 +44,9 @@ How pixels are read:
   `label_mapping`.
 - With one class, 0 is the background and 1 the class.
 - A palette PNG keeps its ids, whatever its colours. 16-bit masks work too.
+- Without a `data.yaml`, a GIF is a mask too, as in Carvana, and its palette
+  indexes are the ids. Ultralytics does not read GIF masks, so with a
+  `data.yaml` labelint does not either.
 
 ## What lint checks
 
