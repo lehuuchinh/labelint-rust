@@ -15,6 +15,9 @@ All notable changes to this project are documented here. The format follows
   YOLO, COCO or Pascal VOC. A file for each split, `train_labels.csv` and
   `test_labels.csv` or one in each of the folders `train/`, `valid/` and
   `test/`, is read as that split. By @sumitkhond111-del (#268).
+- A CSV file of boxes with one column `bbox` that holds
+  `[xmin, ymin, width, height]`, as in Kaggle's Global Wheat Detection. Without
+  a column of classes, every box gets the class `object`.
 - Pascal VOC datasets with a folder for every split, as Roboflow exports them
   (`train/`, `valid/`, `test/`), and YOLO datasets like that without a
   `data.yaml`. Before, only one split could be read at a time, so a copy of a
