@@ -4872,6 +4872,40 @@ fn csv_classes_in_the_folder_of_every_split() {
 }
 
 #[test]
+fn csv_split_folder_without_labels_reports_missing_label() {
+    let dir = TempDir::new("csv-split-missing");
+    dir.png("train/a.png", 32, 32, 1);
+    dir.write("train/_classes.csv", "filename, cat, dog\na.png, 1, 0\n");
+    dir.png("valid/b.png", 32, 32, 1);
+    dir.png("valid/c.png", 32, 32, 2);
+    dir.write("test.csv", "filename\nc.png\n");
+    dir.png("test/d.png", 32, 32, 3);
+
+    let (code, report) = json_lint(&[s(dir.path()), "--deep"]);
+    assert_eq!(code, 1, "{report:#}");
+    assert_eq!(report["summary"]["format"], "csv");
+    // `valid/b.png` is missing a label (and leaks from `train/a.png`); `valid/c.png`
+    // is named in `test.csv` so it is left out; `test/d.png` is in `test/` so it
+    // is left alone.
+    let missing_files: Vec<&str> = report["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|i| i["rule"] == "missing-label")
+        .map(|i| i["file"].as_str().unwrap())
+        .collect();
+    assert_eq!(missing_files.len(), 1, "{missing_files:?}");
+    assert!(
+        missing_files[0].ends_with("valid/b.png"),
+        "{missing_files:?}"
+    );
+    assert!(
+        rules_of(&report).contains(&"split-leakage".to_string()),
+        "{report:#}"
+    );
+}
+
+#[test]
 fn csv_two_class_files_in_a_split_folder_are_an_error() {
     let dir = TempDir::new("csv-splits-two");
     dir.png("train/a.png", 32, 32, 1);
