@@ -4292,6 +4292,45 @@ fn class_folders_are_a_classification_dataset() {
 }
 
 #[test]
+fn a_dataset_without_images_is_an_error() {
+    let dir = TempDir::new("no-images");
+    // What is left when a download fails.
+    dir.write("a/notes.txt", "hello\n");
+    fs::create_dir_all(dir.path().join("b/images")).unwrap();
+    for name in ["a", "b"] {
+        let (code, _, stderr) = labelint(&["lint", s(&dir.path().join(name))]);
+        assert_eq!(code, 2, "{stderr}");
+        assert!(stderr.contains("there are no images in"), "{stderr}");
+    }
+
+    dir.write(
+        "c/data.yaml",
+        "train: images/train\nval: images/val\ntest: images/test\nnames: [cat]\n",
+    );
+    dir.png("c/images/train/a.png", 32, 32, 1);
+    dir.write("c/labels/train/a.txt", "0 0.5 0.5 0.5 0.5\n");
+    fs::create_dir_all(dir.path().join("c/images/val")).unwrap();
+    let (code, report) = json_lint(&[s(&dir.path().join("c"))]);
+    assert_eq!(code, 1);
+    let found: Vec<(&str, bool, bool)> = report["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| {
+            assert_eq!(i["rule"], "images-not-found");
+            let message = i["message"].as_str().unwrap();
+            (
+                i["severity"].as_str().unwrap(),
+                message.starts_with("split `val`") && message.ends_with("holds no images"),
+                message.starts_with("split `test`") && message.ends_with("does not exist"),
+            )
+        })
+        .collect();
+    // Training needs no `test`.
+    assert_eq!(found, [("error", true, false), ("warning", false, true)]);
+}
+
+#[test]
 fn dataset_one_folder_down_is_named() {
     let dir = TempDir::new("wrapped");
     dir.write("coco8-pose/data.yaml", DATA_YAML);
