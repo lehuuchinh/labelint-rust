@@ -15,6 +15,10 @@ All notable changes to this project are documented here. The format follows
   YOLO, COCO or Pascal VOC. A file for each split, `train_labels.csv` and
   `test_labels.csv` or one in each of the folders `train/`, `valid/` and
   `test/`, is read as that split. By @sumitkhond111-del (#268).
+- Pascal VOC datasets with a folder for every split, as Roboflow exports them
+  (`train/`, `valid/`, `test/`), and YOLO datasets like that without a
+  `data.yaml`. Before, only one split could be read at a time, so a copy of a
+  training image in `valid` was not found.
 - `convert --to coco` writes which image is which frame of which video, for
   tools such as MMTracking: a list `videos`, and `video_id` and `frame_id` for
   every image. A dataset without videos keeps its file as it was. By

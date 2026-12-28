@@ -142,11 +142,10 @@ fn load_xml(
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default();
     let mut item = Item {
-        split: split_of
-            .get(&stem)
-            .and_then(|s| s.first())
-            .cloned()
-            .unwrap_or_default(),
+        split: match split_of.get(&stem).and_then(|s| s.first()) {
+            Some(split) => split.clone(),
+            None => super::split_of(root, xml).to_string(),
+        },
         label_path: Some(xml.to_path_buf()),
         source_id: Some(stem.clone()),
         ..Item::default()
