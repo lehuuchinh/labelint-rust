@@ -24,6 +24,8 @@ All notable changes to this project are documented here. The format follows
 - A JSON file of Create ML, as Roboflow exports it, is an error that says so.
   Before, labelint took it for a Label Studio project without boxes, and found
   no problems.
+- A Label Studio box that is larger than its image, or has its centre outside,
+  is a `box-out-of-bounds`. Before, labelint said nothing about it.
 
 ## [0.19.0] - 2026-12-27
 

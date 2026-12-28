@@ -2329,6 +2329,24 @@ fn checks_and_converts_a_label_studio_export() {
 }
 
 #[test]
+fn a_label_studio_box_far_outside_the_image_is_reported() {
+    let dir = TempDir::new("label-studio-outside");
+    dir.png("a.png", 100, 100, 1);
+    dir.write(
+        "export.json",
+        r#"[{"id": 1, "image": "a.png", "label": [{"x": 90, "y": 10, "width": 120, "height": 20,
+            "original_width": 100, "original_height": 100, "rectanglelabels": ["cat"]}]}]"#,
+    );
+    let (_, report) = json_lint(&[s(dir.path())]);
+    assert_eq!(
+        messages(&report),
+        [
+            "box-out-of-bounds: task 1, region 1 on `a.png`: box [90, 10, 210, 30] extends 110 px beyond the 100x100 image"
+        ]
+    );
+}
+
+#[test]
 fn json_files_of_other_tools_are_errors_that_name_them() {
     let dir = TempDir::new("json-lists");
     // As Roboflow exports it. It was taken for a Label Studio project without
