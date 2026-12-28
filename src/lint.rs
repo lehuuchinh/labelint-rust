@@ -651,7 +651,8 @@ fn check_item(ctx: &Ctx<'_>, item: &Item) -> Vec<Issue> {
                 ));
                 continue;
             }
-        } else if let Some(msg) = out_of_bounds(ann, size, opts.bounds_tolerance_px) {
+        } else if let Some(msg) = out_of_bounds(ctx.ds.format, ann, size, opts.bounds_tolerance_px)
+        {
             // An oriented box at the border keeps its corners outside the
             // image: clipped, it would not be a rectangle anymore. MOT17 draws
             // the whole of a person who is partly out of the picture, so in
@@ -842,9 +843,14 @@ fn wholly_outside(ann: &Annotation, size: Option<(u32, u32)>) -> bool {
     }
 }
 
-fn out_of_bounds(ann: &Annotation, size: Option<(u32, u32)>, tol_px: f64) -> Option<String> {
+fn out_of_bounds(
+    format: Format,
+    ann: &Annotation,
+    size: Option<(u32, u32)>,
+    tol_px: f64,
+) -> Option<String> {
     let b = ann.bbox;
-    if ann.space == Space::Normalized {
+    if format == Format::Yolo {
         // Boxes Ultralytics rejects (pixel coordinates, for example) are
         // already reported as `not-normalized`. The ones it accepts, a little
         // past the border, are reported here.
