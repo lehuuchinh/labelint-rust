@@ -2347,6 +2347,22 @@ fn a_label_studio_box_far_outside_the_image_is_reported() {
 }
 
 #[test]
+fn a_dataset_without_any_label_file_gets_a_hint() {
+    // VisDrone and others keep their labels in `annotations/`.
+    let dir = TempDir::new("no-labels-at-all");
+    dir.png("images/a.png", 100, 100, 1);
+    dir.png("images/b.png", 100, 100, 2);
+    dir.write("annotations/a.txt", "68,40,20,10,1,4,0,0\n");
+    let hint = "hint: none of the images has a label file";
+    let (code, stdout, _) = labelint(&["lint", s(dir.path())]);
+    assert_eq!(code, 0);
+    assert!(stdout.contains(hint), "{stdout}");
+    dir.write("labels/a.txt", "0 0.5 0.5 0.2 0.2\n");
+    let (_, stdout, _) = labelint(&["lint", s(dir.path())]);
+    assert!(!stdout.contains(hint), "{stdout}");
+}
+
+#[test]
 fn json_files_of_other_tools_are_errors_that_name_them() {
     let dir = TempDir::new("json-lists");
     // As Roboflow exports it. It was taken for a Label Studio project without

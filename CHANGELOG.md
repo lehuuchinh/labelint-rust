@@ -38,6 +38,8 @@ All notable changes to this project are documented here. The format follows
 - A JSON file with a list of images in the layout of another tool, such as
   BDD100K or Create ML, is an error that says so. Before, labelint took it for a
   Label Studio project without boxes, and found no problems.
+- When none of the images of a YOLO dataset has a label file, `lint` says where
+  it looked, since it may be another format.
 - A Label Studio box that is larger than its image, or has its centre outside,
   is a `box-out-of-bounds`. Before, labelint said nothing about it.
 
