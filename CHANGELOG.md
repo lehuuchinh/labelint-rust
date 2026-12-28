@@ -19,6 +19,8 @@ All notable changes to this project are documented here. The format follows
   (`train/`, `valid/`, `test/`), and YOLO datasets like that without a
   `data.yaml`. Before, only one split could be read at a time, so a copy of a
   training image in `valid` was not found.
+- The folders that FiftyOne writes: the images of a COCO, Pascal VOC, CVAT or
+  mask dataset in `data/`, and XML files and masks in `labels/`.
 - `convert --to coco` writes which image is which frame of which video, for
   tools such as MMTracking: a list `videos`, and `video_id` and `frame_id` for
   every image. A dataset without videos keeps its file as it was. By

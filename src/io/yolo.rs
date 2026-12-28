@@ -32,13 +32,15 @@ const SPLIT_KEYS: [&str; 3] = ["train", "val", "test"];
 const CLASS_FILES: [&str; 3] = ["classes.txt", "labels/classes.txt", "obj.names"];
 
 /// Folders of images and of their masks, in datasets without a `data.yaml`.
-const MASK_FOLDERS: [(&str, &str); 4] = [
+const MASK_FOLDERS: [(&str, &str); 5] = [
     ("images", "masks"),
     // ADE20K, and other datasets whose masks are the annotations or labels.
     ("images", "annotations"),
     ("images", "labels"),
     // MMSegmentation's own example.
     ("img_dir", "ann_dir"),
+    // FiftyOne.
+    ("data", "labels"),
 ];
 
 /// Names of class lists next to masks, besides [`CLASS_FILES`].
