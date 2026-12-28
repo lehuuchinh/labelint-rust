@@ -2,14 +2,14 @@
 
 English | [Tiếng Việt](https://github.com/lehuuchinh/labelint-rust/blob/main/docs/i18n/README.vi.md) | [हिन्दी](https://github.com/lehuuchinh/labelint-rust/blob/main/docs/i18n/README.hi.md) | [add your language](https://github.com/lehuuchinh/labelint-rust/issues/138)
 
-**A fast linter for computer-vision datasets.** labelint checks YOLO, COCO and
-Pascal VOC detection datasets, the files of CVAT, Label Studio and LabelMe,
-masks for semantic segmentation, tracking videos in the MOT format, and image
-classification datasets in class folders or with a CSV file, for the problems
-that silently hurt training: labels your trainer throws away, boxes outside the
-image, duplicate and conflicting boxes, masks that teach nothing, missing files,
-track ids that jump to another object, and the same picture in both the training
-and the validation split.
+**A fast linter for computer-vision datasets.** labelint checks YOLO, COCO,
+Pascal VOC and CSV detection datasets, the files of CVAT, Label Studio and
+LabelMe, masks for semantic segmentation, tracking videos in the MOT format,
+and image classification datasets in class folders or with a CSV file, for the
+problems that silently hurt training: labels your trainer throws away, boxes
+outside the image, duplicate and conflicting boxes, masks that teach nothing,
+missing files, track ids that jump to another object, and the same picture in
+both the training and the validation split.
 
 **Contributors wanted:** [this list](https://github.com/lehuuchinh/labelint-rust/issues/173) shows what is free, for Python,
 TypeScript, YAML and Rust, and some of it needs no code.
@@ -247,7 +247,8 @@ oriented boxes become their bounding boxes and keypoints are left out. VOC
 keeps all images in one folder, so an image whose name is already taken
 (`a.jpg` in both train and val) gets its split in front (`val_a.jpg`). `--to
 coco` writes the tracks of videos as `track_id`, numbered anew when there are
-several videos. `--to mot` writes a folder for each video of a CVAT for video
+several videos, and which image is which frame of which video (`videos`,
+`video_id` and `frame_id`). `--to mot` writes a folder for each video of a CVAT for video
 or MOT dataset: `gt/gt.txt` with the track ids as they are and the frames
 counted from 1, `seqinfo.ini`, `gt/labels.txt` and, with `--copy-images`,
 `img1/`. MOT draws the whole of a person who is partly out of the picture, so
@@ -447,10 +448,10 @@ The format is detected from the path. You can force it with `--format`.
 | **Label Studio** | The JSON or JSON-MIN export of an image project. It has only the addresses of the images, so give their directory with `--images`; the eight digits that Label Studio puts before the name of an upload may be missing. Boxes (also turned), polygons and ellipses are checked, and `not-checked` counts brush masks, keypoints and the rest. Of several annotations of a task, the oldest is checked, the one that Label Studio's YOLO export keeps. Classes are the labels in use, sorted by name, or the ones from `--classes`. |
 | **LabelMe** (also X-AnyLabeling) | One `.json` file per image, next to the images or in a folder of their own. Rectangles, polygons, circles, rotated boxes, and masks by their box, are checked; `not-checked` counts lines, points and regions labelled `__ignore__`. Polygons with the same label and `group_id` are the parts of one object. The image is found by `imagePath`, or by its name when that path is from another computer. Folders named `train`, `val` or `test` are the splits. Classes are the labels in use, sorted by name, or the ones from `labels.txt`, `classes.txt` or `--classes`. |
 | **MOT** (tracking: MOT15 to MOT20, DanceTrack, SportsMOT, CVAT's "MOT 1.1" export) | One folder per video with `gt/gt.txt` and its frames in `img1/`, given as the video folder, a folder of videos, or a folder of splits of videos (`MOT17/` reads `train/` and leaves out the test videos, which have no `gt.txt`). `seqinfo.ini` gives the image size, the number of frames and where they are, and `gt/labels.txt` the classes; without it, the classes are MOT's own (1 `pedestrian` to 13 `crowd`). A box that evaluation ignores (flag 0), such as a pole or a crowd, counts as a crowd region. Every check works on the frames, and the track rules check the objects through each video, as they do for CVAT for video. MOT17 draws the whole of a person who is partly out of the picture, so `box-out-of-bounds` reports only boxes that miss the picture altogether, and a sliver at the border is someone walking out, not a `tiny-box`. `split` keeps each video in one split. `fix` leaves the files alone. |
-| **[Masks](docs/semantic-segmentation.md)** (semantic segmentation: Ultralytics semantic, ADE20K, MMSegmentation) | A `data.yaml` with `masks_dir` and, when needed, `label_mapping`, or a folder of images and one of masks (`images/` and `masks/`, with or without folders for the splits). A mask has the name of its image, or adds an ending such as `_mask`, `_L` or `_segmentation`. A mask is a PNG with one class id per pixel; 255 is left out of training. `stats` counts the pixels of each class. `convert` and `fix` leave masks alone. |
+| **[Masks](docs/semantic-segmentation.md)** (semantic segmentation: Ultralytics semantic, ADE20K, MMSegmentation) | A `data.yaml` with `masks_dir` and, when needed, `label_mapping`, or a folder of images and one of masks (`images/` and `masks/`, with or without folders for the splits). A mask has the name of its image, or adds an ending such as `_mask`, `_L` or `_segmentation`. A mask is a PNG with one class id per pixel, or, without a `data.yaml`, a GIF; 255 is left out of training. `stats` counts the pixels of each class. `convert` and `fix` leave masks alone. |
 | **[Class folders](docs/classification.md)** (classification: torchvision `ImageFolder`, Ultralytics classify) | `<split>/<class>/<image>` with splits `train`, `val`, `valid`, `validation` and `test`, or `<class>/<image>` without splits. Each class folder is read with its subfolders, and class ids follow the sorted folder names. An image outside a class folder is reported as `missing-label`. Tiny ImageNet is read as you download it, with the classes of `val/` from `val_annotations.txt`. `stats` counts the images of each class in each split, and `split --out NEW_DIR` copies the images into new splits. `convert` and `fix` work on detection datasets only. |
 | **[CSV](docs/classification.md#labels-in-a-csv-file)** (classification: the layout of many Kaggle competitions) | `train.csv` with a column of images (`image`, `filename`, `id`, ...) and one of classes (`label`, `class`, ..., or `labels` for several, separated by spaces), or with a column of 0 and 1 for every class, as Roboflow and the ISIC challenges write it, and the images in `train/`, `train_images/`, `images/` or the folder given with `--images`. `val.csv` and `test.csv` next to it, a `split` column, or a file in each of the folders `train/`, `valid/` and `test/` give the splits. |
-| **CSV boxes** (detection: TensorFlow's tutorials, Roboflow's `_annotations.csv`) | A CSV file with a row for every box: a column of images, one of classes, and `xmin`, `ymin`, `xmax` and `ymax`. `width` and `height` are the size of the image. `train_labels.csv` and `test_labels.csv` side by side are the splits, and so are a file in each of the folders `train/`, `valid/` and `test/` and the values of a `split` column. The images are found as for a CSV file of classes. A row with only the name of an image is an image without objects. `fix` leaves the file alone. |
+| **CSV boxes** (detection: TensorFlow's tutorials, Roboflow's `_annotations.csv`) | A CSV file with a row for every box: a column of images, one of classes, and `xmin`, `ymin`, `xmax` and `ymax` in pixels, or from 0 to 1 as in Open Images. `width` and `height` are the size of the image. `train_labels.csv` and `test_labels.csv` side by side are the splits, and so are a file in each of the folders `train/`, `valid/` and `test/` and the values of a `split` column. The images are found as for a CSV file of classes. A row with only the name of an image is an image without objects. `fix` leaves the file alone. |
 
 Pose datasets (YOLO pose, COCO keypoints, CVAT skeletons) have their own
 guide: [docs/pose.md](docs/pose.md) lists the checks, what they found in
@@ -870,7 +871,9 @@ any new rule.
   and the [introduction in Hindi](docs/i18n/README.hi.md) (#238); then
   `convert --to mot` (#253, #264), LabelMe objects in several parts (#250), CSV
   files with a column for every class (#251) and masks whose names have an
-  ending (#252).
+  ending (#252); then the reader for boxes in a CSV file (#268), COCO files
+  that know the frames of a video (#265), GIF masks (#266) and split folders
+  without a CSV file (#267).
 - [@suirindo](https://github.com/suirindo): `stats` counts label files without
   images and versions its JSON (#57).
 - [@Aadithya-kl](https://github.com/Aadithya-kl): `--diff` prints the planned
