@@ -276,13 +276,14 @@ fn class_descriptions(files: &[PathBuf]) -> BTreeMap<String, String> {
     dirs.sort();
     dirs.dedup();
     for dir in dirs {
-        for file in files_with_extension(&dir, "csv") {
-            if !stem(&file).to_lowercase().contains("class-descriptions") {
-                continue;
-            }
+        let mut lists: Vec<PathBuf> = files_with_extension(&dir, "csv")
+            .filter(|f| stem(f).to_lowercase().contains("class-descriptions"))
+            .collect();
+        lists.sort();
+        for file in lists {
             let Ok(text) = text_of(&file) else { continue };
             let mut reader = reader(&text);
-            // The file has no header, so its first line is a class too.
+            // The list of V5 has no header, so its first line is a class too.
             let first = reader.headers().cloned().unwrap_or_default();
             for record in std::iter::once(first).chain(reader.records().flatten()) {
                 let code = record.get(0).unwrap_or_default().trim();
