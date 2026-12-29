@@ -32,6 +32,8 @@ struct Columns {
     /// The width and height of the image.
     size: Option<(usize, usize)>,
     split: Option<usize>,
+    /// Open Images' `IsGroupOf`: the box is around a group, not one object.
+    group: Option<usize>,
 }
 
 impl Columns {
@@ -56,6 +58,7 @@ impl Columns {
                 "imgheight",
             ])),
             split: find(&["split", "subset"]),
+            group: find(&["isgroupof"]),
         })
     }
 }
@@ -119,7 +122,7 @@ struct Row {
     image: String,
     split: String,
     size: Option<(u32, u32)>,
-    object: Option<(String, BBox)>,
+    object: Option<(String, BBox, bool)>,
 }
 
 fn read_row(
@@ -149,7 +152,8 @@ fn read_row(
                 .ok_or_else(|| format!("`{name}` is `{text}`, which is not a number"))?;
         }
         let [x0, y0, x1, y1] = numbers;
-        Some((class.to_string(), BBox { x0, y0, x1, y1 }))
+        let crowd = columns.group.map(cell).is_some_and(|v| v.trim() == "1");
+        Some((class.to_string(), BBox { x0, y0, x1, y1 }, crowd))
     };
     let pixels = |i| cell(i).parse().ok().filter(|n: &u32| *n > 0);
     Ok(Row {
@@ -168,7 +172,7 @@ fn read_row(
 /// by what most of the boxes say, since a few can lie past the border.
 fn is_normalized(rows: &[Row]) -> bool {
     let (mut parts, mut pixels) = (0, 0);
-    for (_, b) in rows.iter().filter_map(|r| r.object.as_ref()) {
+    for (_, b, _) in rows.iter().filter_map(|r| r.object.as_ref()) {
         let edges = [b.x0, b.y0, b.x1, b.y1];
         if edges.iter().any(|e| *e > 2.0) {
             pixels += 1;
@@ -240,13 +244,13 @@ fn read_table(
             names.push(Vec::new());
             item
         });
-        if let Some((class, bbox)) = &row.object {
+        if let Some((class, bbox, crowd)) = &row.object {
             names[item].push(class.clone());
             ds.items[item].annotations.push(Annotation {
                 class_id: -1,
                 bbox: *bbox,
                 space,
-                crowd: false,
+                crowd: *crowd,
                 shape: Shape::Box,
                 geometry: None,
                 degenerate_polygon: false,
@@ -263,6 +267,47 @@ fn read_table(
     Ok(())
 }
 
+/// The names of Open Images' class codes, from a CSV file with
+/// `class-descriptions` in its name next to one of the box files, as in
+/// `oidv7-class-descriptions-boxable.csv`: a code and a name on every line.
+fn class_descriptions(files: &[PathBuf]) -> BTreeMap<String, String> {
+    let mut names = BTreeMap::new();
+    let mut dirs: Vec<PathBuf> = files.iter().map(|f| parent_dir(f)).collect();
+    dirs.sort();
+    dirs.dedup();
+    for dir in dirs {
+        for file in files_with_extension(&dir, "csv") {
+            if !stem(&file).to_lowercase().contains("class-descriptions") {
+                continue;
+            }
+            let Ok(text) = text_of(&file) else { continue };
+            let mut reader = reader(&text);
+            // The file has no header, so its first line is a class too.
+            let first = reader.headers().cloned().unwrap_or_default();
+            for record in std::iter::once(first).chain(reader.records().flatten()) {
+                let code = record.get(0).unwrap_or_default().trim();
+                let name = record
+                    .iter()
+                    .skip(1)
+                    .collect::<Vec<_>>()
+                    .join(",")
+                    .trim()
+                    .to_string();
+                // A header, if the file has one, names no class.
+                if code.is_empty()
+                    || name.is_empty()
+                    || code.eq_ignore_ascii_case("labelname")
+                    || code.eq_ignore_ascii_case("code")
+                {
+                    continue;
+                }
+                names.entry(code.to_string()).or_insert(name);
+            }
+        }
+    }
+    names
+}
+
 pub(crate) fn load(path: &Path, opts: &LoadOptions) -> Result<Dataset> {
     let (root, files) = if path.is_file() {
         (parent_dir(path), vec![path.to_path_buf()])
@@ -273,6 +318,19 @@ pub(crate) fn load(path: &Path, opts: &LoadOptions) -> Result<Dataset> {
     let mut names = Vec::new();
     for file in &files {
         read_table(file, opts, &mut ds, &mut names)?;
+    }
+    // An explicit `--classes` list goes first; without one, a
+    // class-descriptions file next to the boxes names the codes. A code that
+    // is not in it stays as it is.
+    if opts.classes_file.is_none() {
+        let descriptions = class_descriptions(&files);
+        if !descriptions.is_empty() {
+            for name in names.iter_mut().flatten() {
+                if let Some(named) = descriptions.get(name.as_str()) {
+                    *name = named.clone();
+                }
+            }
+        }
     }
     let classes = match &opts.classes_file {
         Some(file) => read_class_names(file)?,
@@ -432,6 +490,51 @@ mod tests {
         // Pixels, with a box without area and one in the corner.
         let pixels = "a,cat,0,0,0,0\na,cat,0.5,1,0.5,1\na,cat,1.5,30,2,40\na,cat,3,9,3,9\n";
         assert_eq!(space(pixels), (Space::Pixel, [0.0; 4]));
+    }
+
+    #[test]
+    fn open_images_class_names_and_group_boxes() {
+        let boxes = "ImageID,Source,LabelName,Confidence,XMin,XMax,YMin,YMax,IsOccluded,IsTruncated,IsGroupOf,IsDepiction,IsInside\n\
+                     a,xclick,/m/0cmf2,1,0.0226,0.9642,0.0710,0.8005,0,0,0,0,0\n\
+                     a,xclick,/m/0cmf2,1,0.1,0.9,0.1,0.9,0,0,1,0,0\n\
+                     a,xclick,/m/unknown,1,0.2,0.8,0.2,0.8,0,0,0,0,0\n";
+        let dir = TempDir::new(
+            "boxes-open-images",
+            &[
+                ("validation-annotations-bbox.csv", boxes),
+                (
+                    "oidv7-class-descriptions-boxable.csv",
+                    "/m/0cmf2,Airplane\n/m/other,Other\n",
+                ),
+                ("a.jpg", ""),
+            ],
+        );
+        let ds = load_dir(&dir);
+        // The code with a name is named; the one without stays as it is.
+        assert_eq!(classes(&ds), ["/m/unknown", "Airplane"]);
+        let crowd: Vec<bool> = ds.items[0].annotations.iter().map(|a| a.crowd).collect();
+        assert_eq!(crowd, [false, true, false]);
+
+        // An explicit `--classes` list goes first, so the codes stay codes.
+        let dir = TempDir::new(
+            "boxes-open-images-classes",
+            &[
+                ("validation-annotations-bbox.csv", boxes),
+                (
+                    "oidv7-class-descriptions-boxable.csv",
+                    "/m/0cmf2,Airplane\n",
+                ),
+                ("names.txt", "/m/0cmf2\n/m/unknown\n"),
+                ("a.jpg", ""),
+            ],
+        );
+        let opts = LoadOptions {
+            classes_file: Some(dir.0.join("names.txt")),
+            ..LoadOptions::default()
+        };
+        let ds = load(&dir.0, &opts).unwrap();
+        assert_eq!(classes(&ds), ["/m/0cmf2", "/m/unknown"]);
+        assert_eq!(issues(&ds), []);
     }
 
     #[test]
