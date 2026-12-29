@@ -37,6 +37,12 @@ All notable changes to this project are documented here. The format follows
   format and named `train` and `valid`, and a copy of a training image in
   `valid` was not found. The class ids follow the columns of the first file.
   By @MeHalogen (#260).
+- When the folder of one split has a `_classes.csv` and the folder of another
+  has none, each image of the other folder is a `missing-label`. Before,
+  nothing was said, and a copy of a training image there was not found. A
+  `test/` folder without a CSV file is left alone, as test sets often have no
+  labels, and so are images that another CSV file names. By
+  @sumitkhond111-del (#267) and @pkray2012 (#272).
 
 ### Fixed
 
