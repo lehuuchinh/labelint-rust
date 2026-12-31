@@ -7,6 +7,9 @@
 //! `test/` and the values of a `split` column.
 //!
 //! Open Images has the same columns, with the edges from 0 to 1.
+//!
+//! Kaggle's Global Wheat Detection has one column `bbox` with
+//! `[xmin, ymin, width, height]` instead, and no column of classes.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -24,11 +27,23 @@ use crate::rules::{Issue, Rule};
 /// The columns of the left, upper, right and lower edge of a box.
 const EDGES: [&str; 4] = ["xmin", "ymin", "xmax", "ymax"];
 
+/// The class of every box in a file with a column `bbox` and none of classes.
+const ONLY_CLASS: &str = "object";
+
+/// Where a CSV file keeps the four numbers of a box.
+enum BoxColumns {
+    /// A column for each of the [`EDGES`].
+    Edges([usize; 4]),
+    /// One column with `[xmin, ymin, width, height]`.
+    Bbox(usize),
+}
+
 /// Where a CSV file keeps what.
 struct Columns {
     image: usize,
-    class: usize,
-    edges: [usize; 4],
+    /// `None` when all boxes are of [`ONLY_CLASS`].
+    class: Option<usize>,
+    boxes: BoxColumns,
     /// The width and height of the image.
     size: Option<(usize, usize)>,
     split: Option<usize>,
@@ -40,18 +55,28 @@ impl Columns {
     fn find(headers: &csv::StringRecord) -> std::result::Result<Columns, String> {
         let names = header_names(headers);
         let find = |wanted: &[&str]| find_header(&names, wanted);
-        let mut edges = [0; 4];
-        for (edge, name) in edges.iter_mut().zip(EDGES) {
-            *edge = find(&[name]).ok_or_else(|| format!("has no column `{name}`"))?;
+        let edges = EDGES.map(|name| find(&[name]));
+        let boxes = match (edges, find(&["bbox"])) {
+            ([Some(x0), Some(y0), Some(x1), Some(y1)], _) => BoxColumns::Edges([x0, y0, x1, y1]),
+            (_, Some(bbox)) => BoxColumns::Bbox(bbox),
+            _ => {
+                let missing = EDGES.iter().zip(edges).find(|(_, e)| e.is_none());
+                let name = missing.map_or("", |(name, _)| name);
+                return Err(format!("has no column `{name}`, and no `bbox`"));
+            }
+        };
+        let class = find(&CLASS_COLUMNS);
+        if class.is_none() && matches!(boxes, BoxColumns::Edges(_)) {
+            return Err(String::from(
+                "has no column of classes; name it `label`, `class`, `category` or `target`",
+            ));
         }
         Ok(Columns {
             image: find(&IMAGE_COLUMNS).ok_or(
                 "has no column of images; name it `image`, `filename`, `file`, `path` or `id`",
             )?,
-            class: find(&CLASS_COLUMNS).ok_or(
-                "has no column of classes; name it `label`, `class`, `category` or `target`",
-            )?,
-            edges,
+            class,
+            boxes,
             size: find(&["width", "imagewidth", "imgwidth"]).zip(find(&[
                 "height",
                 "imageheight",
@@ -125,6 +150,35 @@ struct Row {
     object: Option<(String, BBox, bool)>,
 }
 
+fn number(text: &str) -> Option<f64> {
+    text.parse().ok().filter(|n: &f64| n.is_finite())
+}
+
+fn from_edges(cells: [&str; 4]) -> std::result::Result<BBox, String> {
+    let mut numbers = [0.0; 4];
+    for ((n, text), name) in numbers.iter_mut().zip(cells).zip(EDGES) {
+        *n = number(text).ok_or_else(|| format!("`{name}` is `{text}`, which is not a number"))?;
+    }
+    let [x0, y0, x1, y1] = numbers;
+    Ok(BBox { x0, y0, x1, y1 })
+}
+
+fn from_bbox(cell: &str) -> std::result::Result<BBox, String> {
+    let list = cell.strip_prefix('[').and_then(|c| c.strip_suffix(']'));
+    let numbers = list.unwrap_or(cell).split(',').map(|n| number(n.trim()));
+    match numbers.collect::<Option<Vec<f64>>>().as_deref() {
+        Some(&[x0, y0, width, height]) => Ok(BBox {
+            x0,
+            y0,
+            x1: x0 + width,
+            y1: y0 + height,
+        }),
+        _ => Err(format!(
+            "`bbox` is `{cell}`, which is not `[xmin, ymin, width, height]`"
+        )),
+    }
+}
+
 fn read_row(
     columns: &Columns,
     split: &str,
@@ -136,24 +190,22 @@ fn read_row(
     if image.is_empty() {
         return Err(String::from("row names no image"));
     }
-    let class = cell(columns.class);
-    let edges = columns.edges.map(cell);
-    let object = if class.is_empty() && edges.iter().all(|e| e.is_empty()) {
+    let class = columns.class.map_or(ONLY_CLASS, cell);
+    let no_box = match &columns.boxes {
+        BoxColumns::Edges(edges) => edges.iter().all(|&e| cell(e).is_empty()),
+        BoxColumns::Bbox(bbox) => cell(*bbox).is_empty(),
+    };
+    let object = if no_box && (class.is_empty() || columns.class.is_none()) {
         None
     } else if class.is_empty() {
         return Err(String::from("row has no class"));
     } else {
-        let mut numbers = [0.0; 4];
-        for ((number, text), name) in numbers.iter_mut().zip(edges).zip(EDGES) {
-            *number = text
-                .parse()
-                .ok()
-                .filter(|n: &f64| n.is_finite())
-                .ok_or_else(|| format!("`{name}` is `{text}`, which is not a number"))?;
-        }
-        let [x0, y0, x1, y1] = numbers;
+        let bbox = match &columns.boxes {
+            BoxColumns::Edges(edges) => from_edges(edges.map(cell))?,
+            BoxColumns::Bbox(bbox) => from_bbox(cell(*bbox))?,
+        };
         let crowd = columns.group.map(cell).is_some_and(|v| v.trim() == "1");
-        Some((class.to_string(), BBox { x0, y0, x1, y1 }, crowd))
+        Some((class.to_string(), bbox, crowd))
     };
     let pixels = |i| cell(i).parse().ok().filter(|n: &u32| *n > 0);
     Ok(Row {
@@ -412,6 +464,88 @@ mod tests {
                 parse(8, "row names no image"),
             ]
         );
+    }
+
+    #[test]
+    fn reads_boxes_from_a_bbox_column() {
+        // Kaggle's Global Wheat Detection, without a column of classes.
+        let csv = "image_id,width,height,bbox,source\n\
+             a1,1024,1024,\"[834.0, 222.0, 56.0, 36.0]\",usask_1\n\
+             b2,1024,1024,,usask_1\n\
+             a1,1024,1024,\"[226, 548, 130.5, 58]\",usask_1\n\
+             a1,1024,1024,\"[1, 2, 3]\",usask_1\n\
+             a1,1024,1024,\"[1, 2, 3, 4, 5]\",usask_1\n\
+             a1,1024,1024,\"[1, 2, x, 4]\",usask_1\n\
+             a1,1024,1024,\"[1, 2, nan, 4]\",usask_1\n\
+             a1,1024,1024,[],usask_1\n";
+        let files = [
+            ("train.csv", csv),
+            ("train/a1.jpg", ""),
+            ("train/b2.jpg", ""),
+        ];
+        let ds = load_dir(&TempDir::new("bbox-column", &files));
+        assert_eq!(classes(&ds), ["object"]);
+        assert_eq!(
+            images(&ds),
+            [("train", "a1.jpg", vec![2, 4]), ("train", "b2.jpg", vec![])]
+        );
+        let item = &ds.items[0];
+        assert!(item.image_exists);
+        assert_eq!(item.declared_size, Some((1024, 1024)));
+        let boxes = item.annotations.iter();
+        let boxes = boxes.map(|a| (a.class_id, a.space, a.bbox));
+        let bbox = |x0, y0, x1, y1| (0, Space::Pixel, BBox { x0, y0, x1, y1 });
+        assert_eq!(
+            boxes.collect::<Vec<_>>(),
+            [
+                bbox(834.0, 222.0, 890.0, 258.0),
+                bbox(226.0, 548.0, 356.5, 606.0)
+            ]
+        );
+        let whys = [
+            "[1, 2, 3]",
+            "[1, 2, 3, 4, 5]",
+            "[1, 2, x, 4]",
+            "[1, 2, nan, 4]",
+            "[]",
+        ]
+        .map(|cell| format!("`bbox` is `{cell}`, which is not `[xmin, ymin, width, height]`"));
+        let parse = whys.iter().zip(5..);
+        let parse = parse.map(|(why, line)| (Rule::ParseError, Some(line), why.as_str()));
+        assert_eq!(issues(&ds), parse.collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_bbox_column_keeps_the_classes_and_gives_way_to_edges() {
+        let load = |csv: &str| {
+            let dir = TempDir::new("bbox-classes", &[("labels.csv", csv), ("a.jpg", "")]);
+            load_dir(&dir)
+        };
+        let ds = load(
+            "image,label,bbox\na.jpg,dog,\"[1, 2, 10, 20]\"\na.jpg,cat,\"[3, 4, 10, 20]\"\n\
+             a.jpg,,\"[5, 6, 10, 20]\"\n",
+        );
+        assert_eq!(classes(&ds), ["cat", "dog"]);
+        assert_eq!(images(&ds), [("", "a.jpg", vec![2, 3])]);
+        assert_eq!(
+            issues(&ds),
+            [(Rule::ParseError, Some(4), "row has no class")]
+        );
+
+        let ds = load("image,label,bbox,xmin,ymin,xmax,ymax\na.jpg,dog,ignored,1,2,30,40\n");
+        assert_eq!(issues(&ds), []);
+        let edges = ds.items[0].annotations[0].bbox;
+        assert_eq!(
+            [edges.x0, edges.y0, edges.x1, edges.y1],
+            [1.0, 2.0, 30.0, 40.0]
+        );
+
+        // Without that column, a file needs its classes.
+        let headers = |h: &[&str]| Columns::find(&csv::StringRecord::from(h.to_vec())).err();
+        let why = headers(&["image", "xmin", "ymin", "xmax", "ymax"]).unwrap();
+        assert!(why.contains("has no column of classes"), "{why}");
+        let why = headers(&["image", "label"]).unwrap();
+        assert!(why.contains("`xmin`") && why.contains("`bbox`"), "{why}");
     }
 
     #[test]
