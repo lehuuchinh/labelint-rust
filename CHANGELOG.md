@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-12-31
+
 ### Added
 
 - Boxes in a CSV file (`--format csvboxes`), as TensorFlow's tutorials write
@@ -17,7 +19,12 @@ All notable changes to this project are documented here. The format follows
   `test/`, is read as that split. By @sumitkhond111-del (#268).
 - A CSV file of boxes with one column `bbox` that holds
   `[xmin, ymin, width, height]`, as in Kaggle's Global Wheat Detection. Without
-  a column of classes, every box gets the class `object`.
+  a column of classes, every box gets the class `object`. By @leofdezzz (#284).
+- The names of the classes of Open Images. Its box files have codes such as
+  `/m/0cmf2`, and the names come from a CSV file next to them with
+  `class-descriptions` in its name. A box around a group (`IsGroupOf` is 1) is
+  treated like a crowd region of COCO: it is no duplicate of another box, and
+  `convert --to yolo` leaves it out. By @sarthakshetty94 (#286).
 - Pascal VOC datasets with a folder for every split, as Roboflow exports them
   (`train/`, `valid/`, `test/`), and YOLO datasets like that without a
   `data.yaml`. Before, only one split could be read at a time, so a copy of a

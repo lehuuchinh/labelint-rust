@@ -170,7 +170,7 @@ In GitLab CI, clear the image's entry point so the job script runs:
 ```yaml
 labelint:
   image:
-    name: ghcr.io/lehuuchinh/labelint:0.19.0
+    name: ghcr.io/lehuuchinh/labelint:0.20.0
     entrypoint: [""]
   script:
     - labelint lint datasets/pets --deep
@@ -451,7 +451,7 @@ The format is detected from the path. You can force it with `--format`.
 | **[Masks](docs/semantic-segmentation.md)** (semantic segmentation: Ultralytics semantic, ADE20K, MMSegmentation) | A `data.yaml` with `masks_dir` and, when needed, `label_mapping`, or a folder of images and one of masks (`images/` and `masks/`, with or without folders for the splits). A mask has the name of its image, or adds an ending such as `_mask`, `_L` or `_segmentation`. A mask is a PNG with one class id per pixel, or, without a `data.yaml`, a GIF; 255 is left out of training. `stats` counts the pixels of each class. `convert` and `fix` leave masks alone. |
 | **[Class folders](docs/classification.md)** (classification: torchvision `ImageFolder`, Ultralytics classify) | `<split>/<class>/<image>` with splits `train`, `val`, `valid`, `validation` and `test`, or `<class>/<image>` without splits. Each class folder is read with its subfolders, and class ids follow the sorted folder names. An image outside a class folder is reported as `missing-label`. Tiny ImageNet is read as you download it, with the classes of `val/` from `val_annotations.txt`. `stats` counts the images of each class in each split, and `split --out NEW_DIR` copies the images into new splits. `convert` and `fix` work on detection datasets only. |
 | **[CSV](docs/classification.md#labels-in-a-csv-file)** (classification: the layout of many Kaggle competitions) | `train.csv` with a column of images (`image`, `filename`, `id`, ...) and one of classes (`label`, `class`, ..., or `labels` for several, separated by spaces), or with a column of 0 and 1 for every class, as Roboflow and the ISIC challenges write it, and the images in `train/`, `train_images/`, `images/` or the folder given with `--images`. `val.csv` and `test.csv` next to it, a `split` column, or a file in each of the folders `train/`, `valid/` and `test/` give the splits. |
-| **CSV boxes** (detection: TensorFlow's tutorials, Roboflow's `_annotations.csv`) | A CSV file with a row for every box: a column of images, one of classes, and `xmin`, `ymin`, `xmax` and `ymax` in pixels, or from 0 to 1 as in Open Images. Instead of these four, one column `bbox` can hold `[xmin, ymin, width, height]`, as in Kaggle's Global Wheat Detection; without a column of classes, every box is then an `object`. `width` and `height` are the size of the image. `train_labels.csv` and `test_labels.csv` side by side are the splits, and so are a file in each of the folders `train/`, `valid/` and `test/` and the values of a `split` column. The images are found as for a CSV file of classes. A row with only the name of an image is an image without objects. `fix` leaves the file alone. |
+| **CSV boxes** (detection: TensorFlow's tutorials, Roboflow's `_annotations.csv`) | A CSV file with a row for every box: a column of images, one of classes, and `xmin`, `ymin`, `xmax` and `ymax` in pixels, or from 0 to 1 as in Open Images, whose class names are read from its `class-descriptions` file when that lies next to the boxes. Instead of these four, one column `bbox` can hold `[xmin, ymin, width, height]`, as in Kaggle's Global Wheat Detection; without a column of classes, every box is then an `object`. `width` and `height` are the size of the image. `train_labels.csv` and `test_labels.csv` side by side are the splits, and so are a file in each of the folders `train/`, `valid/` and `test/` and the values of a `split` column. The images are found as for a CSV file of classes. A row with only the name of an image is an image without objects. `fix` leaves the file alone. |
 
 Pose datasets (YOLO pose, COCO keypoints, CVAT skeletons) have their own
 guide: [docs/pose.md](docs/pose.md) lists the checks, what they found in
@@ -475,7 +475,7 @@ dataset. So have [datasets of masks](docs/semantic-segmentation.md).
 | `lossy-mask` | error | Mask is a JPEG or lossy WebP file, which changes class ids near edges. A warning without a `data.yaml`. |
 | `degenerate-box` | error | Box has zero or negative width or height. |
 | `missing-image` | error | Annotation refers to an image file that does not exist. |
-| `images-not-found` | error | A split or annotation file points to images that cannot be found. |
+| `images-not-found` | error | A split or annotation file points to images that cannot be found. A warning for a `test` split, which training does not need. |
 | `corrupt-image` | error | Image file cannot be read or decoded. |
 | `image-too-small` | error | Image is smaller than 10 pixels; Ultralytics skips it. |
 | `size-mismatch` | error | Image size in the annotation differs from the real image. |
@@ -575,7 +575,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - uses: lehuuchinh/labelint-rust@v0.19.0
+      - uses: lehuuchinh/labelint-rust@v0.20.0
         with:
           path: datasets/my-data/data.yaml
           args: --deep
@@ -585,7 +585,7 @@ jobs:
 | --- | --- | --- |
 | `path` | `.` | Dataset directory, `data.yaml` or COCO `.json`, relative to the repository root. |
 | `args` | | More flags for `labelint lint`, separated by spaces: `--deep -D --allow missing-label`. |
-| `version` | `latest` | The labelint release to run, such as `0.19.0`. Set it to keep the binary fixed when a new release comes out. |
+| `version` | `latest` | The labelint release to run, such as `0.20.0`. Set it to keep the binary fixed when a new release comes out. |
 | `summary` | `counts` | What to write to the job summary: `counts` is one line with the number of errors, warnings and notes; `full` is the whole Markdown report, with a table per rule. `full` runs labelint a second time, so with `--deep` it takes about twice as long. A report above 1 MiB, or a labelint before 0.11.0, gets the counts. |
 
 The action works on Linux (x86_64 and ARM64), macOS (Apple silicon) and
@@ -665,7 +665,7 @@ To lint the dataset before each commit that changes it, add a hook for
 # .pre-commit-config.yaml
 repos:
   - repo: https://github.com/lehuuchinh/labelint-rust
-    rev: v0.19.0
+    rev: v0.20.0
     hooks:
       - id: labelint
         args: [datasets/my-data/data.yaml]
@@ -929,6 +929,10 @@ any new rule.
   with a `_classes.csv` in the folder of every split (#260).
 - [@pkray2012](https://github.com/pkray2012): split folders without a CSV file,
   with a test and a line in the guide (#272).
+- [@leofdezzz](https://github.com/leofdezzz): boxes in a `bbox` column of a CSV
+  file, as in Kaggle's Global Wheat Detection (#284).
+- [@sarthakshetty94](https://github.com/sarthakshetty94): the class names and
+  the group boxes of Open Images (#286).
 
 ## License
 
