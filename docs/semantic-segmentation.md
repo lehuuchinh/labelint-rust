@@ -30,10 +30,13 @@ label_mapping:          # optional: what the values in the files stand for
 Without a `data.yaml`, labelint finds a folder of images and one of masks with
 the same names: `images/` and `masks/` (or `annotations/`, as in ADE20K, or
 `labels/`), with or without folders for the splits, `train/images/` and
-`train/masks/`, or `img_dir/` and `ann_dir/`. When no mask has the name of its
-image, labelint looks for one ending that most of them share: `_mask`, `-mask`,
-`_seg`, `_segmentation` (ISIC), `_label`, `_labels`, `_gt`, `_L` (CamVid) or
-`_P` (CamVid for fastai). Ultralytics takes only the same name, and so does
+`train/masks/`, or `img_dir/` and `ann_dir/`. Cityscapes works too: images in
+`leftImg8bit/` and masks in `gtFine/`, named `_gtFine_labelTrainIds` or
+`_gtFine_labelIds`; its `_gtFine_color` and `_gtFine_instanceIds` files are
+ignored, along with the `train_extra` split whose masks are in `gtCoarse/`.
+When no mask has the name of its image, labelint looks for one ending
+that most of them share: `_mask`, `-mask`, `_seg`, `_segmentation` (ISIC),
+`_label`, `_labels`, `_gt`, `_L` (CamVid) or `_P` (CamVid for fastai). Ultralytics takes only the same name, and so does
 labelint when there is a `data.yaml`. The class names come from
 `classes.txt`, `labels.txt`, `codes.txt` or `--classes`. Label files (`.txt`) go
 before masks when a dataset has both; `--format masks` reads the masks then.

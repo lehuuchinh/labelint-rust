@@ -5862,6 +5862,107 @@ fn masks_with_name_endings_work_without_data_yaml() {
 }
 
 #[test]
+fn cityscapes_masks_are_read_without_data_yaml() {
+    let dir = TempDir::new("cityscapes");
+    dir.png(
+        "leftImg8bit/train/aachen/aachen_000000_000019_leftImg8bit.png",
+        12,
+        12,
+        1,
+    );
+    mask(
+        &dir,
+        "gtFine/train/aachen/aachen_000000_000019_gtFine_labelIds.png",
+        0,
+        0,
+    );
+    mask(
+        &dir,
+        "gtFine/train/aachen/aachen_000000_000019_gtFine_color.png",
+        0,
+        1,
+    );
+    mask(
+        &dir,
+        "gtFine/train/aachen/aachen_000000_000019_gtFine_instanceIds.png",
+        0,
+        1,
+    );
+    dir.png(
+        "leftImg8bit/train/berlin/berlin_000000_000019_leftImg8bit.png",
+        12,
+        12,
+        2,
+    );
+    mask(
+        &dir,
+        "gtFine/train/berlin/berlin_000000_000019_gtFine_labelIds.png",
+        0,
+        0,
+    );
+    mask(
+        &dir,
+        "gtFine/train/berlin/berlin_000000_000019_gtFine_labelTrainIds.png",
+        0,
+        1,
+    );
+    dir.png(
+        "leftImg8bit/train/aachen/aachen_000001_000019_leftImg8bit.png",
+        12,
+        12,
+        3,
+    );
+    mask(
+        &dir,
+        "gtFine/train/aachen/aachen_000001_000019_gtFine_color.png",
+        0,
+        1,
+    );
+
+    dir.png(
+        "leftImg8bit/train_extra/extra/extra_000000_000000_leftImg8bit.png",
+        12,
+        12,
+        4,
+    );
+    let (code, report) = json_lint(&[s(dir.path())]);
+    assert_eq!(code, 0, "{report:#}");
+    assert_eq!(report["summary"]["format"], "masks", "{report:#}");
+    assert_eq!(report["summary"]["images"], 3, "{report:#}");
+    assert_eq!(report["summary"]["classes"], 2, "{report:#}");
+    assert_eq!(
+        rules_of(&report),
+        ["missing-label", "no-class-names"],
+        "{report:#}"
+    );
+    let issues = issues_of(&report);
+    assert!(
+        issues.iter().any(|(rule, file, _)| {
+            *rule == "missing-label" && *file == "aachen_000001_000019_leftImg8bit.png"
+        }),
+        "{report:#}"
+    );
+}
+
+#[test]
+fn yaml_masks_in_gtfine_keep_the_image_name() {
+    let dir = TempDir::new("masks-yaml-gtfine");
+    dir.write(
+        "data.yaml",
+        "path: .\ntrain: images/train\nval: images/val\nmasks_dir: gtFine\nnames: [a, b]\n",
+    );
+    dir.png("images/train/p_leftImg8bit.png", 12, 12, 1);
+    mask(&dir, "gtFine/train/p_leftImg8bit.png", 0, 1);
+    dir.png("images/val/q_leftImg8bit.png", 12, 12, 2);
+    mask(&dir, "gtFine/val/q_leftImg8bit.png", 0, 1);
+    let (code, report) = json_lint(&[s(dir.path())]);
+    assert_eq!(code, 0, "{report:#}");
+    assert_eq!(report["summary"]["format"], "masks", "{report:#}");
+    assert_eq!(report["summary"]["images"], 2, "{report:#}");
+    assert!(rules_of(&report).is_empty(), "{report:#}");
+}
+
+#[test]
 fn gif_masks_are_read_without_data_yaml() {
     let dir = TempDir::new("carvana-gif");
     dir.png("images/fff9b3a5373f_01.jpg", 12, 12, 1);
