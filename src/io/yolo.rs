@@ -32,7 +32,7 @@ const SPLIT_KEYS: [&str; 3] = ["train", "val", "test"];
 const CLASS_FILES: [&str; 3] = ["classes.txt", "labels/classes.txt", "obj.names"];
 
 /// Folders of images and of their masks, in datasets without a `data.yaml`.
-const MASK_FOLDERS: [(&str, &str); 5] = [
+const MASK_FOLDERS: [(&str, &str); 6] = [
     ("images", "masks"),
     // ADE20K, and other datasets whose masks are the annotations or labels.
     ("images", "annotations"),
@@ -41,6 +41,8 @@ const MASK_FOLDERS: [(&str, &str); 5] = [
     ("img_dir", "ann_dir"),
     // FiftyOne.
     ("data", "labels"),
+    // Cityscapes.
+    ("leftImg8bit", "gtFine"),
 ];
 
 /// Names of class lists next to masks, besides [`CLASS_FILES`].
@@ -130,15 +132,7 @@ fn mask_folders(dir: &Path) -> Option<MaskFolders> {
         // Looking at some images is enough: other folders have no such file.
         let sample: Vec<PathBuf> = splits
             .iter()
-            .flat_map(|(_, d)| {
-                fs::read_dir(d)
-                    .into_iter()
-                    .flatten()
-                    .flatten()
-                    .map(|e| e.path())
-                    .filter(|p| is_image(p))
-                    .take(20)
-            })
+            .flat_map(|(_, d)| walk_files(d).into_iter().filter(|p| is_image(p)).take(20))
             .collect();
         if sample.is_empty() {
             continue;
@@ -931,20 +925,34 @@ impl Labels {
             return None;
         };
         let mask = swap_dir(image, images, masks, false)?;
-        let others = IMAGE_EXTENSIONS
-            .iter()
-            .copied()
-            .filter(|ext| *ext != "png")
-            .chain(allow_gif.then_some("gif"));
+        let exts = || {
+            std::iter::once("png").chain(
+                IMAGE_EXTENSIONS
+                    .iter()
+                    .copied()
+                    .filter(|ext| *ext != "png")
+                    .chain(allow_gif.then_some("gif")),
+            )
+        };
+        let stem = mask.file_stem().and_then(|s| s.to_str());
+        if masks == "gtFine"
+            && let Some(base) = stem.and_then(|s| s.strip_suffix("_leftImg8bit"))
+        {
+            return ["_gtFine_labelTrainIds", "_gtFine_labelIds"]
+                .iter()
+                .find_map(|ending| {
+                    exts()
+                        .map(|ext| mask.with_file_name(format!("{base}{ending}.{ext}")))
+                        .find(|p| p.is_file())
+                });
+        }
         if ending.is_empty() {
-            return std::iter::once("png")
-                .chain(others)
+            return exts()
                 .map(|ext| mask.with_extension(ext))
                 .find(|p| p.is_file());
         }
-        let stem = mask.file_stem()?.to_str()?;
-        std::iter::once("png")
-            .chain(others)
+        let stem = stem?;
+        exts()
             .map(|ext| mask.with_file_name(format!("{stem}{ending}.{ext}")))
             .find(|p| p.is_file())
     }
@@ -1040,10 +1048,30 @@ fn report_orphan_masks(
     };
     // An image has one mask, whatever its extension.
     let known: HashSet<PathBuf> = known.iter().map(|p| p.with_extension("")).collect();
+    let cityscapes = masks == "gtFine";
+    let known_bases: HashSet<&str> = if cityscapes {
+        known
+            .iter()
+            .filter_map(|p| p.file_stem()?.to_str())
+            .filter_map(gt_fine_base)
+            .collect()
+    } else {
+        HashSet::new()
+    };
     let source = display_path(image_dir);
     for p in walk_files(&mask_dir) {
         let is_mask = is_image(&p) || (allow_gif && extension(&p).as_deref() == Some("gif"));
         if is_mask && !known.contains(&p.with_extension("")) {
+            let stem = p.file_stem().and_then(|s| s.to_str());
+            if cityscapes
+                && stem.is_some_and(|s| {
+                    s.ends_with("_gtFine_color")
+                        || s.ends_with("_gtFine_instanceIds")
+                        || gt_fine_base(s).is_some_and(|base| known_bases.contains(base))
+                })
+            {
+                continue;
+            }
             ds.issues.push(
                 Issue::new(
                     Rule::MissingImage,
@@ -1053,6 +1081,14 @@ fn report_orphan_masks(
             );
         }
     }
+}
+
+/// The image name of a Cityscapes class mask, without `_gtFine_labelIds` or
+/// `_gtFine_labelTrainIds`.
+fn gt_fine_base(stem: &str) -> Option<&str> {
+    ["_gtFine_labelTrainIds", "_gtFine_labelIds"]
+        .iter()
+        .find_map(|ending| stem.strip_suffix(ending))
 }
 
 /// Reads the `label_mapping` of data.yaml, which turns the values of masks
