@@ -126,6 +126,10 @@ fn mask_folders(dir: &Path) -> Option<MaskFolders> {
                 .map(|s| (s.to_string(), dir.join(s).join(images)));
             splits = names.filter(|(_, d)| d.is_dir()).collect();
         }
+        if images == "leftImg8bit" {
+            // The extra training images have coarse masks in gtCoarse.
+            splits.retain(|(name, _)| name != "train_extra");
+        }
         if splits.is_empty() {
             continue;
         }
@@ -935,7 +939,8 @@ impl Labels {
             )
         };
         let stem = mask.file_stem().and_then(|s| s.to_str());
-        if masks == "gtFine"
+        if images == "leftImg8bit"
+            && masks == "gtFine"
             && let Some(base) = stem.and_then(|s| s.strip_suffix("_leftImg8bit"))
         {
             return ["_gtFine_labelTrainIds", "_gtFine_labelIds"]
@@ -1048,7 +1053,7 @@ fn report_orphan_masks(
     };
     // An image has one mask, whatever its extension.
     let known: HashSet<PathBuf> = known.iter().map(|p| p.with_extension("")).collect();
-    let cityscapes = masks == "gtFine";
+    let cityscapes = (images, masks) == ("leftImg8bit", "gtFine");
     let known_bases: HashSet<&str> = if cityscapes {
         known
             .iter()

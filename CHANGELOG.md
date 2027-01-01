@@ -10,7 +10,8 @@ All notable changes to this project are documented here. The format follows
 
 - Masks in Cityscapes' layout: images in `leftImg8bit/` and masks in `gtFine/`,
   named with `_gtFine_labelTrainIds` or `_gtFine_labelIds`. `_gtFine_color` and
-  `_gtFine_instanceIds` files are left alone.
+  `_gtFine_instanceIds` files and the `train_extra` split (which uses coarse
+  masks) are left alone.
 
 ## [0.20.0] - 2026-12-31
 
